@@ -1458,6 +1458,71 @@ H — люди с активной сессией на сервере; Gd — г
 | Web недоступен при выдаче | Хост буферизует посты до 10 мин; хоп или эвакуация делают upsert единицы с проверками |
 | Дубль seq (баг перехода) | PK и guard `match_id`: вторая копия отброшена, алерт severity 3 |
 | Планировщик лежит | Ивентов нет, ничего не ломается; алерт на пустую очередь планов в прайм-тайм |
+| Итог ивента не дошёл до W | Через `RES_PLAN.STUCK_AFTER_MS` (15 мин) после конца задача `resource-score` ставит `VOID` (`no_summary`; план, который так и не начался, — `never_ran`) и раскрывает r; донаты его единиц считаются неоспоренными |
+
+### 9.13 Как сделано (WP-10, 19.10; ветка `wp-10-events`, не влито, не выкачено)
+
+**Где.** Shared: `resource-events.ts` (вторая половина: виды плана `WorldEventKind`, `decidePlan` — чистое решение
+планировщика, окно и бюджеты; провенанс `ResProv` / `ResStack` / `provAfterTake`; формы постов `ResourceMintRequest`,
+`EventSummaryRequest`, `ResStateReport`; личные уведомления `ResEvMsg`; `EventAux` — состояние ивента в строке; подписи
+пилюль, окна доната и тостов), `item-defs.ts` (`cat: "resource"`, 7 стаков `res_*` с весом `w`, без грейда),
+`inventory.ts` (`canMerge`: стаки ресурса сливаются только с тем же `ref` — одной партией провенанса), `movement.ts`
+(`moveSpeedMult(…, load)`, нет переката при грузе > `LOAD.NO_ROLL_ABOVE`), `schema.ts` (`WorldEvent.ctl / prog / minted /
+cap / holder / aux`, `SelfState.load`), `world-events.ts` (радиусы hot zone от размера карты, аирдроп не во дворе).
+Хост: `sim/resource-events.ts` (ивент комнаты и леджер), `sim/res-book.ts` (книга единиц комнаты), `world/event-runner.ts`
+(план → комната, строки тайла), `world/res-posts.ts` (очередь постов), правки `sim/{match,death,combat,grenade,inventory,
+containers,npc,bag,world-events,audience}.ts`. Web: миграция `036_world_events.sql`, `lib/world/{event-planner,
+resource-events}.ts`, `lib/guild/donate.ts`, `lib/season/{resource-score,resource-review}.ts`,
+`lib/admin/invariants/resources.ts`, загрузчики `lib/integrity/detectors/loaders/{coexist,afk-hold,feeder,
+uncontested-share,ground-pickup,sparring,event-ledgers}.ts`, маршруты `app/api/world/{resource-mint,event-summary,
+events/[id]}`, `app/api/guild/base/donate`, `app/api/cron/resource-score`. Клиент: `game/event-pills.ts`,
+`game/world-events.ts` (`YardLayer`, кольца ивента, тосты), `game/world-events-marks.ts` (миникарта и полная карта),
+`game/prediction.ts` (груз), `components/menu/panels/guild-donate-dialog.tsx`.
+
+**План.** Cron `world-event-plan` (каждую минуту) для каждого открытого сервера под `pg_advisory_xact_lock` пишет план
+следующего цикла каждого T2–T4 тайла в окне [T0 − 20 мин; T0 − 5 мин). r = HMAC-SHA256(`WORLD_PLAN_SECRET`,
+`сервер:тайл:цикл`) (без переменной — из `GAME_SERVER_HMAC_SECRET`); из r — три розыгрыша (`planDrawOf`): босс, ивент,
+вид. `decidePlan` чистый: сначала босс тира (`BOSS_P`), потом `EVENT_P × event_density`, гарантия нефти, веса видов,
+`MAX_LIVE`, скользящий часовой и суточный (UTC) бюджеты в BP. Плотность берётся на начало часа планирования
+(`economy_param_log`). `seed_hash = sha256(r)` публикуется с планом, r — после `DONE` / `VOID`
+(`GET /api/world/events/<id>`). Хост получает планы в `assignment.plans`; план, впервые увиденный позже `startsAt −
+SKIP_IF_LATER_THAN_MS`, — `skipped` (W узнаёт одним `res_state`, ставит `VOID`); план не того набора двора, что у
+комнаты, — тоже `skipped`. Ивент-босс встаёт в комнату при применении плана (`startEventBoss`), строки тайла
+(`… starts in 1:00`, `Boss is awake`) — `scheduleEventTicker` / `cancelEventTicker`.
+
+**Ивент в комнате.** Состояния и виды — шапка `sim/resource-events.ts`. Нефть: `kothCtl` / `kothRound` книги, гарнизон
+двора стоит `GUARDED`, пока жив кто-то в `RES_MECH.PUMP_GUARD_PX` (1 000 px — кольцо постов двора, `ZONE_R` их не
+накрывает), подкрепление на `REINFORCE_AT`. Вода — три вентиля, конвой — грузовик-NPC без мозга и ящики (`~c<i>` до
+выдачи), металлолом / крушение / хранилище — объекты с каналом F (`eventObjectHint`), лаборатория — Chemist и кейсы по
+урону сторон (`splitByWeight`). Посты двора вида `site` спят, пока двор чужого набора. Hot zone не идёт, пока ивент
+активен; аирдроп — не во дворе и не в окне вокруг старта.
+
+**Книга единиц.** На хосте единицы — партии `ResBook` по (провенанс, носитель); `InvItem.ref = "r<n>"` связывает стак с
+партией. Выдача → POST `resource-mint` (upsert `in_raid`, seq ≤ cap, комната того же мира). Переход единицы: передача,
+подбор с тела (`corpse_kill` / `corpse_free`), с земли (`ground_gift`) — `provAfterTake`. При смерти каждая единица ломается
+с шансом `LOAD.BREAK_CHANCE` (`resBroken` → `destroyed/break`), остальное — в теле. Выход → `in_stash` с `extracted_by` и гильдией выноса. Хоп
+переносит `res` снимка (W пишет недостающие строки в B, лишние seq отбрасывает). Конец комнаты: `resExpired` →
+`expire`, остальные `in_raid` → `mia`; план комнаты, не начавшийся и без единиц, → `VOID never_ran`. Падение комнаты →
+`void` и `VOID`. Очередь постов хоста FIFO (итог не обгоняет выдачи), держит посты до `HOST_BUFFER_MS`.
+
+**DONE.** Итог (`EventSummaryRequest`: стороны, раунды, пары, удары) → W считает `contested` каждой стороны
+(`contestDamage` с `qualifiedRival`, урон только стрелков с `canContest`) в `world_event_participants`,
+`world_events.contested` — была ли оспорена хоть одна сторона (для журнала сезона), раскрывает r, пишет ленту
+`event_done` и сразу очки ждущих донатов (`scoreEvent`). Задача `resource-score` (5 мин) добирает пропущенное и гасит
+зависшие ивенты (`STUCK_AFTER_MS`).
+
+**Донат.** `POST /api/guild/base/donate {requestId, resource, units}`: один донат участника за раз (advisory lock),
+повтор `requestId` — тот же ответ; списание — сначала единицы, дающие очки, с ближайшим дедлайном; BP в
+`guild_base_store` сразу, очки — по P-4 / P-5 каждой единицы (строки `donate` / `trophy`, ref `<донат>:<ивент>`), для
+ещё не решённых ивентов — на их `DONE`. Окно доната: строки тайника с `Counts for points` / `Base only` и строка
+`Pending: N pts · donate by …`.
+
+**Клиент.** Пилюли (`<EventPills/>` WP-9): отсчёт, статус вида, `Held by [TAG]`, квоты, груз. Двор: `YardLayer` по
+`BattleState.siteKind` добавляет солиды двора в индекс коллизий клиента (предсказание упирается в те же стены) и рисует
+арт ART-WIRE (земля нефти, насос). Предсказание движения берёт `SelfState.load` — скорость и запрет переката совпадают с
+сервером.
+
+**Решения по умолчанию** — план §5 п. 800–815.
 
 ## 10. Лут и экономика
 

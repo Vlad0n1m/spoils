@@ -438,6 +438,16 @@
 			"height": 720,
 			"color": "3",
 			"text": "### Конец сезона, выплаты и NFT (WP-16)\nВетка `wp-16-payouts` (поверх `wp-11-season-engine`, с влитым `hex-world` по `bc27db3`), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §7, как сделано — §7.7; выкатка — `docs/OPERATIONS.md` «Конец сезона и выплаты».\n- web `apps/web/src/lib/season/{review,final,payout}.ts`: черновик итогов T+24 ч, чек-лист проверки топ-10 (отметки — `admin_audit`), снятие по Z-9 и A-14, Provisional (T+5), Final (T+8, только Влад).\n- Манифест: канонический JSON → sha256, дважды, выплачено + остатки = фонд; без адресов. Фонд = взносы сезона + перенос невыплаченного прошлых сезонов (каждое один раз, `carried_to`) + добавка Влада.\n- Миграция 041: `season_payouts` (draft → approved → sent / held / returned), `season_nft_mints`, `season_manifests`.\n- Сервер готовит неподписанные транзакции: SPOILS `TransferChecked` из кошелька фонда, NFT Metaplex Core `CreateV1` (на привязанный Solana-кошелёк); подписывает и отправляет кошелёк Влада в `/admin/season`. Подпись `sent` — только транзакция этих строк, прочитанная из сети (`checkBatchTx`). Истёкшая пачка сверяется с сетью (мемо / ассет, каждый кандидат проверяется) до пересборки — повтор не платит дважды. Env: `SEASON_NFT_COLLECTION`, `SEASON_NFT_AUTHORITY`, `SEASON_PAYOUT_RPC_URL`.\n- Поздний кошелёк NFT — ручная проверка Влада (`wallet_checked`); его удержания не истекают, «Вернуть в фонд» — вручную.\n- Публично `/season/results?season=`: тег, ник, %, сумма, NFT, подписи — без кошельков; ссылка с `/season`.\n- Игроку: «Account & payouts» → «Season prizes» (что ждёт приз и до какой даты) и уведомление в лобби, пока приз ждёт его (`/api/season/prizes`).\n- Реплеи: недельные закрепления по неделям сезона, Final снимает их у гильдий вне топ-10; сессии пункта 7 — только с реплеем, со ссылками, cron их закрепляет.\n- cron `season-final` (раз в час). Прогоны на devnet 15.10 — OK (`scripts/season-payout-devnet.ts`, фикстуры для теста).\n- Решения — план §5 п. 500–536 (п. 526 и 536 ждут Влада)."
+		},
+		{
+			"id": "eventscode",
+			"type": "text",
+			"text": "### 🛢 Ивенты и ресурсы (WP-10)\nВетка `wp-10-events` (от `hex-world`), не влито, не выкачено. Правила — `docs/HEX_WORLD.md` §9, как сделано — §9.13; донат — `docs/GUILD_SEASON_RULES.md` P-4, P-5; решения — план §5 п. 800–815.\n- **План (web):** `lib/world/event-planner.ts` в cron `world-event-plan` — план цикла тайла за 20–5 мин до старта, r = HMAC(`WORLD_PLAN_SECRET`), seed_hash публикуется, r — после DONE\n- **Хост:** `sim/resource-events.ts` (нефть, вода, конвой; металлолом, крушение, хранилище, лаборатория — под флагами фаз), `sim/res-book.ts`, `world/event-runner.ts`, очередь постов `world/res-posts.ts`\n- **БД:** миграция 036 — `world_events`, `world_event_participants`, `resource_units` (единственная книга единиц)\n- **Донат:** `POST /api/guild/base/donate`, `lib/guild/donate.ts`; очки — cron `resource-score` (5 мин)\n- **Клиент:** пилюли ивента, двор нефти, груз в предсказании, окно Donate во вкладке Base\n- Целостность: загрузчики A-3, A-4, A-5, A-6, A-8, A-15; инварианты единиц; пункт 6 проверки сезона",
+			"x": 1300,
+			"y": 4320,
+			"width": 680,
+			"height": 640,
+			"color": "4"
 		}
 	],
 	"edges": [
@@ -944,6 +954,46 @@
 			"toNode": "payouts",
 			"toSide": "bottom",
 			"label": "Z-5, Z-6, Z-7, Z-9, A-14"
+		},
+		{
+			"id": "e_hexcode_eventscode",
+			"fromNode": "hexcode",
+			"fromSide": "right",
+			"toNode": "eventscode",
+			"toSide": "left",
+			"label": "ивенты тайла (WP-10)"
+		},
+		{
+			"id": "e_cron_eventscode",
+			"fromNode": "cron",
+			"fromSide": "right",
+			"toNode": "eventscode",
+			"toSide": "top",
+			"label": "world-event-plan, resource-score"
+		},
+		{
+			"id": "e_eventscode_guildbasecode",
+			"fromNode": "eventscode",
+			"fromSide": "right",
+			"toNode": "guildbasecode",
+			"toSide": "bottom",
+			"label": "донат ресурсов (B-2, P-4)"
+		},
+		{
+			"id": "e_eventscode_integrity",
+			"fromNode": "eventscode",
+			"fromSide": "top",
+			"toNode": "integrity",
+			"toSide": "bottom",
+			"label": "загрузчики A-3…A-15"
+		},
+		{
+			"id": "e_eventscode_rules",
+			"fromNode": "eventscode",
+			"fromSide": "left",
+			"toNode": "rulesbook",
+			"toSide": "bottom",
+			"label": "RES_EVENTS, RES_PLAN, LOAD"
 		}
 	]
 }

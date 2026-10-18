@@ -51,6 +51,7 @@ pnpm dev                        # shared в watch, сайт на :3001, игро
 |---|---|---|
 | `GAME_SERVER_ID` | игровой сервер | Обязательна в production (без неё сервер не стартует). Стабильный id деплоя: после перезапуска сайт сразу возвращает вещи из карт старого процесса |
 | `WORLD_SEED_SECRET` | игровой сервер | Необязательна, 32+ байта hex. Ключ расписания боссов; без неё выводится из `GAME_SERVER_HMAC_SECRET` |
+| `WORLD_PLAN_SECRET` | сайт | Необязательна. Ключ честной случайности планов ивентов мира из гексов (WP-10, HW §9.2): r = HMAC-SHA256(ключ, `сервер:тайл:цикл`), с планом публикуется sha256(r), r — после DONE. Без неё выводится из `GAME_SERVER_HMAC_SECRET`; в production без обеих планировщик не работает (ивентов нет). Смена ключа меняет r ещё не раскрытых планов — менять между циклами, не во время |
 | `WORLD_DEV_CLOCK_OFFSET_MS` | оба приложения | Только вне production: сдвиг часов мира, чтобы прыгнуть к закрытию входа или вайпу |
 
 `GAME_SERVER_URL_BY_COUNTRY` должна оставаться пустой: мир один на один игровой сервер.
@@ -249,7 +250,11 @@ docker compose logs -f web web2 cron
   | `GET /api/world/hex?server=`, `GET /api/world/servers`, `GET /api/world/levels?server=`, `GET /api/client-config` | public, cached (WP-7; `/api/world/hex` also through the nginx `proxy_cache world_hex`) |
   | `GET /api/world/hex/me`, `GET /api/world/servers/me`, `POST /api/world/server`, `GET /api/party/where` | players (WP-7) |
   | `POST /api/guild/home-server`, `GET`/`POST /api/trader/flare` | registered players (WP-7) |
-  | `GET /api/cron/world-event-plan` | cron (Bearer `CRON_SECRET`), every minute (WP-7) |
+  | `GET /api/cron/world-event-plan` | cron (Bearer `CRON_SECRET`), every minute (WP-7; the event planner — WP-10) |
+  | `POST /api/world/{resource-mint,event-summary}`, `POST /api/world/event` (`res_state`) | hex world hosts (HMAC; resource units and an event's summary, WP-10) |
+  | `GET /api/world/events/:id` | public (an event's plan, its result and, after DONE, the seed r; WP-10) |
+  | `POST /api/guild/base/donate` | guild members (`requestId`, resource, units; WP-10) |
+  | `GET /api/cron/resource-score` | cron (Bearer `CRON_SECRET`), every 5 min (WP-10: resource donation points, stuck events → VOID) |
   | `GET`/`POST /api/admin/world/level` | admins read; writes only `WORLD_LEVEL_WRITERS` (the open level by hand, HW §4.2: Vlad's account; WP-7) |
 - Order: migrations (`deploy/scripts/migrate.sh`), then the web (`deploy/scripts/bluegreen.sh web`: `web`, then `web2`),
   then the game hosts (`bluegreen.sh release <colour>` or, for a breaking release, the maintenance window). **Never

@@ -62,12 +62,14 @@ const HOUR = 3_600_000;
 const DEV_SECRET = "spoils/dev-world-plan";
 let warnedDev = false;
 
-/** WORLD_PLAN_SECRET, else HMAC(GAME_SERVER_HMAC_SECRET, "spoils/world-plan/v1"), else a dev secret (logged once). */
+/** WORLD_PLAN_SECRET, else HMAC(GAME_SERVER_HMAC_SECRET, "spoils/world-plan/v1"), else (not in production) a dev secret, logged once. */
 export function planSecret(env: Readonly<Record<string, string | undefined>> = process.env): Buffer {
   const own = env.WORLD_PLAN_SECRET?.trim();
   if (own) return Buffer.from(own, "utf8");
   const hmac = env.GAME_SERVER_HMAC_SECRET;
   if (hmac) return createHmac("sha256", hmac).update("spoils/world-plan/v1").digest();
+  // Production never plans with a known secret: the planner fails (no events) rather than publish guessable draws.
+  if (env.NODE_ENV === "production") throw new Error("[world/plan] WORLD_PLAN_SECRET or GAME_SERVER_HMAC_SECRET is required in production");
   if (!warnedDev) {
     warnedDev = true;
     console.warn("[world/plan] neither WORLD_PLAN_SECRET nor GAME_SERVER_HMAC_SECRET is set: plans use a dev secret");
