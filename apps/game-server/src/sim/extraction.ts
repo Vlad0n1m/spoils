@@ -11,7 +11,6 @@ import { EVAC, EVAC_FLARE_DEF, ITEM_FLAG, ITEM_SINKS, MATCH, SOUND, SoundKind, i
 import { cancelHeal, cancelReload } from "./actions.js";
 import { carriedItems, clearSlots, syncPublic } from "./bag.js";
 import { closeSearch } from "./containers.js";
-import { hiddenNow } from "./gates.js";
 import { fcOnExtract } from "./first-crossing.js";
 import type { Match } from "./match.js";
 import { emitSound } from "./sound.js";
@@ -46,8 +45,9 @@ export function stepExtraction(m: Match): void {
   for (const rt of m.allRuntimes()) {
     const p = rt.pub;
     // A sheltered raider's channel is paused (Match.detach cleared it; no extract sound gives it away). WP-8: a gate
-    // channel and the extract channel exclude each other; a raider frozen in a gate or shielded does not extract.
-    if (!p.alive || hiddenNow(m, rt) || rt.gate) continue;
+    // channel and the extract channel exclude each other; a raider frozen in a gate does not extract. The arrival
+    // shield does not block the channel: the channel's start is an action and ends the shield (HW §7.1).
+    if (!p.alive || rt.shelterUntil >= 0 || rt.transit || rt.gate) continue;
     const s = rt.self;
     const e = openExtractAt(m, rt, p.x, p.y);
     if (!e) {
@@ -59,6 +59,7 @@ export function stepExtraction(m: Match): void {
     if (s.extractId !== e.id) {
       // Hex world (WP-7, HW §8.1): the paid T2 extract burns an evac flare at the start of its channel.
       if (paid && !startPaidChannel(m, rt, e)) continue;
+      m.gates.dropShield(rt, false);
       s.extractId = e.id;
       s.extractStartedAt = m.clock;
       rt.nextExtractSoundAt = m.clock;

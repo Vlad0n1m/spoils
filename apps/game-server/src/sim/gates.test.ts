@@ -14,6 +14,7 @@ import {
   GATE_FLAG,
   GATE_STATE,
   HOP,
+  MATCH,
   NEWBIE,
   TILE,
   arrivalKey,
@@ -33,6 +34,7 @@ import { counterUid, giveStack, snapshotOf } from "./test-utils.js";
 import { damagePlayer, tryFire } from "./combat.js";
 import { startHeal, startReload } from "./actions.js";
 import { carriedItems } from "./bag.js";
+import { extractAllowed, extractIsOpen, isPaidExtract } from "./extraction.js";
 import type { GateChannel, HopPort, TransitHold } from "./gates.js";
 import type { PlayerRuntime } from "./types.js";
 
@@ -378,6 +380,21 @@ test("the arrival shield: hidden and unhurt; movement keeps it; the first shot l
   assert.equal(r2.self.shieldUntil, m.clock + GATE.SHIELD_READY_MS);
   step(GATE.SHIELD_READY_MS + 50);
   assert.equal(m.gates.shielded(r2), false);
+});
+
+test("the arrival shield does not block an extract: the channel's start is an action, it ends the shield (HW §7.1)", () => {
+  const { m, step } = room("1,0");
+  const rt = m.arriveHuman(snapFor("x1", { fromTile: "2,0", sessionMs: EVAC.ARM_MS }));
+  assert.ok(m.gates.shielded(rt));
+  const e = [...m.state.extracts.values()].find((x) => extractIsOpen(x, m.clock) && !isPaidExtract(m, x) && extractAllowed(m, rt, x))!;
+  assert.ok(e, "an open free extract on T1");
+  rt.pub.x = e.x;
+  rt.pub.y = e.y;
+  step(50);
+  assert.equal(rt.self.extractId, e.id, "the channel starts while shielded");
+  assert.equal(m.gates.shielded(rt), false, "and the shield is gone");
+  step(MATCH.EXTRACT_CHANNEL_MS + 100);
+  assert.equal(rt.exitReport?.exit, "extract");
 });
 
 test("Gate watch: a stranger standing near the arrival gate for WATCH_MS shows to the shielded newcomer", () => {
