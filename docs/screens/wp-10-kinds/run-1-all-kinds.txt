@@ -1,0 +1,67 @@
+OK   WORLD_PLAN_SECRET is set (the plans' commitment, as the web's planner makes it)
+OK   four seeded members of [IW] and [DUST] for the raiders ([IW] BenchIW, [IW] iw16dba, [DUST] dust12df5, [DUST] dust29806)
+[kinds 23:55:01] plan: Serum Lab on -2,-1 (T4) cycle 663840: starts 1198 s from now, cap 400
+[kinds 23:55:01] plan: Bank Heist on 3,-3 (T3) cycle 663840: starts 1018 s from now, cap 300
+[kinds 23:55:01] plan: Scrap Yard on 1,-2 (T3) cycle 663840: starts 958 s from now, cap 300
+[kinds 23:55:01] plan: Satellite Crash on 3,-1 (T3) cycle 663840: starts 1018 s from now, cap 300
+OK   four plans written: Serum Lab T4, Bank Heist T3, Scrap Yard T3, Satellite Crash T3 (caps in units: 400 / 300 / 300 / 300)
+OK   index.ts runs a hex host in this process
+OK   lab: the room of -2,-1 cycle 663840 opens and registers
+OK   lab: the host applied the plan (cap 400, yard set lab)
+OK   lab: the room's yard set is lab
+OK   vault: the room of 3,-3 cycle 663840 opens and registers
+OK   vault: the host applied the plan (cap 300, yard set vault)
+OK   vault: the room's yard set is vault
+OK   scrap: the room of 1,-2 cycle 663840 opens and registers
+OK   scrap: the host applied the plan (cap 300, yard set scrapyard)
+OK   scrap: the room's yard set is scrapyard
+OK   crash: the room of 3,-1 cycle 663840 opens and registers
+OK   crash: the host applied the plan (cap 300, yard set crash)
+OK   crash: the room's yard set is crash
+OK   scrap: ACTIVE at 6:00 of the cycle
+[kinds 00:11:00] scrap: 8 guards cleared around the yard
+OK   scrap: 4 wrecks open (units left 24,24,24,24,-1,-1,-1,-1,-1,-1,-1,-1)
+OK   scrap: F at the wrecks starts both channels
+OK   scrap: both wrecks gave their units — [IW] 24, [DUST] 24 (minted 48)
+OK   scrap: W has the 48 units (in_raid 48), 48 mint rows in the journal, the event ACTIVE
+[kinds 00:11:18] scrap: waiting for the end (1182 s)
+OK   vault: ACTIVE at 12:00 of the cycle
+[kinds 00:12:00] vault: 6 guards cleared around the yard
+OK   crash: ACTIVE at 7:00 of the cycle
+[kinds 00:12:00] crash: 12 guards cleared around the yard
+OK   crash: 5 terminals open (units left 60,60,60,60,60)
+OK   vault: F at the door plants the drill (5 s)
+OK   crash: F at the terminals starts both channels
+OK   vault: the drill stands (an event object, its own sprite on the client)
+OK   crash: both terminals gave their units — [IW] 60, [DUST] 60 (minted 120)
+OK   crash: W has the 120 units (in_raid 120), 120 mint rows in the journal, the event ACTIVE
+[kinds 00:13:06] crash: waiting for the end (1134 s)
+OK   lab: ACTIVE at 15:00 of the cycle
+[kinds 00:15:00] lab: 15 guards cleared around the yard
+OK   vault: the drill opens the vault alone in 180 s (opening 1)
+OK   vault: the opening fills the vault box kvb1
+OK   vault: [DUST] searches the box
+OK   vault: [DUST] takes 24 gold bars — minted to the taker, not the driller (minted 24)
+OK   vault: W has the 24 units (in_raid 24), 24 mint rows in the journal, the event ACTIVE
+[kinds 00:15:19] vault: waiting for the end (1000 s)
+FAIL lab: the Chemist stands at 15:00
+OK   lab: W has the 0 units (), 0 mint rows in the journal, the event ACTIVE
+[kinds 00:15:34] lab: waiting for the end (1046 s)
+OK   scrap: EXPIRED → DONE on W, minted 48
+OK   scrap: the sides at DONE — DUST 24, IW 24
+OK   scrap: r revealed, sha256(r) = the plan's seed_hash
+OK   scrap: GET /api/world/events/<id> — DONE, r shown
+OK   crash: EXPIRED → DONE on W, minted 120
+OK   crash: the sides at DONE — DUST 60, IW 60
+OK   crash: r revealed, sha256(r) = the plan's seed_hash
+OK   crash: GET /api/world/events/<id> — DONE, r shown
+OK   vault: EXPIRED → DONE on W, minted 24
+OK   vault: the sides at DONE — DUST 24, IW 0
+OK   vault: r revealed, sha256(r) = the plan's seed_hash
+OK   vault: GET /api/world/events/<id> — DONE, r shown
+OK   lab: EXPIRED → DONE on W, minted 0
+FAIL lab: the sides at DONE — 
+OK   lab: r revealed, sha256(r) = the plan's seed_hash
+OK   lab: GET /api/world/events/<id> — DONE, r shown
+FAIL cron invariants: the resource checks are clean, the journal included (200; failed elsewhere: resource_event_equation, resource_journal, item_journal, state_counts, guild_base)
+[kinds 00:33:03] 3 failed check(s)

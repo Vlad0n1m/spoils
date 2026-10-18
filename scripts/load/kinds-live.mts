@@ -311,6 +311,22 @@ async function phaseKinds(): Promise<void> {
   }
 
   await Promise.all(RUNS.map((r) => runKind(r.kind).catch((err) => check(false, `${r.kind}: ${err instanceof Error ? err.stack : String(err)}`))));
+  // The run's own events against the book's rules (the nightly checks' SQL, on these events only): Σ = count(*) = minted
+  // ≤ cap, every unit's journal starts with its mint and ends in its state.
+  const ids = [...plans.values()].map((p) => p.id);
+  const eq = await q(
+    `select e.id::text as id from world_events e left join (select event_id, count(*)::int as n, max(seq) as top from resource_units group by event_id) u on u.event_id = e.id
+     where e.id = any($1::uuid[]) and (coalesce(u.n, 0) > e.cap or coalesce(u.top, 0) > e.cap or (e.state = 'DONE' and e.minted <> coalesce(u.n, 0)))`,
+    [ids],
+  );
+  const jr = await q(
+    `select u.event_id::text || ':' || u.seq as id from resource_units u
+     left join lateral (select j.to_state from resource_unit_events j where j.event_id = u.event_id and j.seq = u.seq order by j.id desc limit 1) last on true
+     left join lateral (select j.reason from resource_unit_events j where j.event_id = u.event_id and j.seq = u.seq order by j.id limit 1) first on true
+     where u.event_id = any($1::uuid[]) and (last.to_state is distinct from u.state or first.reason not in ('mint', 'mint_late'))`,
+    [ids],
+  );
+  check(eq.length === 0 && jr.length === 0, `the run's events: the book's equation holds and every unit's journal is whole (${eq.length} event(s), ${jr.length} unit(s) off)`);
   const inv = await cron("invariants");
   const failedRes = ((inv.json?.failed ?? []) as Array<{ key: string }>).filter((f) => f.key.startsWith("resource_") || f.key === "donation_units");
   check(inv.status === 200 && failedRes.length === 0, `cron invariants: the resource checks are clean, the journal included (${inv.status}; failed elsewhere: ${(inv.json?.failed ?? []).map((f: any) => f.key).join(", ") || "none"})`);

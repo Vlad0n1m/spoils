@@ -18,7 +18,7 @@ import { HEX_LAYOUT_IDS, HEX_LAYOUTS, SECTORS } from "./map/hex/layout.js";
 import { HEX_DEPTH_DIV, HEX_EDGE_FRAMES, HEX_EDGE_LIMIT, HEX_HALF_PLANES, HEX_VERTICES } from "./map/hex/shape.js";
 import { NPC, POI_GARRISON } from "./npc.js";
 import {
-  BOSS_EVENT_KINDS, DONATE_BASE_ONLY_LABEL, DONATE_COUNTS_LABEL, KOTH_CTL, LOAD, OIL, RES_ACQ, RES_EVENT_KINDS, RES_EVENT_STATES, RES_EVENTS,
+  BOSS_EVENT_KINDS, DONATE_BASE_ONLY_LABEL, DONATE_COUNTS_LABEL, EVENT_OBJECT, KOTH_CTL, LOAD, OIL, RES_ACQ, RES_EVENT_KINDS, RES_EVENT_STATES, RES_EVENTS,
   RES_MARKET, RES_MECH, RES_PLAN, RES_UNIT_STATES, RES_WEV_KEY, RESOURCE_KEYS, RESOURCE_NAME,
 } from "./resource-events.js";
 import {
@@ -78,6 +78,8 @@ export const RULES_BOOK = {
     KOTH_CTL, OIL, RES_MECH,
     // resource-events.ts, WP-10: the event bosses the planner writes, the wev key, the donate window's two states
     BOSS_EVENT_KINDS, RES_WEV_KEY, DONATE_COUNTS_LABEL, DONATE_BASE_ONLY_LABEL,
+    // resource-events.ts, WP-10 third pass: the event objects (the convoy truck, the vault drill) — their hit radius is a rule
+    EVENT_OBJECT,
     // tile-loot.ts
     RV, STAKE, TILE_SPOTS, BUDGET, STEPPE_BUDGET, MINT_TABLES, LOOT_SOURCES, CR_FLOW, ITEM_SINKS, REGULATOR, INCOME_TARGETS, SHOP_GUARD,
     // chat.ts
