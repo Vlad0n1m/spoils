@@ -2332,7 +2332,8 @@ web и game-server других пакетов не тронуты.
   `fetch` из `node:20` доходит, пока один контейнер не слушает порт или остановлен.
 - **Миграции.** `migrate` без `--force` (`additive` / `check` / `rollback`), `deploy/scripts/{migrate,bluegreen,maintenance}.sh`,
   `check-hosts.mjs`, `host-map.sh`, `scripts/db/schema-drift.sh`, CI (`scripts/ci.sh`, `.github/workflows/ci.yml`).
-- **Web-читателя окна обслуживания нет ни в `hex-world`, ни в `main`.** Предложение (§5 п. 111, ждёт Влада) — локальная
+- **Web-читателя окна обслуживания нет ни в `hex-world`, ни в `main`** (так было на 14.10; с финала 18.10 читатель в
+  `hex-world` есть — ниже, «Финал сделан»; в `main` — ещё нет). Предложение (§5 п. 111, ждёт Влада) — локальная
   ветка `wp-17-maintenance-web` от `main`, не влита: новые `lib/maintenance/*`, `app/api/maintenance`,
   `components/maintenance-banner.tsx` и по строке в чужих файлах — `app/api/world/join/route.ts` (волна 3 у WP-7),
   `app/play/page.tsx`, `deploy/idos-shell/src/app.tsx`. До решения `maintenance.sh schedule` отказывает, если работающий
@@ -2394,7 +2395,8 @@ preflight требует `DATABASE_DIRECT_URL` в production, когда его 
 - *nginx на версии VPS:* `nginx -t` всех файлов (`catch-all` + `spoils.conf` + `spoils-idos-redirect.conf`) в `nginx:1.28`
   (на VPS 1.28, `IDOS_EDITION.md` §9.0.1) — успешно, без `[warn]`; e2e Colyseus переведён на `nginx:1.28-alpine`.
 - *Стенд (локально):* `pnpm stand:hosts` — настоящие `next dev` и два хоста `eu1`: рестарт web — ни одной void-комнаты;
-  `kill -9` хоста — void и пустые reopen только его тайлов (7–16 с), второй хост и его игрок не тронуты, игрок упавшего —
+  `kill -9` хоста — void и пустые reopen только его тайлов (7–16 с в этих прогонах; по всем, с доделкой, — 5–16 с,
+  `OPERATIONS.md` «Стенд хостов»), второй хост и его игрок не тронуты, игрок упавшего —
   снаряжение в схроне, `restarted`, фраза rejoin. Все проверки OK.
 - *Тесты:* `pnpm test:infra`, web — затронутые файлы на своей БД `extract_test_wp_17_infra_final`; числа — в отчёте пакета.
 
@@ -2458,6 +2460,25 @@ nginx совпадает; `schema-drift.sh --base hex-world` — `OK: no drift`;
   менялись. Миграций нет. Слияние (`git merge-tree`, только чтение): с `wp-8-finish` — конфликты текста в
   `HEX_WORLD_PLAN.md` и `OPERATIONS.md`, с `wp-10-events` — в `HEX_WORLD_PLAN.md`; код (`sim/gates.ts`, `hop.ts`,
   `hop.test.ts`) сливается сам; с `wp-art-finish` — без конфликтов.
+- *Третий проход доделки (19.10)*: по ревью второго прохода блокирующих пробелов нет, закрыты мелкие пробелы тестов.
+  `sim/gates.test.ts` — T1-комната (1,0) в `closing`: ворота T1↔T1 открыты, T1 → T2/T3 — `drain`; в `announced` и
+  `deploying` открыты все (на правиле «только кольцом ниже» тест падает). `hop.test.ts` — в `deploying` reserve, которые
+  drain отказывал (T1 → T2 наружу, T2 → T3 по кольцу), снова проходят (падает, если отказ оставить и в `deploying`).
+  `maintenance-routes.test.ts` — бан раньше останавливал уже `caller()` (401), и ветка бана `lobbyAdmin` через закрытое
+  лобби не проверялась; теперь админ, забаненный на другом web-инстансе в пределах кэша сессий `caller()`
+  (`INTEGRITY.SESSION_CACHE_MS`), доходит до `lobbyAdmin`, тот читает бан из базы — 503 `maintenance` на Steppe (ничего
+  не заблокировано) и в гексах, после перезагрузки кэша — 401 (без проверки бана в `findAdmin` оба теста падают).
+  `hex-world.test.ts` — после `cancel` минута мира не пишет строку, даже когда лента пуста (без удаления строки окна
+  тест падает). Документы: время от `kill -9` хоста до пустых reopen — одно число, 5–16 с по всем прогонам (финал —
+  7–16 с, доделка — 5–7 с), в HW §5.5, `SCALING.md`, базе знаний и на доске; разбивка — `OPERATIONS.md` «Стенд хостов».
+  Абзац подготовки «читателя окна нет в `hex-world`» помечен как состояние на 14.10. Код не менялся, решений нет.
+- *Прогоны третьего прохода (19.10, та же база, load average 6–15)*: `pnpm shared:build && pnpm typecheck` — чисто;
+  shared 605/605; game server 547/547 с первого раза (+1 тест); web — все 190 файлов одним прогоном, 2 361/2 361
+  (+1 тест, три теста расширены); `pnpm test:infra` — 143/143 и 52/52, без пропусков; `cron registry` (17 задач),
+  `host map` (8 хостов, nginx совпадает), `schema drift --base hex-world` (`OK: no drift`), `idos shell` (`dist`
+  17,7 МБ) — OK. Стенд не перезапускался: код стенда и хостов не менялся (повтор ревью 19.10 на `48d39667` — 73/73 OK).
+  Миграций нет. «CI зелёный на `hex-world`» из «Готово, когда» проверяется после вливания `wp-17-finish` (шаг
+  оркестратора).
 - *Прогоны первого прохода* (база `extract_test_wp_17_finish`, стенд — `extract_test_wp_17_finish_stand`): `pnpm shared:build && pnpm
   typecheck` — чисто; shared 605/605; game server 546/546 (первый прогон 545/546 под load average 20–30 на общей
   машине, повтор — 546/546); web — все 190 файлов
