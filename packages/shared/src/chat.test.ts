@@ -43,6 +43,11 @@ test("chat: who reaches a feed line — Global, every server (HW §11.1)", () =>
   const at = Date.UTC(2026, 9, 20, 6, 0);
   assert.equal(feedText("maintenance", maintenanceFeedFields(at, at - 55 * 60_000)), "Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC");
   assert.ok(feedText("maintenance", maintenanceFeedFields(at, at)).length <= CHAT.TICKER.MAX_CHARS);
+  // A switch just after midnight UTC: the lobby closes the day before — its time carries that day.
+  const night = Date.UTC(2026, 9, 20, 0, 30);
+  assert.equal(feedText("maintenance", maintenanceFeedFields(night, night - 55 * 60_000)), "Update on Oct 20 at 00:30 UTC: new drops close at Oct 19 23:35 UTC");
+  assert.equal(feedText("maintenance", maintenanceFeedFields(Date.UTC(2027, 0, 1, 0, 10), Date.UTC(2026, 11, 31, 23, 15))), "Update on Jan 1 at 00:10 UTC: new drops close at Dec 31 23:15 UTC");
+  assert.ok(feedText("maintenance", maintenanceFeedFields(night, night - 24 * 60 * 60_000)).length <= CHAT.TICKER.MAX_CHARS);
   assert.ok(Object.values(CHAT.FEED).filter((f) => f.allServers).every((f) => f.global));
   assert.equal(tileTickerText("event_soon", { event: "Oil pump", time: "1:00" }), "Oil pump starts in 1:00");
   assert.equal(tileTickerText("airdrop"), "Supply drop incoming");

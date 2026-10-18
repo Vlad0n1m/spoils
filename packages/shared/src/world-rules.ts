@@ -838,10 +838,14 @@ export function fmtUtcClock(at: number): string {
 /**
  * Fields of the world feed line of a maintenance window (chat.ts CHAT.FEED.maintenance, HW §11.1, §15 step 1): the UTC
  * day and time of the switch and the time the lobby closes — "Update on Oct 20 at 06:00 UTC: new drops close at 05:05
- * UTC". Absolute times: the line stays in the feed (30 days) and must not go stale like a countdown.
+ * UTC". Absolute times: the line stays in the feed (30 days) and must not go stale like a countdown. A lobby that closes
+ * on the UTC day before the switch (a switch at 00:00–00:54 UTC) carries its own day — "Update on Oct 20 at 00:30 UTC:
+ * new drops close at Oct 19 23:35 UTC" — never a bare 23:35 that reads as the evening after the update.
  */
 export function maintenanceFeedFields(at: number, lobbyCloseAt: number): { day: string; at: string; close: string } {
-  return { day: fmtMonthDay(at), at: fmtUtcClock(at), close: fmtUtcClock(lobbyCloseAt) };
+  const day = fmtMonthDay(at);
+  const closeDay = fmtMonthDay(lobbyCloseAt);
+  return { day, at: fmtUtcClock(at), close: closeDay === day ? fmtUtcClock(lobbyCloseAt) : `${closeDay} ${fmtUtcClock(lobbyCloseAt)}` };
 }
 
 // ---------------------------------------------------------------- §12 world map, wipe warnings
