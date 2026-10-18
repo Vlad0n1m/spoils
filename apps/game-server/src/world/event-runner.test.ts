@@ -156,19 +156,45 @@ test("the post queue keeps the order (a summary never overtakes its mints), buff
   const out: string[] = [];
   let ok = false;
   const q = new ResPostQueue({ now: () => now, send: async (p) => (ok ? (out.push(p.path), "ok") : "failed") });
-  q.push({ path: "/api/world/resource-mint", body: {} as never });
-  q.push({ path: "/api/world/event-summary", body: {} as never });
+  q.push({ path: "/api/world/resource-mint", body: { eventId: "E" } as never });
+  q.push({ path: "/api/world/event-summary", body: { eventId: "E" } as never });
   await q.flush();
   assert.equal(q.size, 2);
   ok = true;
   await q.flush();
   assert.deepEqual(out, ["/api/world/resource-mint", "/api/world/event-summary"]);
   ok = false;
-  q.push({ path: "/api/world/resource-mint", body: {} as never });
+  q.push({ path: "/api/world/resource-mint", body: { eventId: "E" } as never });
   await new Promise((r) => setImmediate(r));
   now = RES_PLAN.HOST_BUFFER_MS + 1;
   ok = true;
   await q.flush();
   assert.equal(q.dropped, 1);
   assert.equal(q.size, 0);
+});
+
+test("the post queue: one lane per event — an event whose posts keep failing never holds back another room's mints and summary", async () => {
+  let now = 0;
+  const out: string[] = [];
+  // W answers 5xx for every post of event A (its row is broken), and answers B's.
+  const q = new ResPostQueue({ now: () => now, send: async (p) => ((p.body as { eventId: string }).eventId === "A" ? "failed" : (out.push(`${(p.body as { eventId: string }).eventId}${p.path}`), "ok")) });
+  q.push({ path: "/api/world/resource-mint", body: { eventId: "A" } as never });
+  q.push({ path: "/api/world/event-summary", body: { eventId: "A" } as never });
+  q.push({ path: "/api/world/resource-mint", body: { eventId: "B" } as never });
+  q.push({ path: "/api/world/event-summary", body: { eventId: "B" } as never });
+  await q.flush();
+  assert.deepEqual(out, ["B/api/world/resource-mint", "B/api/world/event-summary"], "B's posts land, in their order");
+  assert.equal(q.size, 2, "A's wait in their own lane");
+  assert.equal(q.laneCount, 1);
+  // B's next event keeps landing while A still fails; past the buffer only A's posts age out — nothing else is dropped.
+  now = RES_PLAN.HOST_BUFFER_MS - 1;
+  q.push({ path: "/api/world/resource-mint", body: { eventId: "C" } as never });
+  await q.flush();
+  assert.equal(out.at(-1), "C/api/world/resource-mint");
+  now = RES_PLAN.HOST_BUFFER_MS + 1;
+  await q.flush();
+  assert.equal(q.dropped, 2);
+  assert.equal(q.sent, 3);
+  assert.equal(q.size, 0);
+  assert.equal(q.laneCount, 0);
 });

@@ -1,7 +1,9 @@
 /**
  * Event runner of a hex host (WP-10; HW §9.2, §9.12; plan §0.3): the assignment's `plans` — W's event plans of this
  * host's tiles for the running and the next cycle — applied to the rooms (TileDirectory.fetch calls applyEventPlans
- * on every assignment that lands; a room created after its plan came gets it on the next poll, ≤ ASSIGNMENT_POLL_MS).
+ * on every assignment that lands), and the plan of W's raids/open answer — the source of truth (HW §9.2) — applied to
+ * its room as soon as the room registers (TileDirectory.register calls applyOpenPlan), so a room created after its
+ * plan came does not wait for the next poll.
  *
  *   - a resource plan → the room's ResourceEvents (sim/resource-events.ts: the yard's event, its timers, minted / cap);
  *     the room's posts (mints, state, summary) go through the process' ResPostQueue (world/res-posts.ts);
@@ -61,6 +63,19 @@ export function applyEventPlans(dir: TileDirectory, plans: readonly WorldEventPl
     for (const id of skippedSent) if (!keep.has(id)) skippedSent.delete(id);
   }
   void queue.flush();
+}
+
+/**
+ * The plan of the room's raids/open answer (HW §9.2 «план приходит в assignment и ещё раз в ответе raids/open — источник
+ * истины»): applied to the room at once, judged late by when this host first saw it (the assignment's time when it came
+ * there first, else `now`). A plan of another tile or cycle is ignored.
+ */
+export function applyOpenPlan(room: TileRoom, at: { tileKey: string; cycle: number }, p: WorldEventPlan, now: number): ReturnType<typeof applyPlanToRoom> {
+  if (p.tileKey !== at.tileKey || p.cycle !== at.cycle || room.disposed || room.match.ended) return "ignored";
+  if (!firstSeen.has(p.id)) firstSeen.set(p.id, now);
+  const r = applyPlanToRoom(room, p, firstSeen.get(p.id)!);
+  void queue.flush();
+  return r;
 }
 
 /** One plan on one room (exported for the tests): run it, schedule its ticker lines, or cancel them and tell W. */

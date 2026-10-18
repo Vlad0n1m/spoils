@@ -90,7 +90,7 @@ import type { PlayerRuntime } from "../sim/types.js";
 import { standaloneAssignment, warmAssigned } from "./assignment.js";
 import { worldNow } from "./clock.js";
 import { economyMode } from "./directory.js";
-import { applyEventPlans } from "./event-runner.js";
+import { applyEventPlans, applyOpenPlan } from "./event-runner.js";
 import { relayFeed } from "./feed-relay.js";
 import { heartbeatBody } from "./heartbeat.js";
 
@@ -519,6 +519,8 @@ export class TileDirectory {
         e.registered = true;
         e.room.match.configureLoot({ mintMult: r.mintMult, legendaryToken: r.legendaryToken ?? null });
         if (e.tier === 2) setEvacLeft(e.room.match, r.evacLeft ?? EVAC.PAID_PER_CYCLE);
+        // WP-10 (HW §9.2): the open answer's plan is the source of truth — the room runs it now, not at the next poll.
+        if (r.plan) applyOpenPlan(e.room, { tileKey: e.key, cycle: e.tc.cycle }, r.plan, this.deps.now());
         return;
       }
       await new Promise<void>((resolve) => {
