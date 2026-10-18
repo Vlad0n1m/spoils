@@ -78,13 +78,20 @@ describe("WP-10: the Satellite Crash's smoke is seen from the whole tile (HW §9
     assert.ok(crashSmokePuffs(1_000, 0.5)[0]!.r < a[0]!.r);
   });
 
-  it("stands at the crash when it is on the screen, else at the screen edge toward it", () => {
+  it("stands at the crash when it is on the screen, else at the screen edge toward it, clear of the HUD's rows", () => {
     assert.deepEqual(crashSmokeAnchor({ x: 300, y: 200 }, 800, 600), { x: 300, y: 200, edge: false, angle: Math.atan2(200 - 300, 300 - 400) });
+    const E = CRASH_SMOKE.EDGE;
     const right = crashSmokeAnchor({ x: 5_000, y: 300 }, 800, 600);
     assert.equal(right.edge, true);
-    assert.equal(right.x, 800 - CRASH_SMOKE.EDGE_MARGIN);
+    assert.equal(right.x, 800 - E.SIDE);
     assert.equal(right.y, 300);
+    // Up and to the left (the wipe pill's corner): on the line toward it, below the HUD's top row.
     const corner = crashSmokeAnchor({ x: -4_000, y: -9_000 }, 800, 600);
-    assert.ok(corner.edge && corner.y === CRASH_SMOKE.EDGE_MARGIN && corner.x > 0 && corner.x < 400, JSON.stringify(corner));
+    assert.ok(corner.edge && corner.y === E.TOP && corner.x > E.SIDE && corner.x < 400, JSON.stringify(corner));
+    const down = crashSmokeAnchor({ x: 400, y: 9_000 }, 800, 600);
+    assert.equal(down.y, 600 - E.BOTTOM);
+    // A tiny screen keeps the column at its centre line rather than past it.
+    const tiny = crashSmokeAnchor({ x: 400, y: -500 }, 200, 150);
+    assert.ok(tiny.y >= 0 && tiny.y <= 75, JSON.stringify(tiny));
   });
 });

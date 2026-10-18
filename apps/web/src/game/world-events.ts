@@ -15,7 +15,7 @@
  * fog, at the screen edge when the crash is off-screen: seen from the whole tile, HW §9.6).
  */
 
-import { Assets, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
+import { Assets, Container, Graphics, Sprite, Text, Texture, TilingSprite } from "pixi.js";
 import {
   HOT,
   KOTH_CTL,
@@ -131,8 +131,11 @@ export function wevStatusLine(kind: number, state: number, zoneName: string, at:
   return null;
 }
 
-/** The Satellite Crash's smoke column (HW §9.6 «дым виден со всего тайла»): puffs a column keeps, its rise and the edge pip. */
-export const CRASH_SMOKE = { PUFFS: 9, RISE_PX: 150, PERIOD_MS: 3_200, PUFF_R: 16, EDGE_MARGIN: 34 } as const;
+/**
+ * The Satellite Crash's smoke column (HW §9.6 «дым виден со всего тайла»): puffs a column keeps, its rise, and where the
+ * edge column may stand — inside the screen, clear of the HUD's top row (wipe, XP, the extract chip) and its bottom bar.
+ */
+export const CRASH_SMOKE = { PUFFS: 11, RISE_PX: 230, PERIOD_MS: 3_600, PUFF_R: 20, EDGE: { TOP: 110, BOTTOM: 150, SIDE: 48 } } as const;
 
 /**
  * One frame of the crash column in screen px around its foot (pure, for the tests): PUFFS puffs, each rising RISE_PX
@@ -157,16 +160,25 @@ export function crashSmokePuffs(nowMs: number, scale = 1): Array<{ dx: number; d
  * Where the column stands on the screen: at its point when that is inside the screen (margin kept for the plume), else
  * at the screen edge toward it (`edge`, with the direction `angle` for the pip) — so it is seen from the whole tile.
  */
-export function crashSmokeAnchor(p: { x: number; y: number }, w: number, h: number, margin: number = CRASH_SMOKE.EDGE_MARGIN): { x: number; y: number; edge: boolean; angle: number } {
+export function crashSmokeAnchor(
+  p: { x: number; y: number },
+  w: number,
+  h: number,
+  m: { TOP: number; BOTTOM: number; SIDE: number } = CRASH_SMOKE.EDGE,
+): { x: number; y: number; edge: boolean; angle: number } {
   const inside = p.x >= 0 && p.y >= 0 && p.x <= w && p.y <= h;
   const cx = w / 2;
   const cy = h / 2;
   const angle = Math.atan2(p.y - cy, p.x - cx);
   if (inside) return { x: p.x, y: p.y, edge: false, angle };
+  // Along the ray from the screen's centre, to the first side of the inner box (the HUD's rows kept clear).
   const dx = p.x - cx;
   const dy = p.y - cy;
-  const kx = dx === 0 ? Infinity : (cx - margin) / Math.abs(dx);
-  const ky = dy === 0 ? Infinity : (cy - margin) / Math.abs(dy);
+  const left = Math.min(cx, m.SIDE);
+  const top = Math.min(cy, m.TOP);
+  const bottom = Math.min(cy, m.BOTTOM);
+  const kx = dx === 0 ? Infinity : (cx - left) / Math.abs(dx);
+  const ky = dy === 0 ? Infinity : (dy < 0 ? cy - top : cy - bottom) / Math.abs(dy);
   const k = Math.min(kx, ky);
   return { x: cx + dx * k, y: cy + dy * k, edge: true, angle };
 }
@@ -212,11 +224,22 @@ class YardLayer {
     for (const a of yardArt(site, (SITE_KINDS[kind] ?? "idle") as SiteKind)) {
       void Assets.load<Texture>(a.src).then((t) => {
         if (this.disposed || this.kind !== kind || this.map !== map) return;
+        if (a.layer === "grain") {
+          // The grit over the stretched ground (yard-art.ts YARD_GRAIN): one tile a tilePx world px, multiplied in.
+          const g = new TilingSprite({ texture: t, width: a.w, height: a.h });
+          g.position.set(a.x, a.y);
+          const k = (a.tilePx ?? t.width) / (t.width || 1);
+          g.tileScale.set(k, k);
+          g.alpha = a.alpha ?? 0.3;
+          g.blendMode = "multiply";
+          this.ground.addChild(g);
+          return;
+        }
         const s = new Sprite(t);
         s.position.set(a.x, a.y);
         s.width = a.w;
         s.height = a.h;
-        (a.layer === "ground" ? this.ground : this.props).addChild(s);
+        (a.layer === "ground" ? this.ground : this.props).addChildAt(s, a.layer === "ground" ? 0 : this.props.children.length);
       }).catch(() => undefined);
     }
   }

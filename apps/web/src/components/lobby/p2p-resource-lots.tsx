@@ -222,8 +222,8 @@ export function MyResourceLots({ refreshKey, onChanged }: { refreshKey: number; 
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={resourceIcon(l.resource)} alt="" width={28} height={28} className="h-7 w-7 object-contain" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-white/90">{resourceLotLabel(l.resource, l.units, l.bp)}</span>
-              <span className="block text-xs text-white/60">
+              <span className="font-body block truncate leading-tight text-white/90">{resourceLotLabel(l.resource, l.units, l.bp)}</span>
+              <span className="font-body block text-xs leading-tight text-white/60">
                 {l.status === "active" ? (l.reserved ? "A buyer is paying…" : `${timeLeft(l.expiresAt, now)} left`) : l.status === "sold" ? "Sold" : l.status === "expired" ? "Expired" : "Cancelled"}
               </span>
             </span>

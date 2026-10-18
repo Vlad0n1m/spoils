@@ -4,7 +4,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import clsx from "clsx";
 import { donateRulesLabel, type ResourceKey } from "@extract/shared";
 import { resourceIcon } from "@/lib/hex-art";
-import { useLobby } from "@/lib/lobby/lobby-context";
 import type { DonateStateDto } from "@/lib/guild/donate";
 import type { ActResult } from "../party-context";
 
@@ -13,7 +12,7 @@ import type { ActResult } from "../party-context";
  * lists the resources of the caller's stash (GET /api/guild/base/donate: units, BP and how many of them count for
  * points now — `Counts for points` — or only build the base — `Base only`, GS P-4 p. 1–6), the line
  * `Pending: N pts · donate by …`, and donates a resource: POST /api/guild/base/donate {requestId, resource, units}.
- * It reads its own state (on mount, on opening, after a donation and every STATE_REFRESH_MS while the lobby shows), so
+ * It reads its own state (on mount, on opening, after a donation and every STATE_REFRESH_MS while the page shows), so
  * the Base tab (WP-12) only mounts it with one line. One requestId per opening of the window: a double click donates
  * once. The base gets the BP at once (the tab reloads); the points come with the event's DONE (≤ 30 min, the
  * resource-score job). Every text with a rule number comes from the server or the rules book; no <form> (the iDos frame).
@@ -36,9 +35,20 @@ function newRequestId(): string {
   }
 }
 
+/** The page is shown (document.visibilityState): the slow refresh pauses in a background tab. */
+function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
+  useEffect(() => {
+    const on = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", on);
+    return () => document.removeEventListener("visibilitychange", on);
+  }, []);
+  return visible;
+}
+
 /** The caller's Donate window state (null until the first read lands, or when the caller is in no guild). */
 function useDonateState(): { state: DonateStateDto | null; refresh: () => Promise<void> } {
-  const { visible } = useLobby();
+  const visible = usePageVisible();
   const [state, setState] = useState<DonateStateDto | null>(null);
   const refresh = useCallback(async () => {
     try {
@@ -135,58 +145,61 @@ function DonateWindow({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-2xl border-[3px] border-black bg-[#1d2333] p-4 text-white shadow-[0_6px_0_#000] outline-none"
+        className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border-[3px] border-black bg-[#1d2333] text-white shadow-[0_6px_0_#000] outline-none"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 id={titleId} className="text-lg tracking-wide">
-          Donate to the base
-        </h3>
-        <p className={NOTE}>{donateRulesLabel()}</p>
-        {pending && <p className="font-body text-sm font-bold text-amber-200">{pending}</p>}
-        <ul role="radiogroup" aria-label="Resource" className="flex flex-col gap-1.5">
-          {rows.map((r) => (
-            <li key={r.resource}>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={pick === r.resource}
-                onClick={() => choose(r.resource)}
-                className={clsx(
-                  "font-body flex w-full items-center gap-2 rounded-xl border-2 border-black px-2 py-1.5 text-left text-sm",
-                  pick === r.resource ? "bg-zooa-lime/20 ring-2 ring-zooa-lime" : "bg-black/30",
-                )}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={resourceIcon(r.resource)} alt="" width={32} height={32} className="h-8 w-8 shrink-0 object-contain" draggable={false} />
-                <span className="min-w-0 flex-1">
-                  <span className="block font-bold">
-                    {r.name} · {r.bpLabel}
+        {/* The body scrolls on a short phone screen; the buttons below it stay in reach. */}
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 pb-3">
+          <h3 id={titleId} className="text-lg tracking-wide">
+            Donate to the base
+          </h3>
+          <p className={NOTE}>{donateRulesLabel()}</p>
+          {pending && <p className="font-body text-sm font-bold text-amber-200">{pending}</p>}
+          <ul role="radiogroup" aria-label="Resource" className="flex flex-col gap-1.5">
+            {rows.map((r) => (
+              <li key={r.resource}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={pick === r.resource}
+                  onClick={() => choose(r.resource)}
+                  className={clsx(
+                    "font-body flex w-full items-center gap-2 rounded-xl border-2 border-black px-2 py-1.5 text-left text-sm",
+                    pick === r.resource ? "bg-zooa-lime/20 ring-2 ring-zooa-lime" : "bg-black/30",
+                  )}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={resourceIcon(r.resource)} alt="" width={32} height={32} className="h-8 w-8 shrink-0 object-contain" draggable={false} />
+                  <span className="min-w-0 flex-1">
+                    <span className="font-body block font-bold leading-tight">
+                      {r.name} · {r.bpLabel}
+                    </span>
+                    <span className="font-body block text-xs leading-tight text-white/70">{r.splitLabel}</span>
                   </span>
-                  <span className="block text-xs text-white/70">{r.splitLabel}</span>
-                </span>
-                <span className="tabular-nums">{r.units}</span>
+                  <span className="tabular-nums">{r.units}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {row && (
+            <label className="font-body flex items-center gap-2 text-sm">
+              <span className="shrink-0">Units</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={row.units}
+                value={qty}
+                onChange={(e) => setQty(Math.max(1, Math.min(row.units, Math.floor(Number(e.target.value) || 1))))}
+                className="w-24 rounded-lg border-2 border-black bg-white px-2 py-1 text-black"
+              />
+              <button type="button" onClick={() => setQty(row.units)} className={clsx(BTN, "min-h-9 bg-white text-black")}>
+                All
               </button>
-            </li>
-          ))}
-        </ul>
-        {row && (
-          <label className="font-body flex items-center gap-2 text-sm">
-            <span className="shrink-0">Units</span>
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={row.units}
-              value={qty}
-              onChange={(e) => setQty(Math.max(1, Math.min(row.units, Math.floor(Number(e.target.value) || 1))))}
-              className="w-24 rounded-lg border-2 border-black bg-white px-2 py-1 text-black"
-            />
-            <button type="button" onClick={() => setQty(row.units)} className={clsx(BTN, "min-h-9 bg-white text-black")}>
-              All
-            </button>
-          </label>
-        )}
-        <div className="flex flex-wrap justify-end gap-2">
+            </label>
+          )}
+        </div>
+        <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t-2 border-black/40 px-4 py-3">
           <button type="button" onClick={onClose} className={clsx(BTN, "bg-white text-black")}>
             Cancel
           </button>
