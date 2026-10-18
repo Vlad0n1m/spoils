@@ -3,13 +3,15 @@
  * приходит DONE (≤ 30 мин)», §10: по событию + раз в 5 мин; WP-10). A donation builds the base at once; its points
  * need the event's `contested` (P-4 p. 5), known only at DONE. The event's summary (lib/world/resource-events.ts
  * finishEvent) calls `scoreEvent` right away; this job sweeps every 5 min for what that call missed (a failure, a web
- * restart) and for VOID events (a crashed room never sends its summary: its units score as uncontested). Each
+ * restart) and for VOID events (a crashed room never sends its summary: its units score as uncontested); first it
+ * voids the events still not DONE RES_PLAN.STUCK_AFTER_MS after their end (sweepStuckEvents). Each
  * (donation, event) is scored once: the rows are unique on (source, ref = `<donation>:<event>`)
  * (lib/guild/donate.ts scoreDonationEvent).
  */
 import { sql } from "drizzle-orm";
 import type { Db } from "../inventory/db";
 import { scoreDonationEvent } from "../guild/donate";
+import { sweepStuckEvents } from "../world/resource-events";
 
 /** Pairs scored in one run at most (the next run takes the rest). */
 export const RESOURCE_SCORE_BATCH = 200;
@@ -27,6 +29,8 @@ export async function scoreEvent(db: Db, eventId: string, now: number): Promise<
 export interface ResourceScoreResult {
   pairs: number;
   points: number;
+  /** Events voided by the sweep (lib/world/resource-events.ts sweepStuckEvents). */
+  voided: number;
 }
 
 /** Donations older than this are no longer swept (their deadline is long past: their rows were written or never can be). */
@@ -38,6 +42,8 @@ export const RESOURCE_SCORE_WINDOW_MS = 14 * 86_400_000;
  * for ever).
  */
 export async function resourceScore(db: Db, now: number, limit = RESOURCE_SCORE_BATCH): Promise<ResourceScoreResult> {
+  // First the events W gives up on (a lost summary, a plan that never ran): VOID, so their units score below.
+  const voided = await sweepStuckEvents(db, now);
   const r = await db.execute<{ donation_id: number; event_id: string }>(sql`
     select distinct u.donation_id, u.event_id::text as event_id
     from resource_units u join world_events e on e.id = u.event_id join guild_donations d on d.id = u.donation_id
@@ -49,5 +55,5 @@ export async function resourceScore(db: Db, now: number, limit = RESOURCE_SCORE_
     limit ${Math.max(1, Math.floor(limit))}`);
   let points = 0;
   for (const x of r.rows) points += await db.transaction((tx) => scoreDonationEvent(tx, Number(x.donation_id), x.event_id, now));
-  return { pairs: r.rows.length, points };
+  return { pairs: r.rows.length, points, voided };
 }

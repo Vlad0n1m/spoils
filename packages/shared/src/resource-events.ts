@@ -167,6 +167,11 @@ export const RES_PLAN = {
   CRON_TIMEOUT_MS: 20_000,
   /** Host buffers resource posts while the web is down, at most this long. */
   HOST_BUFFER_MS: 10 * MIN,
+  /**
+   * W voids an event not DONE this long after its end (its summary lost past the host's buffer, or its room never
+   * opened): VOID, scored as uncontested (HEX_WORLD_PLAN §5). Longer than HOST_BUFFER_MS.
+   */
+  STUCK_AFTER_MS: 15 * MIN,
 } as const;
 
 const clampN = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));

@@ -331,6 +331,48 @@ describe("resource book (HW §9.9)", () => {
   });
 });
 
+describe("the events W gives up on (WP-10, HEX_WORLD_PLAN §5)", () => {
+  test("the room's end voids its plan that never ran; the sweep voids an event without its summary, reveals r, its units score uncontested", async () => {
+    await world();
+    await season();
+    // A room that ended before its plan started: VOID `never_ran` at the end.
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    await db.execute(sql`update world_events set match_id = ${m}::uuid where id = ${ev}::uuid`);
+    await applyEnd(db, { matchId: m, mapId: L.byKey.get(T3.key)!.mapId as never, matchSeed: 7, startedAt: NOW - HOUR, endedAt: NOW, participants: [], leftOnMap: [], minted: [], entries: [] }, new Date(NOW));
+    const a = await db.execute<{ state: string; end_state: string }>(sql`select state, end_state from world_events where id = ${ev}::uuid`);
+    assert.deepEqual([a.rows[0]!.state, a.rows[0]!.end_state], ["VOID", "never_ran"]);
+    // An event that ran (units minted, carried out, donated) and whose summary was lost past the host's buffer.
+    const k2 = L.tiles.filter((x) => x.tier === 3)[2]!.key;
+    const m2 = await room(k2);
+    const ev2 = await eventRow(k2);
+    await db.execute(sql`update world_events set match_id = ${m2}::uuid, state = 'ACTIVE' where id = ${ev2}::uuid`);
+    const c = await crew("LOST", 1, m2, k2);
+    const seqs = Array.from({ length: 30 }, (_, i) => i + 1);
+    await mint(ev2, m2, { id: c.members[0]!, entry: c.entries[0]!, guild: c.g }, 1, 30);
+    assert.equal((await applyExit(db, exitReport(m2, c.members[0]!, c.entries[0]!, { resources: [stack(ev2, seqs, c.members[0]!, c.g)] }), new Date(NOW))).status, "applied");
+    const d = await donate(db, c.members[0]!, { requestId: rid(), resource: "oil", units: 30 }, NOW + MIN);
+    assert.ok(d.ok && d.points === 0, "points wait for the event's end");
+    // The room's end does not void a plan that minted units.
+    await applyEnd(db, { matchId: m2, mapId: L.byKey.get(k2)!.mapId as never, matchSeed: 7, startedAt: NOW - HOUR, endedAt: NOW, participants: [], leftOnMap: [], minted: [], entries: c.entries }, new Date(NOW + 2 * MIN));
+    const ends = await db.execute<{ ms: string }>(sql`select (extract(epoch from ends_at) * 1000)::bigint::text as ms from world_events where id = ${ev2}::uuid`);
+    const endsAt = Number(ends.rows[0]!.ms);
+    assert.equal((await resourceScore(db, endsAt + RES_PLAN.STUCK_AFTER_MS - 1)).voided, 0, "not before STUCK_AFTER_MS");
+    const r = await resourceScore(db, endsAt + RES_PLAN.STUCK_AFTER_MS + 1);
+    assert.equal(r.voided, 1);
+    const b = await db.execute<{ state: string; end_state: string; seed: string }>(sql`select state, end_state, seed from world_events where id = ${ev2}::uuid`);
+    assert.deepEqual([b.rows[0]!.state, b.rows[0]!.end_state], ["VOID", "no_summary"]);
+    const t = L.byKey.get(k2)!;
+    assert.equal(b.rows[0]!.seed, planSeed(W, k2, tileCycleNow(t.phase, NOW).cycle).toString("hex"));
+    const rows = await points(c.members[0]!);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.reason, "uncontested");
+    assert.ok(rows[0]!.points > 0);
+    assert.equal((await resourceScore(db, endsAt + RES_PLAN.STUCK_AFTER_MS + 2)).pairs, 0, "scored once");
+    for (const x of resourceChecks) assert.equal((await db.transaction((tx) => x.run(tx))).count, 0, x.key);
+  });
+});
+
 // ---------------------------------------------------------------- DONE, donations, points
 
 interface Crew {

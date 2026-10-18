@@ -23,6 +23,7 @@
 import { sql } from "drizzle-orm";
 import {
   RES_EVENTS,
+  RES_PLAN,
   SEASON_RULES,
   contestDamage,
   hexLayout,
@@ -272,7 +273,39 @@ export async function endRoomResources(tx: Tx, matchId: string, expired: Readonl
   const mia = await tx.execute(sql`
     update resource_units set state = 'destroyed', end_reason = 'mia', match_id = null, updated_at = ${now}
     where state = 'in_raid' and match_id = ${matchId}::uuid`);
+  // The room's plan that never started (the room ended first, no unit minted): VOID now, not at the sweep.
+  await tx.execute(sql`
+    update world_events set state = 'VOID', end_state = 'never_ran', done_at = ${now}
+    where match_id = ${matchId}::uuid and state in ('PLANNED', 'ANNOUNCED')
+      and not exists (select 1 from resource_units u where u.event_id = world_events.id)`);
   return { expired: ex, mia: mia.rowCount ?? 0 };
+}
+
+/**
+ * The events W gives up on (WP-10; the resource-score cron, every 5 min): not DONE / VOID RES_PLAN.STUCK_AFTER_MS
+ * after their end — a room that never opened (no match), a plan that never ran, a summary lost past the host's buffer —
+ * become VOID (`never_ran` / `no_summary`) and reveal their seed; their donated units then score as uncontested. Also
+ * reveals the seed of a VOID event whose end has passed (a crashed room's). Returns the events voided.
+ */
+export async function sweepStuckEvents(db: Db, now: number, limit = 200): Promise<number> {
+  const r = await db.execute<{ id: string; world_id: string; tile_key: string; tile_cycle: number; state: string }>(sql`
+    select id::text as id, world_id, tile_key, tile_cycle, state from world_events
+    where ends_at < ${new Date(now - RES_PLAN.STUCK_AFTER_MS)} and (state not in ('DONE', 'VOID') or (state = 'VOID' and seed is null))
+    order by ends_at limit ${Math.max(1, Math.floor(limit))}`);
+  let voided = 0;
+  for (const e of r.rows) {
+    const seed = revealSeed(e.world_id, e.tile_key, Number(e.tile_cycle));
+    if (e.state === "VOID") {
+      await db.execute(sql`update world_events set seed = ${seed} where id = ${e.id}::uuid and seed is null`);
+      continue;
+    }
+    const why = e.state === "PLANNED" || e.state === "ANNOUNCED" ? "never_ran" : "no_summary";
+    const up = await db.execute(sql`
+      update world_events set state = 'VOID', end_state = ${why}, seed = ${seed}, done_at = ${new Date(now)}
+      where id = ${e.id}::uuid and state not in ('DONE', 'VOID')`);
+    voided += up.rowCount ?? 0;
+  }
+  return voided;
 }
 
 /** A room that crashed (void-orphans): its units → void; its event → VOID (units in other rooms and stashes stay). */
