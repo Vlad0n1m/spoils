@@ -294,6 +294,25 @@ describe("ChatClient: the dock's poll loop (HW §11.2)", () => {
     assert.deepEqual(snap.lines[G]?.map((l) => l.text), ["yo"], "nothing read again");
   });
 
+  test("repoll() / refresh() between polls (the Guild panel's 10 s repoll in the gap): the next poll's network failure is still a failure", async () => {
+    for (const call of ["repoll", "refresh"] as const) {
+      const env = new Env([{ body: page(5, [line(5, "yo")]) }, "net", { body: page(5) }]);
+      env.manual = true;
+      env.client.start();
+      await until(() => env.sleeps.length === 1, `${call}: the gap after the first answer`);
+      assert.equal(env.sleeps[0]!.ms, GAP - RTT);
+      // No poll in flight: nothing to abort, and nothing may linger for the next one.
+      env.client[call]();
+      env.release();
+      await until(() => env.sleeps.length === 2, `${call}: the wait after the failed poll ${JSON.stringify(env.sleeps)}`);
+      assert.equal(env.starts.length, 2);
+      assert.equal(env.sleeps[1]!.ms, B0, `${call}: the failure backs off (${JSON.stringify(env.sleeps)})`);
+      assert.ok(env.statuses.includes("reconnecting"), `${call}: the dock says so: ${env.statuses.join(",")}`);
+      env.client.stop();
+      await env.client.settled();
+    }
+  });
+
   test("stop() aborts the waiting poll; a loop stopped and started again runs once, not twice", async () => {
     const env = new Env(["hang", { body: page(4) }, { body: page(4) }]);
     env.client.start();

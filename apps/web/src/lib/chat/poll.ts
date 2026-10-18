@@ -91,6 +91,16 @@ export class ChatHub {
   private readonly gens = new Map<string, number>();
   private readonly supSentAt = new Map<string, number>();
   private readonly ctxCache = new Map<string, { nick: string; ctx: ChatContext }>();
+  /**
+   * Context invalidations (dropContext, `{ctx}`, `{blk}`): a counter, and per account the count at its last one. A
+   * context load that overlapped an invalidation of its account read the database before that change committed: it is
+   * not cached (it would hide the change for CHAT.CACHE.CHANNELS_MS), and a poll that started before it reads again
+   * once it listens (the `{ctx}` wake found no waiter of it yet). Below `ctxDropFloor` — pruned, counts as dropped.
+   */
+  private ctxEpoch = 0;
+  private ctxDropFloor = 0;
+  private readonly ctxDroppedAt = new Map<string, number>();
+  private readonly loadContext: typeof loadChatContext;
   private readonly settingsCache = new Map<string, { at: number; s: ChannelSettings }>();
   private readonly slowCheckedAt = new Map<string, number>();
   private bus: ChatBus | null = null;
@@ -110,9 +120,10 @@ export class ChatHub {
   constructor(
     readonly db: Db,
     private readonly now: Clock = Date.now,
-    opts: { maxWaiters?: number } = {},
+    opts: { maxWaiters?: number; loadContext?: typeof loadChatContext } = {},
   ) {
     this.maxWaiters = opts.maxWaiters ?? CHAT.POLL.MAX_WAITERS;
+    this.loadContext = opts.loadContext ?? loadChatContext;
   }
 
   // ------------------------------------------------------------ the bus
@@ -233,7 +244,7 @@ export class ChatHub {
     }
     if (typeof m.sup === "string" && m.pid !== this.pid) this.supersede(m.sup.toLowerCase());
     if (typeof m.cfg === "string") this.settingsCache.delete(m.cfg);
-    if (typeof m.blk === "string") this.ctxCache.delete(m.blk.toLowerCase());
+    if (typeof m.blk === "string") this.dropContext(m.blk);
     if (typeof m.ctx === "string") this.contextChanged(m.ctx);
     if (m.rings === "reset") this.resetRings();
   }
@@ -254,14 +265,31 @@ export class ChatHub {
     const id = who.userId.toLowerCase();
     const c = this.ctxCache.get(id);
     if (c && now - c.ctx.loadedAt < CHAT.CACHE.CHANNELS_MS && c.nick === who.nickname) return c.ctx;
-    const fresh = await loadChatContext(this.db, who, now);
+    const started = this.ctxEpoch;
+    const fresh = await this.loadContext(this.db, who, now);
+    // Invalidated while it loaded: what it read may predate the change — use it once, never cache it.
+    if (this.contextDroppedSince(id, started)) return fresh;
     this.ctxCache.set(id, { nick: who.nickname, ctx: fresh });
     if (this.ctxCache.size > 20_000) this.ctxCache.delete(this.ctxCache.keys().next().value as string);
     return fresh;
   }
 
+  /** The account's cached context goes (a block, a setting, a sanction, a guild or party joined or left). */
   dropContext(userId: string): void {
-    this.ctxCache.delete(userId.toLowerCase());
+    const id = userId.toLowerCase();
+    this.ctxCache.delete(id);
+    this.ctxEpoch++;
+    if (this.ctxDroppedAt.size >= 50_000 && !this.ctxDroppedAt.has(id)) {
+      // Bounded: every account forgotten here counts as dropped up to now.
+      this.ctxDroppedAt.clear();
+      this.ctxDropFloor = this.ctxEpoch;
+    }
+    this.ctxDroppedAt.set(id, this.ctxEpoch);
+  }
+
+  /** The account's context was invalidated after the counter read `epoch`. */
+  private contextDroppedSince(id: string, epoch: number): boolean {
+    return (this.ctxDroppedAt.get(id) ?? this.ctxDropFloor) > epoch;
   }
 
   /**
@@ -270,7 +298,7 @@ export class ChatHub {
    */
   contextChanged(userId: string): void {
     const id = userId.toLowerCase();
-    this.ctxCache.delete(id);
+    this.dropContext(id);
     this.waiters.get(id)?.wake();
   }
 
@@ -396,6 +424,7 @@ export class ChatHub {
     // A new poll ends the account's waiting one here (and, once per wait, in the other processes).
     this.supersede(userId);
     const gen = this.gens.get(userId)!;
+    const epoch = this.ctxEpoch;
     const ctx = await this.context(who);
     if (ctx.world && this.onWorldTick) void this.onWorldTick(ctx.world, this.now()).catch(() => undefined);
     const first = await this.collect(ctx, after);
@@ -492,7 +521,9 @@ export class ChatHub {
       }
       // A line LISTEN brought while the first read waited on the database (a ring primed, a cursor below a ring)
       // woke nobody — this poll was not listening yet: its ring is already past the cursor, so read it now.
-      if (channels.some((ch) => this.ringAhead(ch, cursors.get(ch) ?? -1))) w.wake();
+      // Likewise a `{ctx}` that came while the first read ran (a guild or party joined or left) woke no waiter of this
+      // poll, and that read may have used the old channel list: read again now.
+      if (this.contextDroppedSince(userId, epoch) || channels.some((ch) => this.ringAhead(ch, cursors.get(ch) ?? -1))) w.wake();
     });
   }
 }

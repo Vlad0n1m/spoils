@@ -138,7 +138,11 @@ export class ChatClient {
   private lastStart = Number.NEGATIVE_INFINITY;
   private backoff = 0;
   private netFails = 0;
-  /** refresh() aborted the waiting poll: not a failure, poll again. */
+  /**
+   * refresh() / repoll() aborted the poll in flight: its end is not a failure, poll again. Set only while a poll is in
+   * flight (`ctrl`) and cleared at the next poll's start: a call between polls (the gap, a backoff) must not turn the
+   * next poll's real network failure into a silent retry.
+   */
   private refreshing = false;
   /**
    * The current wait: stop() ends any, kick() a backoff or retryInMs one (never the 1 s gap between polls),
@@ -354,6 +358,7 @@ export class ChatClient {
       this.lastStart = this.now();
       const ctrl = new AbortController();
       this.ctrl = ctrl;
+      this.refreshing = false;
       const after = [...this.cursors].map(([k, v]) => `${k}@${v}`).join(",");
       // After a failure the first poll answers at once (wait=0): the dock shows `live` as soon as the server is back,
       // not after a long-poll of silence.
@@ -365,6 +370,7 @@ export class ChatClient {
         res = await this.fetchImpl(url, { credentials: "include", cache: "no-store", signal: ctrl.signal });
       } catch {
         // No answer at all: the network (or netDown()), or refresh().
+        if (this.ctrl === ctrl) this.ctrl = null;
         if (!alive()) break;
         if (this.refreshing) {
           this.refreshing = false;
@@ -384,6 +390,8 @@ export class ChatClient {
       }
       let body: PollResult | null = null;
       if (res.ok) body = (await res.json().catch(() => null)) as PollResult | null;
+      // The poll is over: refresh() / repoll() from here on aim at the next one (they abort only a poll in flight).
+      if (this.ctrl === ctrl) this.ctrl = null;
       if (!alive()) break;
       // refresh() / repoll() aimed at this request: its end is no failure; the flag never outlives the request.
       if (this.refreshing) {

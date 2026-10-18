@@ -1312,4 +1312,75 @@ describe("the Guild panel's chat after joining (WP-14 client review)", () => {
       await hub.stop();
     }
   });
+
+  /** A hub whose context loads (loadChatContext as is) stop after reading the database while `hold` is set. */
+  const gatedHub = () => {
+    const g: { hold: Promise<void> | null; read: (() => void) | null } = { hold: null, read: null };
+    const hub = new ChatHub(db, Date.now, {
+      loadContext: async (q, w, now, world) => {
+        const c = await loadChatContext(q, w, now, world);
+        if (g.hold) {
+          g.read?.();
+          await g.hold;
+        }
+        return c;
+      },
+    });
+    /** Holds the next loads; resolves once one has read the database, with the release. */
+    const holdNext = () => {
+      let release!: () => void;
+      g.hold = new Promise<void>((r) => (release = r));
+      const read = new Promise<void>((r) => (g.read = r));
+      return { read, release: () => ((g.hold = null), release()) };
+    };
+    return { hub, holdNext };
+  };
+
+  test("a context load that read the database before a guild join committed is not cached (CHAT.CACHE.CHANNELS_MS would hide the guild)", async () => {
+    // No LISTEN here: the `{ctx}` is handed over by hand, so nothing but the cache rule decides.
+    const { hub, holdNext } = gatedHub();
+    const [a, lead] = [await user(), await user()];
+    const gid = await guild("CCH", [lead, "leader"]);
+    const h = holdNext();
+    const loading = hub.context(who(a));
+    await h.read;
+    assert.ok(await db.transaction((tx) => addMember(tx, gid, a.id, "member", a.nick, Date.now())));
+    hub.contextChanged(a.id); // the commit's {ctx} NOTIFY, delivered while the old read is still on its way
+    h.release();
+    assert.equal((await loading).channels.guild, null, "the overlapping load read the old state");
+    assert.equal((await hub.context(who(a))).channels.guild, `guild:${gid}`, "the next one reads again, not the stale cache");
+  });
+
+  test("a poll whose first read overlapped the join's {ctx} (no waiter of it yet to wake) reads again once it waits, and answers at once", async () => {
+    const { hub, holdNext } = gatedHub();
+    hub.start(TEST_DATABASE_URL);
+    try {
+      await until(() => hub.listening);
+      const [a, lead] = [await user(), await user()];
+      const gid = await guild("CPL", [lead, "leader"]);
+      const key = `guild:${gid}`;
+      const first = await hub.poll(who(a), new Map(), 0);
+      assert.ok(!(key in first.channels));
+      let ctxSeen = false;
+      const orig = hub.contextChanged.bind(hub);
+      hub.contextChanged = (id: string) => {
+        orig(id);
+        if (id.toLowerCase() === a.id) ctxSeen = true;
+      };
+      hub.dropContext(a.id); // the next poll loads its context (and is held after reading the old state)
+      const h = holdNext();
+      const waiting = hub.poll(who(a), cursorsOf(first), 4_000);
+      await h.read;
+      const t0 = Date.now();
+      assert.ok(await db.transaction((tx) => addMember(tx, gid, a.id, "member", a.nick, t0)));
+      await until(() => ctxSeen, 3_000);
+      h.release();
+      const r = await waiting;
+      assert.ok(Date.now() - t0 < 2_000, `answered in ${Date.now() - t0} ms, not at the 4 s deadline`);
+      assert.ok(r.info?.channels.some((c) => c.key === key), "with the guild's channel");
+      assert.deepEqual(r.channels[key]?.lines.map((l) => l.text), [`${a.nick} joined`]);
+    } finally {
+      await hub.stop();
+    }
+  });
 });
