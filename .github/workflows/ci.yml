@@ -70,8 +70,8 @@ jobs:
   # art on the same setup (apps/web/scripts/e2e-art-wire.mjs: map plates and event art, the T4 plate, Base tab
   # pictures, the raid's World tab, the event yards of all 7 kinds at the raid's zoom — Pixi on SwiftShader,
   # pixel probes — and the lobby at rest: no frame each vsync, with a positive control), then the iDos shell's
-  # pictures from data in a test build
-  # served under /v/<build>/ (scripts/ci/idos-shell-art.mjs --build: deploy/idos-shell/dist-art, never dist/).
+  # pictures from data in a test build served under /v/<build>/ (scripts/ci/idos-shell-art.mjs --build:
+  # deploy/idos-shell/dist-art, never dist/).
   # Each E2E starts `next dev` itself on the mock world; playwright-core is not a web dependency, so it goes into
   # a temp dir here.
   lobby-e2e:
