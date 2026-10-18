@@ -16,13 +16,22 @@
  *   - convoy: a truck (an NPC without a brain) drives the yard's convoyPath at CONVOY.SPEED_PX_S with its escort; at
  *           HP 0 it stops and spills CONVOY.CRATES crates (search CONVOY.SEARCH_MS, damage interrupts) whose units are
  *           minted to whoever takes them, within the side quota; it reaches the end — EXPIRED;
- *   - scrap / crash / vault (phases 2–3): objects with a channel at them (F) — wrecks (SCRAP: waves, 12 s, damage −50 %
- *           progress, a grenade −50 % of the time left), terminals (CRASH: 60 s, damage −20 %), the drill (VAULT: 5 s to
- *           plant, 180 s a drilling, five openings, an alarm wave each) — each object gives its share of the cap
- *           (eventObjectUnits) within the quota;
+ *   - scrap / crash (phase 2): objects with a channel at them (F) — wrecks (SCRAP: three waves of four, +2 NPCs a wave,
+ *           12 s, damage −50 % progress, a grenade −50 % of the time left), terminals (CRASH: 60 s, damage −20 %; the
+ *           scanner's Signal 0–5 within SCANNER_PX of an unhacked one, a personal notice) — each object gives its share
+ *           of the cap (eventObjectUnits of the plan's cap) to its raider within the quota;
+ *   - vault (phase 3): the drill is planted at the vault door in PLANT_MS (a channel), then drills alone — an event
+ *           object with DRILL_HP that anyone may break (the opening in progress is lost, plant it again); each
+ *           DRILL_MS an opening puts a fifth of the cap into a vault box (searched like a crate, its units minted to the
+ *           taker within the quota) and raises an alarm wave of ALARM_WAVE;
  *   - lab   (phase 3): the Chemist (RES_MECH.LAB) wakes at its start; on its death the cases are split by side damage
  *           (splitByWeight with the side quota as the cap) and inside a side by damage; a case that does not fit falls
  *           at the feet.
+ * The pump also makes noise while RUNNING (a world sound heard OIL.NOISE_PX away) and, after OIL.SPOTLIGHT.AFTER_MS of a
+ * contest, shows its holders through the fog every EVERY_MS to everyone within the zone + RADIUS_PX (EventsMsg.spot).
+ * Its reinforcement comes from the hex edge nearest the yard (not from a gate); the water's single wave of WATER.WAVE
+ * comes from the yard's rim when a side first holds two valves. A player who left his guild mid-session is a solo side
+ * from W's next assignment on (makeSolo, HW §9.4).
  * Every grant mints seqs (1…cap, in order) and posts them (POST /api/world/resource-mint, buffered by the host while W
  * is away, HW §9.12). The EventLedger keeps what W needs at DONE (HW §9.11): rounds and holders, PvP damage between
  * sides in the yard + CONTEST_ZONE_EXTRA_PX, time together, deaths between sides, quotas.
@@ -42,10 +51,16 @@ import {
   SoundKind,
   WEV_STATE,
   WorldEvent,
+  baseSoundRadius,
   canContest,
+  crashSignal,
+  edgeToXY,
   encodeEventAux,
+  eventCapMax,
   eventCapUnits,
   eventObjectUnits,
+  hexNearestEdge,
+  inHex,
   isBossEventKind,
   isResEventKind,
   itemDef,
@@ -230,8 +245,6 @@ interface ConvoyRt {
   leg: number;
   truck: PlayerRuntime | null;
   stopped: boolean;
-  crates: SearchTarget[];
-  crateUnits: number[];
 }
 
 interface LabRt {
@@ -241,10 +254,31 @@ interface LabRt {
   split: boolean;
 }
 
+/** The Bank Heist (HW §9.6): the door, the plant channel, the drill (an event object), the openings and their boxes. */
+interface VaultRt {
+  door: { x: number; y: number };
+  plant: { rt: PlayerRuntime; endAt: number; x: number; y: number } | null;
+  /** The drill runtime (one per room: a broken one stands up again at the next plant). */
+  drill: PlayerRuntime | null;
+  /** Room clock the running opening started (the drill drilling), else −1. */
+  drillFrom: number;
+  openings: number;
+}
+
+/** A searchable box of unminted units (a convoy crate, a vault box): its units are minted to the taker. */
+interface UnmintedBox {
+  t: SearchTarget;
+  units: number;
+}
+
 /** An awake garrison NPC this close to the pump keeps it GUARDED (its posts ring the pump at 760–900 px). */
 export const GARRISON_GUARD_PX = RES_MECH.PUMP_GUARD_PX;
 /** The longest step the event's timers take at once (a sleeping room ticks rarely). */
 const STEP_MAX_MS = 1_000;
+/** Reinforcement spots on the hex edge: this far in, between these fractions of the edge's half-length from its middle (its gate). */
+const EDGE_INSET_PX = 360;
+const EDGE_U_FROM = 0.45;
+const EDGE_U_TO = 0.8;
 /** Channel distance (stand at the object) and the move that breaks it. */
 const CHANNEL_PX = RES_MECH.OBJECT.REACH_PX;
 const CHANNEL_MOVE_TOL_PX = RES_MECH.OBJECT.MOVE_TOL_PX;
@@ -288,6 +322,18 @@ export class ResourceEvents {
   private objects: EventObject[] = [];
   private convoy: ConvoyRt | null = null;
   private lab: LabRt | null = null;
+  private vault: VaultRt | null = null;
+  /** Convoy crates and vault boxes: searchable unminted units (minted to the taker within the quota). */
+  private readonly boxes: UnmintedBox[] = [];
+  /** OIL.SPOTLIGHT: the contest's unbroken time and the next spotlight; OIL.NOISE_PX: the next pump noise. */
+  private contestMs = 0;
+  private nextSpotAt = 0;
+  private nextNoiseAt = 0;
+  /** Water: the single wave came. Scrap: the wreck waves whose NPCs came. Crash: the next scanner pass, its last Signal by runtime. */
+  private waterWave = false;
+  private scrapWaves = 0;
+  private nextSignalAt = 0;
+  private readonly signals = new Map<PlayerRuntime, number>();
   /** Corpse loot key → the kill (corpse_kill takes). */
   private readonly kills = new Map<string, { user: string; guild: string | null; side: string; kid: string } | null>();
   private lastAux = "";
@@ -328,7 +374,8 @@ export class ResourceEvents {
     if (planSiteKind(plan.kind) !== tile.siteKind || planTooLate(plan, receivedAt)) return "skipped";
     const kind = plan.kind;
     const tier = tile.tier as DeepTier;
-    const cap = Math.min(Math.max(0, Math.floor(plan.cap)), eventCapUnits(kind, tier));
+    // The plan's cap is W's (RES_EVENTS.CAP_MODE when it was planned); the host bounds it by either reading's cap.
+    const cap = Math.min(Math.max(0, Math.floor(plan.cap)), eventCapMax(kind, tier));
     if (cap <= 0) return "skipped";
     this.plan = plan;
     this.kind = kind;
@@ -407,8 +454,10 @@ export class ResourceEvents {
         break;
       case "scrap":
       case "crash":
-      case "vault":
         this.stepObjects(dtMs);
+        break;
+      case "vault":
+        this.stepVault();
         break;
       case "lab":
         this.stepLab();
@@ -447,7 +496,8 @@ export class ResourceEvents {
     if (this.ev) this.ev.state = WEV_STATE.ACTIVE;
     if (this.kind === "convoy") this.startConvoy();
     if (this.kind === "lab") this.startLab();
-    if (this.kind === "scrap" || this.kind === "crash" || this.kind === "vault") this.startObjects();
+    if (this.kind === "scrap" || this.kind === "crash") this.startObjects();
+    if (this.kind === "vault") this.startVault();
     this.post("state", { kind: "res_state", eventId: this.plan!.id, matchId: m.state.matchId, state: "active" });
   }
 
@@ -459,6 +509,11 @@ export class ResourceEvents {
       this.ev.ctl = KOTH_CTL.IDLE;
     }
     for (const o of this.objects) if (o.ch) this.breakChannel(o, false);
+    if (this.vault) {
+      if (this.vault.plant) this.say(this.vault.plant.rt, { t: "res_ch", obj: 0, at: 0 });
+      this.vault.plant = null;
+      this.retireDrill();
+    }
     const sum: EventSummaryRequest = {
       eventId: this.plan!.id,
       matchId: m.state.matchId,
@@ -523,12 +578,20 @@ export class ResourceEvents {
       case "convoy": {
         const c = this.convoy;
         const t = c?.truck;
-        return encodeEventAux({ q, t: t ? (t.pub.hp / Math.max(1, t.pub.maxHp)) * 100 : 0, s: !!c?.stopped, o: c?.crates.length ? c.crateUnits : undefined });
+        return encodeEventAux({ q, t: t ? (t.pub.hp / Math.max(1, t.pub.maxHp)) * 100 : 0, s: !!c?.stopped, o: this.boxes.length ? this.boxes.map((b) => b.units) : undefined });
       }
       case "scrap":
       case "crash":
-      case "vault":
         return encodeEventAux({ q, o: this.objects.map((o) => (this.m.clock >= o.openAt ? o.left : -1)) });
+      case "vault": {
+        const v = this.vault;
+        const d = v?.drill && v.drill.pub.alive ? v.drill : null;
+        return encodeEventAux({
+          q,
+          o: [v?.openings ?? 0, ...this.boxes.map((b) => b.units)],
+          ...(d ? { d: (d.pub.hp / Math.max(1, d.pub.maxHp)) * 100, dp: v!.drillFrom >= 0 ? (Math.min(1, (this.m.clock - v!.drillFrom) / RES_MECH.VAULT.DRILL_MS)) * 100 : 0 } : {}),
+        });
+      }
       case "lab": {
         const b = this.lab?.boss;
         return encodeEventAux({ q, b: b ? (b.pub.hp / Math.max(1, b.pub.maxHp)) * 100 : 0 });
@@ -786,22 +849,81 @@ export class ResourceEvents {
       st.movedPx = 0;
     }
     for (const st of this.holders.values()) st.presenceMs = 0;
-    // OIL.REINFORCE: at REINFORCE_AT of the cap given out, the reinforcement comes from the hex edge (the yard's
-    // `wave` points on its rim), alerted toward the pump.
+    // OIL.REINFORCE: at REINFORCE_AT of the cap given out, the reinforcement comes from the hex edge nearest the yard
+    // (HW §9.5 «от края гекса (не от ворот)»: hexEdgePoints, away from its gate), alerted toward the pump.
     if (this.kind === "oil" && !this.reinforced && this.minted >= this.cap * OIL.REINFORCE_AT) {
       this.reinforced = true;
-      this.spawnAt(this.anchors("wave"), OIL.REINFORCE[this.tier], OIL.GARRISON[this.tier].cls as NpcClass, this.center ?? undefined);
+      const n = OIL.REINFORCE[this.tier];
+      this.spawnAt(this.hexEdgePoints(n), n, OIL.GARRISON[this.tier].cls as NpcClass, this.center ?? undefined);
     }
   }
 
+  /**
+   * `n` free spots just inside the hex edge nearest the yard (HW §9.5): along that edge on both sides of its middle — the
+   * gate of an edge with a neighbour — between EDGE_U_FROM and EDGE_U_TO of the edge's half-length, EDGE_INSET_PX in.
+   */
+  hexEdgePoints(n: number): Array<{ x: number; y: number }> {
+    const m = this.m;
+    const c = this.center ?? { x: m.map.width / 2, y: m.map.height / 2 };
+    if (!m.map.shape) return this.anchors("wave");
+    const slot = hexNearestEdge(c.x, c.y);
+    const R = m.map.shape.r;
+    const out: Array<{ x: number; y: number }> = [];
+    const k = Math.max(1, n);
+    for (let i = 0; i < k; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const step = Math.floor(i / 2) / Math.max(1, Math.ceil(k / 2) - 1);
+      const u = side * Math.round((R / 2) * (EDGE_U_FROM + (EDGE_U_TO - EDGE_U_FROM) * Math.min(1, step)));
+      const p = edgeToXY(slot, u, EDGE_INSET_PX);
+      const at = dropSpot(m, p.x, p.y, i);
+      out.push(inHex(at.x, at.y) ? at : p);
+    }
+    return out;
+  }
+
   private stepPump(dtMs: number): void {
+    const m = this.m;
     const c = this.center;
     if (!c) return;
     const r2 = OIL.ZONE_R * OIL.ZONE_R;
     // GUARDED (HW §9.5): the garrison stands on the yard's posts 760–900 px from the pump (map/hex/site.ts), so an
     // awake one within GARRISON_GUARD_PX of it holds the pump — clear the guards first.
     const guarded = this.guardedAt(c.x, c.y, GARRISON_GUARD_PX);
-    this.stepKoth(dtMs, (rt) => (rt.pub.x - c.x) ** 2 + (rt.pub.y - c.y) ** 2 <= r2, guarded, null);
+    const inZone = (rt: PlayerRuntime) => (rt.pub.x - c.x) ** 2 + (rt.pub.y - c.y) ** 2 <= r2;
+    this.stepKoth(dtMs, inZone, guarded, null);
+    // OIL.NOISE_PX: the running pump is heard far (a world sound: a sector and a band, never a position).
+    if (this.ctl === KOTH_CTL.RUNNING && m.clock >= this.nextNoiseAt) {
+      this.nextNoiseAt = m.clock + OIL.NOISE_EVERY_MS;
+      emitSound(m, null, SoundKind.extract, c.x, c.y, OIL.PUMP_SOUND_VARIANT, { rangeMult: OIL.NOISE_PX / baseSoundRadius(SoundKind.extract) });
+    }
+    // OIL.SPOTLIGHT: after AFTER_MS of an unbroken contest, every EVERY_MS — the holders through the fog.
+    if (this.ctl === KOTH_CTL.CONTESTED) {
+      this.contestMs += dtMs;
+      if (this.contestMs >= OIL.SPOTLIGHT.AFTER_MS && m.clock >= this.nextSpotAt) {
+        this.nextSpotAt = m.clock + OIL.SPOTLIGHT.EVERY_MS;
+        this.spotlight(c, inZone);
+      }
+    } else {
+      this.contestMs = 0;
+      this.nextSpotAt = 0;
+    }
+  }
+
+  /** The contested pump's holders (positions only) to every human within ZONE_R + SPOTLIGHT.RADIUS_PX of it. */
+  private spotlight(c: { x: number; y: number }, inZone: (rt: PlayerRuntime) => boolean): void {
+    const m = this.m;
+    const holders = m.allRuntimes().filter((rt) => !rt.isNpc && canHold(m, rt) && inZone(rt));
+    if (holders.length === 0) return;
+    const reach = OIL.ZONE_R + OIL.SPOTLIGHT.RADIUS_PX;
+    for (const to of m.allRuntimes()) {
+      if (to.isNpc || !to.pub.alive || to.hopped || (to.pub.x - c.x) ** 2 + (to.pub.y - c.y) ** 2 > reach * reach) continue;
+      const pts: number[] = [];
+      for (const h of holders) {
+        if (h === to || pts.length >= 2 * OIL.SPOTLIGHT.MAX_PTS) continue;
+        pts.push(Math.round(h.pub.x), Math.round(h.pub.y));
+      }
+      if (pts.length > 0) m.emit({ type: "spotlight", to: to.rosterIndex, pts });
+    }
   }
 
   // ---------------------------------------------------------------- water (HW §9.6)
@@ -851,6 +973,13 @@ export class ResourceEvents {
       return;
     }
     const mine = this.valves.filter((v) => v.owner === major);
+    // RES_MECH.WATER.WAVE (HW §9.6 «одна волна из 4»): once, when a side first holds two valves — from the yard's rim
+    // (the waterworks set's `wave` points), alerted toward the side's valves.
+    if (!this.waterWave) {
+      this.waterWave = true;
+      const at = { x: mine.reduce((a, v) => a + v.x, 0) / mine.length, y: mine.reduce((a, v) => a + v.y, 0) / mine.length };
+      this.spawnAt(this.anchors("wave"), W.WAVE, npcClassOfTier(this.tier + 1), at);
+    }
     this.stepKoth(dtMs, (rt) => mine.some((v) => (rt.pub.x - v.x) ** 2 + (rt.pub.y - v.y) ** 2 <= r2), false, major);
   }
 
@@ -864,7 +993,7 @@ export class ResourceEvents {
     const path: Array<{ x: number; y: number }> = [];
     for (let i = 0; i + 1 < flat.length; i += 2) path.push({ x: flat[i]!, y: flat[i + 1]! });
     if (path.length < 2) {
-      this.convoy = { path, leg: 0, truck: null, stopped: true, crates: [], crateUnits: [] };
+      this.convoy = { path, leg: 0, truck: null, stopped: true };
       return;
     }
     const start = path[0]!;
@@ -874,9 +1003,11 @@ export class ResourceEvents {
     truck.pub.hp = hp;
     truck.pub.maxHp = hp;
     truck.self.slots.set("armor", toInvItem(makeItem(`armor_${C.ARMOR_LEVEL}`, { flags: 1, dur: TRUCK_ARMOR_DUR })));
+    // An event object: its HP 0 stops the convoy — no kill credit, no body (death.ts).
+    truck.eventObject = true;
     syncPublic(truck);
     this.npcs.push(truck);
-    this.convoy = { path, leg: 1, truck, stopped: false, crates: [], crateUnits: [] };
+    this.convoy = { path, leg: 1, truck, stopped: false };
     // The escort: a squad patrolling the route ahead (every ~1 000 px of it).
     const route = path.filter((_, i) => i % 6 === 0);
     const n = this.npcRoom(C.ESCORT[this.tier as 2 | 3] ?? C.ESCORT[2]);
@@ -927,31 +1058,29 @@ export class ResourceEvents {
     const m = this.m;
     const c = this.convoy!;
     c.stopped = true;
-    const units = splitEven(this.cap, RES_MECH.CONVOY.CRATES);
-    c.crateUnits = [...units];
-    units.forEach((n, i) => {
+    eventObjectUnits("convoy", this.tier, this.cap).forEach((n, i) => {
       const at = dropSpot(m, x, y, i * 2 + 1);
-      const item = makeItem(this.def, { qty: n, ref: `${UNMINTED}c${i}` });
-      const t = m.containers.addSupplyDrop(`cv${i + 1}`, at.x, at.y, splitStacks(item));
-      t.openMs = RES_MECH.CONVOY.SEARCH_MS;
-      if (t.corpse) t.corpse.label = "Supply crate";
-      c.crates.push(t);
+      this.addBox(`cv${i + 1}`, `${UNMINTED}c${i}`, at, n, RES_MECH.CONVOY.SEARCH_MS, "Supply crate");
     });
     emitSound(m, null, SoundKind.explosion, x, y, DROP.SOUND_VARIANT, { rangeMult: DROP.SOUND_RANGE_MULT });
+  }
+
+  /** A searchable box of `n` unminted units (`ref` names it): a convoy crate, a vault box. */
+  private addBox(id: string, ref: string, at: { x: number; y: number }, n: number, openMs: number, label: string): void {
+    const item = makeItem(this.def, { qty: n, ref });
+    const t = this.m.containers.addSupplyDrop(id, at.x, at.y, splitStacks(item));
+    t.openMs = openMs;
+    if (t.corpse) t.corpse.label = label;
+    this.boxes.push({ t, units: n });
   }
 
   // ---------------------------------------------------------------- scrap, crash, vault (HW §9.6)
 
   private startObjects(): void {
     const kind = this.kind!;
-    const shares = eventObjectUnits(kind, this.tier);
-    const pts = kind === "scrap" ? this.anchors("wreck") : kind === "crash" ? this.anchors("terminal") : this.anchors("drill");
+    const shares = eventObjectUnits(kind, this.tier, this.cap);
+    const pts = kind === "scrap" ? this.anchors("wreck") : this.anchors("terminal");
     const S = RES_MECH.SCRAP;
-    if (kind === "vault") {
-      const p = pts[0] ?? this.center ?? { x: 0, y: 0 };
-      this.objects = [{ i: 0, x: p.x, y: p.y, left: this.cap, openAt: this.startMs, ch: null, done: 0 }];
-      return;
-    }
     this.objects = shares.map((left, i) => {
       const p = pts[i % Math.max(1, pts.length)] ?? this.center ?? { x: 0, y: 0 };
       const wave = kind === "scrap" ? Math.floor(i / S.WAVE_SIZE) : 0;
@@ -960,14 +1089,12 @@ export class ResourceEvents {
   }
 
   /** The channel length of an object of the kind. */
-  private channelMs(o: EventObject): number {
+  private channelMs(): number {
     switch (this.kind) {
       case "scrap":
         return RES_MECH.SCRAP.CHANNEL_MS;
       case "crash":
         return RES_MECH.CRASH.HACK_MS;
-      case "vault":
-        return o.done === 0 ? RES_MECH.VAULT.PLANT_MS + RES_MECH.VAULT.DRILL_MS : RES_MECH.VAULT.DRILL_MS;
       default:
         return 0;
     }
@@ -976,7 +1103,9 @@ export class ResourceEvents {
   /** F near an open event object: its channel starts (Match.interact asks first). True when handled. */
   interact(rt: PlayerRuntime): boolean {
     const m = this.m;
-    if (this.state !== "ACTIVE" || this.objects.length === 0 || rt.isNpc || !rt.pub.alive) return false;
+    if (this.state !== "ACTIVE" || rt.isNpc || !rt.pub.alive) return false;
+    if (this.kind === "vault") return this.interactVault(rt);
+    if (this.objects.length === 0) return false;
     const r2 = CHANNEL_PX * CHANNEL_PX;
     const o = this.objects.find((x) => x.left > 0 && m.clock >= x.openAt && (rt.pub.x - x.x) ** 2 + (rt.pub.y - x.y) ** 2 <= r2);
     if (!o) return false;
@@ -988,7 +1117,7 @@ export class ResourceEvents {
     }
     // CONTEST_MIN: a raider without a stake never blocks a staked side by standing there (HW §9.6).
     const at = m.clock;
-    const len = this.channelMs(o);
+    const len = this.channelMs();
     o.ch = { rt, at, endAt: at + len, x: rt.pub.x, y: rt.pub.y, nextSoundAt: at + RES_MECH.SCRAP.SOUND_EVERY_MS };
     this.say(rt, { t: "res_ch", obj: o.i, at: o.ch.endAt });
     return true;
@@ -1009,6 +1138,8 @@ export class ResourceEvents {
 
   private stepObjects(_dtMs: number): void {
     const m = this.m;
+    if (this.kind === "scrap") this.scrapWaveNpcs();
+    if (this.kind === "crash") this.scanner();
     for (const o of this.objects) {
       const ch = o.ch;
       if (!ch) continue;
@@ -1028,18 +1159,132 @@ export class ResourceEvents {
       }
       if (m.clock < ch.endAt) continue;
       o.ch = null;
-      if (this.kind === "vault") {
-        // An opening: a fifth of the cap into the vault's container, and the alarm wave.
-        const share = splitEven(this.cap, RES_MECH.VAULT.OPENINGS)[o.done] ?? 0;
-        o.done++;
-        o.left = o.done >= RES_MECH.VAULT.OPENINGS ? 0 : o.left - share;
-        this.objectGrant(rt, share);
-        this.spawnAt(this.anchors("wave"), RES_MECH.VAULT.ALARM_WAVE, npcClassOfTier(this.tier + 1), { x: o.x, y: o.y });
-        continue;
-      }
       const give = Math.min(o.left, this.quotaLeft(sideOf(rt)));
       o.left -= this.objectGrant(rt, give);
     }
+  }
+
+  /** SCRAP.NPC_PER_WAVE (HW §9.6 «плюс по 2 на волну»): each wave of wrecks opening brings its NPCs to its wrecks. */
+  private scrapWaveNpcs(): void {
+    const S = RES_MECH.SCRAP;
+    const clock = this.m.clock;
+    while (this.scrapWaves < S.WAVE_AT_MS.length && clock >= this.startMs + S.WAVE_AT_MS[this.scrapWaves]!) {
+      const w = this.scrapWaves++;
+      const wrecks = this.objects.filter((o) => Math.floor(o.i / S.WAVE_SIZE) === w);
+      const pts = wrecks.flatMap((o) => ring(o, 2, 220));
+      this.spawnAt(pts.length ? pts : this.anchors("npc"), S.NPC_PER_WAVE, npcClassOfTier(this.tier + 1));
+    }
+  }
+
+  /**
+   * The Satellite Crash scanner (HW §9.6): every SIGNAL_EVERY_MS each human hears the Signal (crashSignal) of the
+   * nearest unhacked terminal within SCANNER_PX — a personal notice, sent only when it changes (−1: none in range).
+   */
+  private scanner(): void {
+    const m = this.m;
+    if (m.clock < this.nextSignalAt) return;
+    this.nextSignalAt = m.clock + RES_MECH.CRASH.SIGNAL_EVERY_MS;
+    const open = this.objects.filter((o) => o.left > 0 && m.clock >= o.openAt);
+    for (const rt of m.allRuntimes()) {
+      if (rt.isNpc || !rt.pub.alive || rt.hopped) continue;
+      let best = Infinity;
+      for (const o of open) best = Math.min(best, Math.hypot(rt.pub.x - o.x, rt.pub.y - o.y));
+      const sig = crashSignal(best) ?? -1;
+      if ((this.signals.get(rt) ?? -1) === sig) continue;
+      this.signals.set(rt, sig);
+      this.say(rt, { t: "res_sig", s: sig });
+    }
+  }
+
+  // ---------------------------------------------------------------- Bank Heist (HW §9.6)
+
+  private startVault(): void {
+    const door = this.anchors("drill")[0] ?? this.center ?? { x: this.m.map.width / 2, y: this.m.map.height / 2 };
+    this.vault = { door: { x: door.x, y: door.y }, plant: null, drill: null, drillFrom: -1, openings: 0 };
+  }
+
+  /** F at the vault door: the PLANT_MS channel (no drill standing, openings left). */
+  private interactVault(rt: PlayerRuntime): boolean {
+    const v = this.vault;
+    if (!v || v.openings >= RES_MECH.VAULT.OPENINGS) return false;
+    const r2 = CHANNEL_PX * CHANNEL_PX;
+    if ((rt.pub.x - v.door.x) ** 2 + (rt.pub.y - v.door.y) ** 2 > r2) return false;
+    if (v.plant) return v.plant.rt === rt;
+    if (v.drill?.pub.alive) return true;
+    const endAt = this.m.clock + RES_MECH.VAULT.PLANT_MS;
+    v.plant = { rt, endAt, x: rt.pub.x, y: rt.pub.y };
+    this.say(rt, { t: "res_ch", obj: 0, at: endAt });
+    return true;
+  }
+
+  private stepVault(): void {
+    const m = this.m;
+    const v = this.vault;
+    if (!v) return;
+    const V = RES_MECH.VAULT;
+    const pl = v.plant;
+    if (pl) {
+      const rt = pl.rt;
+      if (!rt.pub.alive || !canHold(m, rt) || Math.hypot(rt.pub.x - pl.x, rt.pub.y - pl.y) > CHANNEL_MOVE_TOL_PX) {
+        v.plant = null;
+        this.say(rt, { t: "res_ch", obj: 0, at: 0 });
+      } else if (m.clock >= pl.endAt) {
+        v.plant = null;
+        this.say(rt, { t: "res_ch", obj: 0, at: 0 });
+        this.standDrill();
+      }
+    }
+    const d = v.drill;
+    if (!d || !d.pub.alive || v.drillFrom < 0) return;
+    if (m.clock < v.drillFrom + V.DRILL_MS) return;
+    // An opening: a fifth of the cap into a vault box at the door, the alarm wave; the drill goes on with the next.
+    const share = eventObjectUnits("vault", this.tier, this.cap)[v.openings] ?? 0;
+    v.openings++;
+    const at = dropSpot(m, v.door.x, v.door.y, v.openings * 3);
+    if (share > 0) this.addBox(`vb${v.openings}`, `${UNMINTED}v${v.openings}`, at, share, V.SEARCH_MS, "Vault box");
+    this.spawnAt(this.anchors("wave"), V.ALARM_WAVE, npcClassOfTier(this.tier + 1), v.door);
+    emitSound(m, null, SoundKind.extract, v.door.x, v.door.y, 0);
+    if (v.openings >= V.OPENINGS) this.retireDrill();
+    else v.drillFrom = m.clock;
+  }
+
+  /** The drill stands at the door with DRILL_HP (an event object, one runtime per room) and starts an opening. */
+  private standDrill(): void {
+    const m = this.m;
+    const v = this.vault!;
+    const V = RES_MECH.VAULT;
+    let d = v.drill;
+    if (!d) {
+      if (m.runtimesLeft() <= NPC_TILE.TIERS[this.tier].humanReserve) return;
+      d = m.addNpc({ nickname: "Drill", x: v.door.x, y: v.door.y });
+      d.pub.role = NPC_ROLE.MARAUDER;
+      d.eventObject = true;
+      v.drill = d;
+    }
+    d.pub.x = d.prevX = v.door.x;
+    d.pub.y = d.prevY = v.door.y;
+    d.pub.hp = V.DRILL_HP;
+    d.pub.maxHp = V.DRILL_HP;
+    d.pub.alive = true;
+    syncPublic(d);
+    v.drillFrom = m.clock;
+  }
+
+  /** The drill leaves the map (all openings done, the event over) without a body. */
+  private retireDrill(): void {
+    const d = this.vault?.drill;
+    if (d?.pub.alive) {
+      d.pub.alive = false;
+      d.pub.hp = 0;
+      syncPublic(d);
+    }
+    if (this.vault) this.vault.drillFrom = -1;
+  }
+
+  /** death.ts: an event object went down (the truck: the convoy stops at its next step; the drill: the opening is lost). */
+  onObjectDown(rt: PlayerRuntime, _by: PlayerRuntime | null): void {
+    const v = this.vault;
+    if (v && rt === v.drill) v.drillFrom = -1;
   }
 
   /** An object's units to its raider within the quota; what does not fit falls at the feet. Returns the units given. */
@@ -1117,7 +1362,7 @@ export class ResourceEvents {
     const extra = OIL.CONTEST_ZONE_EXTRA_PX;
     if (this.kind === "convoy") {
       const c = this.convoy;
-      const pts = [...(c?.truck && c.truck.pub.alive ? [c.truck.pub] : []), ...(c?.crates ?? []).map((t) => ({ x: t.x, y: t.y }))];
+      const pts = [...(c?.truck && c.truck.pub.alive ? [c.truck.pub] : []), ...this.boxes.map((b) => ({ x: b.t.x, y: b.t.y }))];
       return pts.some((p) => (p.x - x) ** 2 + (p.y - y) ** 2 <= extra * extra);
     }
     const c = this.center;
@@ -1146,6 +1391,11 @@ export class ResourceEvents {
     const m = this.m;
     for (const o of this.objects) {
       if (o.ch?.rt === target) this.breakChannel(o, true, this.kind === "crash" ? RES_MECH.CRASH.DAMAGE_LOSS : RES_MECH.SCRAP.DAMAGE_LOSS);
+    }
+    // Damage breaks the drill's plant channel (HW §9.6: «урон прерывает» every event channel).
+    if (this.vault?.plant?.rt === target) {
+      this.vault.plant = null;
+      this.say(target, { t: "res_ch", obj: 0, at: 0 });
     }
     if (this.lab?.boss === target && attacker && !attacker.isNpc) {
       this.lab.dmg.set(attacker, (this.lab.dmg.get(attacker) ?? 0) + dmg);
@@ -1176,9 +1426,9 @@ export class ResourceEvents {
     }
   }
 
-  /** A convoy crate's damage interrupt (combat.ts: as a supply drop). */
+  /** A convoy crate's or a vault box's damage interrupt (combat.ts: as a supply drop). */
   isEventCrateKey(key: string): boolean {
-    return /^kcv\d+$/.test(key);
+    return /^k(?:cv|vb)\d+$/.test(key);
   }
 
   // ---------------------------------------------------------------- the book's hooks
@@ -1221,9 +1471,8 @@ export class ResourceEvents {
           ls.units += placed;
           if (rt.userId) ls.holderSet.add(rt.userId);
           ls.firstUnitAtMs ??= Math.round(this.m.clock);
-          const c = this.convoy;
-          const crate = c?.crates.findIndex((t) => "target" in from && t === from.target) ?? -1;
-          if (c && crate >= 0) c.crateUnits[crate] = Math.max(0, (c.crateUnits[crate] ?? 0) - placed);
+          const box = this.boxes.find((b) => "target" in from && b.t === from.target);
+          if (box) box.units = Math.max(0, box.units - placed);
           if (rt.userId) {
             this.post("mint", { eventId: this.plan!.id, matchId: this.m.state.matchId, atMs: Math.max(0, Math.round(this.m.clock)), units: seqs.map((seq) => ({ seq, userId: rt.userId!, entryId: rt.entryId, guildId: rt.guildId ?? null })) });
           }

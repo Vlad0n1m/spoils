@@ -409,6 +409,11 @@ export interface EventsMsg {
    * (no room for the round's unit), `{t:"res_quota"}` (the side's quota), `{t:"res_ch"}` (an event channel).
    */
   res?: import("./resource-events.js").ResEvMsg[];
+  /**
+   * Hex world (WP-10, HW §9.5 `OIL.SPOTLIGHT`): after OIL.SPOTLIGHT.AFTER_MS of a contested pump, every EVERY_MS, to everyone
+   * within the zone + RADIUS_PX — the holders' positions through the fog, stride 2 [x, y], no HP, no ids (the latest set).
+   */
+  spot?: number[];
 }
 
 /**

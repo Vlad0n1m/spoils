@@ -54,9 +54,22 @@ export interface ResEventDef {
 
 const ev = (d: ResEventDef): ResEventDef => d;
 
+/**
+ * How TIER_CAP turns into an event's cap in units (HW §9.1 «Кап — в штуках»; asked of Vlad, plan §5 p. 816):
+ *   - "bp"    (the docs, default): floor(TIER_CAP / w) units — a full event of any kind is worth TIER_CAP BP (oil and
+ *             water 200 / 300 / 400, the convoy 100 / 150 crates, gold 75 / 100 bars, serum 80 cases);
+ *   - "units" (the override read literally): TIER_CAP units of every kind (200 / 300 / 400 barrels, crates, bars,
+ *             cases), each still worth its w BP — a T4 Serum Lab is then 400 cases = 2 000 BP.
+ * Oil and water are the same in both. One constant: the planner writes the cap into the plan, the host bounds a plan by
+ * eventCapMax, the object splits and the row caps follow the cap they get.
+ */
+export type ResCapMode = "bp" | "units";
+
 export const RES_EVENTS = {
   /** Value of a full event by tile tier, BP (Vlad 14.10: the oil cap is 200 / 300 / 400 barrels). */
   TIER_CAP: { 2: 200, 3: 300, 4: 400 } as Readonly<Record<DeepTier, number>>,
+  /** TIER_CAP → units (ResCapMode): "bp" until Vlad answers otherwise. */
+  CAP_MODE: "bp" as ResCapMode,
   /** Load of one unit = LOAD_PER_W × w. */
   LOAD_PER_W: 2,
   /** One side gets at most floor(cap × SIDE_QUOTA) units of an event. */
@@ -93,11 +106,30 @@ export function resourceW(r: ResourceKey): number {
   return RES_EVENTS.KINDS[eventOfResource(r)].w;
 }
 
-/** Event cap in units: floor(TIER_CAP / w) on a tier the event runs on, else 0. */
-export function eventCapUnits(kind: ResEventKind, tier: TileTier): number {
+/**
+ * Event cap in units on a tier the event runs on, else 0: floor(TIER_CAP / w) ("bp", the default) or TIER_CAP
+ * ("units"), by RES_EVENTS.CAP_MODE unless `mode` says otherwise.
+ */
+export function eventCapUnits(kind: ResEventKind, tier: TileTier, mode: ResCapMode = RES_EVENTS.CAP_MODE): number {
   const d = RES_EVENTS.KINDS[kind];
   if (tier === 1 || !d.tiers.includes(tier)) return 0;
-  return Math.floor(RES_EVENTS.TIER_CAP[tier] / d.w);
+  return mode === "units" ? RES_EVENTS.TIER_CAP[tier] : Math.floor(RES_EVENTS.TIER_CAP[tier] / d.w);
+}
+
+/** The most units a plan of `kind` on `tier` may carry under either cap reading (the host's bound of plan.cap). */
+export function eventCapMax(kind: ResEventKind, tier: TileTier): number {
+  return Math.max(eventCapUnits(kind, tier, "bp"), eventCapUnits(kind, tier, "units"));
+}
+
+/** BP a full event of `kind` on `tier` is worth under the cap reading (cap × w). */
+export function eventValueBp(kind: ResEventKind, tier: TileTier, mode: ResCapMode = RES_EVENTS.CAP_MODE): number {
+  return eventCapUnits(kind, tier, mode) * RES_EVENTS.KINDS[kind].w;
+}
+
+/** The most BP any event on `tier` is worth (the donation row bound without a kind, P-10): TIER_CAP in "bp" mode. */
+export function tierEventBpMax(tier: TileTier, mode: ResCapMode = RES_EVENTS.CAP_MODE): number {
+  if (tier === 1) return 0;
+  return Math.max(0, ...RES_EVENT_KINDS.map((k) => eventValueBp(k, tier, mode)));
 }
 
 /** Units one side may take from an event of `cap` units. */
@@ -277,10 +309,15 @@ export const OIL = {
   INPUT_MS: 20_000,
   /** A side is present when one of its holders has been in the zone this long without a break. */
   SIDE_HYST_MS: 2_000,
-  /** After 20 s of contest, every 10 s: holder positions through fog to everyone within the zone + 800 px. */
-  SPOTLIGHT: { AFTER_MS: 20_000, EVERY_MS: 10_000, RADIUS_PX: 800 },
-  /** The pump is heard this far while RUNNING. */
+  /**
+   * After 20 s of contest, every 10 s: holder positions through fog to everyone within the zone + 800 px (EventsMsg.spot,
+   * no HP); the client keeps each mark MARK_MS.
+   */
+  SPOTLIGHT: { AFTER_MS: 20_000, EVERY_MS: 10_000, RADIUS_PX: 800, MARK_MS: 3_000, MAX_PTS: 24 },
+  /** The pump is heard this far while RUNNING (a world sound at the pump every NOISE_EVERY_MS: SoundKind.extract, variant PUMP_SOUND_VARIANT). */
   NOISE_PX: 3_000,
+  NOISE_EVERY_MS: 2_500,
+  PUMP_SOUND_VARIANT: 1,
   /** Only a holder of level ≥ 5 with a stake ≥ SERVER.ACTIVE stake creates a contest. */
   CONTEST_MIN: { LEVEL: SERVER.ACTIVE.MIN_LEVEL, STAKE_CENTS: SERVER.ACTIVE.MIN_STAKE_CENTS },
   /** PvP damage within the yard + 800 px counts for "contested" (GUILD_SEASON_RULES P-4 p. 5). */
@@ -493,10 +530,17 @@ export const RES_MECH = {
     PER_WRECK: { 2: 8, 3: 12, 4: 16 }, LAST_WRECK: { 2: 12, 3: 18, 4: 24 }, SOUND_EVERY_MS: 3_000,
     NPC: { 2: 4, 3: 6, 4: 8 }, NPC_PER_WAVE: 2,
   },
-  /** Satellite Crash: falls at 7:00; 5 terminals within 1 500 px; scanner within 1 200 px, Signal 0–5; hack 60 s, damage −20 %. */
-  CRASH: { TERMINALS: 5, RADIUS_PX: 1_500, SCANNER_PX: 1_200, SIGNAL_MAX: 5, HACK_MS: 60_000, DAMAGE_LOSS: 0.2 },
-  /** Bank Heist: drill set 5 s, drills 180 s, drill HP 400; 5 openings, each an alarm wave of 4; guard 6 / 8. */
-  VAULT: { PLANT_MS: 5_000, DRILL_MS: 180_000, DRILL_HP: 400, OPENINGS: 5, ALARM_WAVE: 4, GUARD: { 3: 6, 4: 8 } },
+  /**
+   * Satellite Crash: falls at 7:00; 5 terminals within 1 500 px; scanner within 1 200 px, Signal 0–5 (crashSignal, a
+   * personal notice every SIGNAL_EVERY_MS, the terminals are drawn only within SHOW_PX); hack 60 s, damage −20 %.
+   */
+  CRASH: { TERMINALS: 5, RADIUS_PX: 1_500, SCANNER_PX: 1_200, SIGNAL_MAX: 5, SIGNAL_EVERY_MS: 1_000, SHOW_PX: 520, HACK_MS: 60_000, DAMAGE_LOSS: 0.2 },
+  /**
+   * Bank Heist: the drill is planted in 5 s (a channel at the vault door), then drills alone for 180 s; its HP 400 — a
+   * broken drill loses the opening in progress and must be planted again; each opening puts a fifth of the cap into the
+   * vault's container (searched like a crate, SEARCH_MS) and raises an alarm wave of 4; 5 openings; guard 6 / 8.
+   */
+  VAULT: { PLANT_MS: 5_000, DRILL_MS: 180_000, DRILL_HP: 400, OPENINGS: 5, ALARM_WAVE: 4, GUARD: { 3: 6, 4: 8 }, SEARCH_MS: 4_000 },
   /**
    * Serum Lab: Chemist HP 1 200, guard 8, wave 6, wakes at 15:00; damage share ≥ 3 % HP; cases = the
    * event cap. Its HP resets like every event boss's (RES_PLAN.BOSS_RESET_MS without hits).
@@ -525,17 +569,19 @@ export function splitEven(total: number, parts: number): number[] {
 
 /**
  * Units per event object (wrecks, crates, terminals, openings; the pump and the valves grant per
- * round; the lab splits by damage): the object amounts always add up to the cap (HW §9.6).
+ * round; the lab splits by damage): the object amounts always add up to the cap (HW §9.6) — the plan's
+ * `capUnits` (default: the tier's cap under RES_EVENTS.CAP_MODE).
  */
-export function eventObjectUnits(kind: ResEventKind, tier: DeepTier): number[] {
-  const cap = eventCapUnits(kind, tier);
-  if (cap === 0) return [];
+export function eventObjectUnits(kind: ResEventKind, tier: DeepTier, capUnits: number = eventCapUnits(kind, tier)): number[] {
+  const cap = Math.max(0, Math.floor(Number.isFinite(capUnits) ? capUnits : 0));
+  if (cap === 0 || eventCapUnits(kind, tier, "bp") === 0) return [];
   const m = RES_MECH;
   switch (kind) {
     case "convoy":
       return splitEven(cap, m.CONVOY.CRATES);
     case "scrap": {
-      const per: number = m.SCRAP.PER_WRECK[tier];
+      // PER_WRECK is the "bp" cap's split (8 × 11 + 12 = 100 on T2); another cap scales it, the last wreck the rest.
+      const per = Math.floor((cap * m.SCRAP.PER_WRECK[tier]) / eventCapUnits(kind, tier, "bp"));
       const out: number[] = Array.from({ length: m.SCRAP.WRECKS - 1 }, () => per);
       out.push(cap - per * (m.SCRAP.WRECKS - 1));
       return out;
@@ -649,9 +695,11 @@ export function planWindow(kind: WorldEventKind, cycleStartsAt: number, cycleEnd
   return { startsAt: cycleStartsAt, endsAt: cycleEndsAt };
 }
 
-/** BP a plan takes from the planner budgets (TIER_CAP of the tier; a boss takes none). */
-export function planBp(kind: WorldEventKind, tier: DeepTier): number {
-  return isResEventKind(kind) ? eventCapUnits(kind, tier) * RES_EVENTS.KINDS[kind].w : 0;
+/** BP a plan takes from the planner budgets (its cap × w: TIER_CAP of the tier in "bp" mode; a boss takes none). */
+export function planBp(kind: WorldEventKind, tier: DeepTier, mode: ResCapMode = RES_EVENTS.CAP_MODE, cap?: number): number {
+  if (!isResEventKind(kind)) return 0;
+  const units = cap !== undefined && Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : eventCapUnits(kind, tier, mode);
+  return units * RES_EVENTS.KINDS[kind].w;
 }
 
 /**
@@ -688,6 +736,8 @@ export interface PlannedEvent {
   startsAt: number;
   endsAt: number;
   tier: DeepTier;
+  /** Its cap in units (world_events.cap): the budgets count cap × w; absent — the tier's cap under the mode. */
+  cap?: number;
 }
 
 export interface PlanInput {
@@ -705,6 +755,8 @@ export interface PlanInput {
   existing: readonly PlannedEvent[];
   /** Start of the last event of each kind on the server (KIND_WEIGHT), and of the last oil (OIL_GUARANTEE). */
   lastByKind: Readonly<Partial<Record<ResEventKind, number>>>;
+  /** TIER_CAP → units (default RES_EVENTS.CAP_MODE). */
+  capMode?: ResCapMode;
 }
 
 export type PlanSkip = "no_event" | "no_kind" | "max_live" | "hour_budget" | "day_budget";
@@ -780,8 +832,9 @@ export function decidePlan(i: PlanInput, d: PlanDraw): PlanDecision {
   }
   const win = planWindow(kind, t.cycleStartsAt, t.cycleEndsAt);
   if (overlaps(kind).length >= live) return out(null, "max_live");
-  const bp = planBp(kind, t.tier);
-  const withBp = res.filter((e) => e.tileKey !== t.key).map((e) => ({ startsAt: e.startsAt, bp: planBp(e.kind, e.tier) }));
+  const mode = i.capMode ?? RES_EVENTS.CAP_MODE;
+  const bp = planBp(kind, t.tier, mode);
+  const withBp = res.filter((e) => e.tileKey !== t.key).map((e) => ({ startsAt: e.startsAt, bp: planBp(e.kind, e.tier, mode, e.cap) }));
   if (hourWindowBp(withBp, win.startsAt, bp) > hourBp) return out(null, "hour_budget");
   const day0 = Math.floor(win.startsAt / UTC_DAY) * UTC_DAY;
   const dayBp = withBp.filter((e) => e.startsAt >= day0 && e.startsAt < day0 + UTC_DAY).reduce((s, e) => s + e.bp, 0);
@@ -976,7 +1029,34 @@ export type ResEvMsg =
   | { t: "res"; def: string; qty: number }
   | { t: "res_full"; why: "full" | "heavy"; kind: ResEventKind }
   | { t: "res_quota"; kind: ResEventKind; tag: string }
-  | { t: "res_ch"; obj: number; at: number };
+  | { t: "res_ch"; obj: number; at: number }
+  /** Satellite Crash scanner (HW §9.6): the Signal of the nearest unhacked terminal within SCANNER_PX, −1 out of range. */
+  | { t: "res_sig"; s: number };
+
+/** The scanner's Signal 0…SIGNAL_MAX at `dPx` from an unhacked terminal; null beyond RES_MECH.CRASH.SCANNER_PX. */
+export function crashSignal(dPx: number): number | null {
+  const c = RES_MECH.CRASH;
+  if (!Number.isFinite(dPx) || dPx > c.SCANNER_PX) return null;
+  return Math.max(0, Math.min(c.SIGNAL_MAX, Math.round(c.SIGNAL_MAX * (1 - Math.max(0, dPx) / c.SCANNER_PX))));
+}
+
+/** The scanner pill: "Signal 3/5". */
+export function signalLabel(s: number): string {
+  return `Signal ${Math.max(0, Math.min(RES_MECH.CRASH.SIGNAL_MAX, Math.round(s)))}/${RES_MECH.CRASH.SIGNAL_MAX}`;
+}
+
+/**
+ * The vault pill (HW §9.6): drilling — "Drill 42% · HP 80% · 2/5 open"; otherwise "Vault 2/5 open · plant the drill"
+ * (all open: "Vault open").
+ */
+export function vaultLabel(i: { openings: number; drilling: boolean; progressPct: number; hpPct: number }): string {
+  const of = RES_MECH.VAULT.OPENINGS;
+  const o = Math.max(0, Math.min(of, Math.floor(i.openings)));
+  const pct = (x: number) => Math.max(0, Math.min(100, Math.round(Number.isFinite(x) ? x : 0)));
+  if (o >= of) return "Vault open";
+  if (i.drilling) return `Drill ${pct(i.progressPct)}% · HP ${pct(i.hpPct)}% · ${o}/${of} open`;
+  return `Vault ${o}/${of} open · plant the drill`;
+}
 
 /** Toast of a round without room (HW §9.5): "Bag full — no barrel" / "Too heavy". */
 export function resFullLabel(kind: ResEventKind, why: "full" | "heavy"): string {
@@ -995,7 +1075,8 @@ export function heldByLabel(tag: string): string {
 /**
  * WorldEvent.aux of a resource event: `;`-joined `k=v` pairs — `q` the tags whose quota is reached (`,`), `v` the
  * valves' holders (`,`, "" free) and `vc` their capture progress 0..100, `t` the convoy truck's HP % and `s` 1 when it
- * stopped, `o` the event objects' units left (`,`: wrecks, crates, terminals, openings), `b` the boss HP %.
+ * stopped, `o` the event objects' units left (`,`: wrecks, crates, terminals, openings), `b` the boss HP %, `d` / `dp`
+ * the vault drill's HP % and the opening's progress %.
  */
 export interface EventAux {
   q?: string[];
@@ -1005,6 +1086,9 @@ export interface EventAux {
   s?: boolean;
   o?: number[];
   b?: number;
+  /** Bank Heist: the drill's HP % (absent — no drill standing) and the running opening's progress %. */
+  d?: number;
+  dp?: number;
 }
 
 const AUX_SAFE = /[;=,]/g;
@@ -1019,6 +1103,8 @@ export function encodeEventAux(a: EventAux): string {
   if (a.s) parts.push("s=1");
   if (a.o) parts.push(`o=${a.o.map((n) => Math.round(n)).join(",")}`);
   if (a.b !== undefined) parts.push(`b=${Math.round(a.b)}`);
+  if (a.d !== undefined) parts.push(`d=${Math.round(a.d)}`);
+  if (a.dp !== undefined) parts.push(`dp=${Math.round(a.dp)}`);
   return parts.join(";");
 }
 
@@ -1038,6 +1124,8 @@ export function decodeEventAux(s: string): EventAux {
     else if (k === "s") out.s = v === "1";
     else if (k === "o") out.o = nums();
     else if (k === "b" && Number.isFinite(Number(v))) out.b = Number(v);
+    else if (k === "d" && Number.isFinite(Number(v))) out.d = Number(v);
+    else if (k === "dp" && Number.isFinite(Number(v))) out.dp = Number(v);
   }
   return out;
 }
@@ -1120,7 +1208,7 @@ export function eventObjectHint(kind: ResEventKind): string | null {
     case "crash":
       return "F — hack the terminal";
     case "vault":
-      return "F — drill the vault";
+      return "F — plant the drill";
     default:
       return null;
   }

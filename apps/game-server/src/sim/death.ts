@@ -37,6 +37,15 @@ import { stakeCentsOfRuntime } from "./stake.js";
 export function killPlayer(m: Match, rt: PlayerRuntime, killer: PlayerRuntime | null, weapon: KillWeapon | ""): void {
   const p = rt.pub;
   if (!p.alive) return;
+  // WP-10: an event object (the convoy truck, the vault drill) goes down without a kill, XP or a body; the event reads it.
+  if (rt.eventObject) {
+    p.alive = false;
+    p.hp = 0;
+    p.diedAt = m.clock;
+    syncPublic(rt);
+    m.resEvents.onObjectDown(rt, killer);
+    return;
+  }
   const s = rt.self;
   p.alive = false;
   p.hp = 0;

@@ -209,9 +209,12 @@ export class WorldEvents {
   private stepHots(clock: number): void {
     for (let i = this.hotHead; i < this.hots.length; i++) {
       const h = this.hots[i]!;
-      // WP-10 (HW §9.10): hot zones pause while the tile's resource event is ACTIVE (a slot that comes due then is skipped).
-      if (h.state < WEV_STATE.ANNOUNCED && clock >= h.plan.announceAt && this.m.resEvents.active) {
-        h.state = WEV_STATE.DONE;
+      // WP-10 (HW §9.10): no hot zone runs while the tile's resource event is ACTIVE — a slot that comes due then is
+      // skipped, and one announced or running when the event starts is cut short there (its refills stay).
+      if (this.m.resEvents.active && h.state < WEV_STATE.DONE && (h.state >= WEV_STATE.ANNOUNCED || clock >= h.plan.announceAt)) {
+        if (h.state === WEV_STATE.ACTIVE) this.endHot(h);
+        else if (h.state === WEV_STATE.ANNOUNCED) this.cancelHot(h);
+        else h.state = WEV_STATE.DONE;
         if (i === this.hotHead) this.hotHead++;
         continue;
       }
@@ -339,6 +342,13 @@ export class WorldEvents {
     h.state = WEV_STATE.ACTIVE;
     h.ev!.state = WEV_STATE.ACTIVE;
     m.emit({ type: "wev", ev: "hot_start", n: h.plan.n, x: h.ev!.x, y: h.ev!.y, r: 0, zone: zone.name });
+  }
+
+  /** An announced hot zone that will not run (the tile's resource event started): its event is over, said as an end. */
+  private cancelHot(h: HotRt): void {
+    h.state = WEV_STATE.DONE;
+    if (h.ev) h.ev.state = WEV_STATE.DONE;
+    this.m.emit({ type: "wev", ev: "hot_end", n: h.plan.n, x: h.ev?.x ?? 0, y: h.ev?.y ?? 0, r: 0, zone: h.zone?.name ?? "" });
   }
 
   private endHot(h: HotRt): void {

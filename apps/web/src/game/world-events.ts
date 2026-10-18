@@ -9,7 +9,9 @@
  * - feeds worldEventsView (world-events-marks.ts) for the minimap / full map markers, including
  *   the per-listener fight signals (EventsMsg.fight) and the full-map heat (BattleState.heat).
  * Reads BattleState.wev / .heat and EventsMsg.fight only: every position drawn here is a public
- * world fact or a quantized server signal.
+ * world fact or a quantized server signal — and, WP-10, the contested pump's holders the server chose to show this
+ * client (EventsMsg.spot, OIL.SPOTLIGHT: rings drawn above the fog), the crash scanner's Signal (a personal notice)
+ * and the terminals only within RES_MECH.CRASH.SHOW_PX (the scanner finds them).
  */
 
 import { Assets, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
@@ -54,9 +56,11 @@ import {
   DROP_COLOR,
   FIGHT_MARK_MS,
   HOT_COLOR,
+  SPOT_COLOR,
   mmss,
   resetWorldEventsView,
   setHeat,
+  spotMarks,
   worldEventsView,
   type WevDropView,
   type WevHotView,
@@ -280,8 +284,12 @@ class WorldEventsSystem implements GameSystem {
   private readonly toast = new EventToast();
   private readonly yard = new YardLayer();
   private readonly resRings = new Graphics();
+  /** OIL.SPOTLIGHT rings on the screen layer (above the fog). */
+  private readonly spotRings = new Graphics();
   private resKind: ResEventKind | null = null;
   private resAnchors: Array<{ x: number; y: number }> = [];
+  /** The crash scanner's last Signal (EventsMsg.res `res_sig`), −1 out of range. */
+  private signal = -1;
   private readonly status = new Container();
   private readonly statusLines: Text[] = [];
   private smoke: Texture | null = null;
@@ -318,7 +326,8 @@ class WorldEventsSystem implements GameSystem {
     ctx.layers.ground.addChild(this.yard.root, this.resRings);
     ctx.layers.ground.addChild(this.ground);
     ctx.layers.worldTop.addChild(this.top);
-    ctx.layers.screen.addChild(this.status, this.toast.root);
+    this.spotRings.eventMode = "none";
+    ctx.layers.screen.addChild(this.spotRings, this.status, this.toast.root);
     const cam = ctx.camera();
     this.resize(cam.width, cam.height);
     this.built = true;
@@ -330,11 +339,18 @@ class WorldEventsSystem implements GameSystem {
   }
 
   onEvents(ev: EventsMsg, ctx: GameContext) {
-    // WP-10: personal resource notices (a grant, no room, the side's quota).
+    // WP-10: personal resource notices (a grant, no room, the side's quota, the scanner's Signal).
     for (const r of ev.res ?? []) {
+      if (r.t === "res_sig") {
+        this.signal = r.s;
+        continue;
+      }
       const t = resToast(r);
       if (t) this.toast.push(t);
     }
+    // WP-10 (OIL.SPOTLIGHT): the contested pump's holders through the fog, the latest set.
+    const spot = spotMarks(ev.spot, performance.now() + OIL.SPOTLIGHT.MARK_MS, OIL.SPOTLIGHT.MAX_PTS);
+    if (spot) worldEventsView.spot = spot;
     if (!ev.fight?.length) return;
     const now = performance.now();
     const at = ctx.selfPos();
@@ -368,8 +384,10 @@ class WorldEventsSystem implements GameSystem {
     if (map.site) this.yard.update(map, siteKind);
     const res = state.wev?.get(RES_WEV_KEY);
     const self = ctx.self();
-    eventPills.set(eventPillsOf(res, clock, self ? Number((self as unknown as { load?: number }).load ?? 0) : 0));
-    this.drawRes(res, map, now);
+    if (!res || resEventOfWevKind(res.kind) !== "crash" || res.state !== WEV_STATE.ACTIVE) this.signal = -1;
+    eventPills.set(eventPillsOf(res, clock, self ? Number((self as unknown as { load?: number }).load ?? 0) : 0, this.signal));
+    this.drawRes(res, map, now, ctx.selfPos());
+    this.drawSpot(now, ctx);
     state.wev?.forEach((e: WorldEvent, key: string) => {
       this.transition(key, e, clock, now);
       if (e.kind === WEV_KIND.DROP) drops.push({ key, state: e.state, x: e.x, y: e.y, r: e.r, at: e.at, until: e.until, zone: e.zone });
@@ -404,8 +422,26 @@ class WorldEventsSystem implements GameSystem {
     this.eng?.play("boss_sting", { priority: 3, db: -10 });
   }
 
+  /** OIL.SPOTLIGHT: a pulsing ring over each holder the server showed (screen space: the fog never hides it). */
+  private drawSpot(now: number, ctx: GameContext) {
+    const g = this.spotRings;
+    g.clear();
+    const marks = worldEventsView.spot.filter((m) => m.until > now);
+    if (marks.length === 0) return;
+    const cam = ctx.camera();
+    const pulse = 0.5 + 0.5 * Math.sin(now / 160);
+    for (const m of marks) {
+      const p = ctx.toScreen(m.x, m.y);
+      if (p.x < -40 || p.y < -40 || p.x > cam.width + 40 || p.y > cam.height + 40) continue;
+      const fade = Math.min(1, (m.until - now) / 600);
+      const r = (26 + 6 * pulse) * Math.max(0.6, cam.zoom);
+      g.circle(p.x, p.y, r).stroke({ width: 4, color: 0x111111, alpha: 0.55 * fade }).circle(p.x, p.y, r).stroke({ width: 2.5, color: SPOT_COLOR, alpha: 0.95 * fade });
+      g.circle(p.x, p.y, 4).fill({ color: SPOT_COLOR, alpha: 0.9 * fade });
+    }
+  }
+
   /** The resource event's rings on the ground: the pump zone, the valves (their holder's colour), the convoy truck. */
-  private drawRes(e: WorldEvent | undefined, map: MapData, now: number) {
+  private drawRes(e: WorldEvent | undefined, map: MapData, now: number, me: { x: number; y: number }) {
     const g = this.resRings;
     g.clear();
     const kind = e ? resEventOfWevKind(e.kind) : null;
@@ -432,14 +468,26 @@ class WorldEventsSystem implements GameSystem {
       });
     } else if (kind === "convoy") {
       if (!aux.s) g.circle(e.x, e.y, 220).stroke({ width: 8, color: RES_COLOR, alpha: 0.5 + 0.3 * pulse });
+    } else if (kind === "vault") {
+      // The vault door (the drill's spot): the drill itself is an event object the server draws as a body.
+      const drilling = aux.d !== undefined;
+      for (const p of this.resAnchors) g.circle(p.x, p.y, RES_MECH.OBJECT.REACH_PX).stroke({ width: 6, color: drilling ? 0xff5a4a : RES_COLOR, alpha: 0.5 + (drilling ? 0.3 * pulse : 0.2) });
     } else {
       this.resAnchors.forEach((p, i) => {
         const left = aux.o?.[i] ?? -1;
-        if (left === 0) return;
+        if (left === 0 || !this.anchorShown(kind, p, me)) return;
         g.circle(p.x, p.y, RES_MECH.OBJECT.REACH_PX).stroke({ width: 6, color: left < 0 ? 0x8a8a8a : RES_COLOR, alpha: left < 0 ? 0.3 : 0.7 });
       });
     }
-    worldEventsView.res = { kind, state: e.state, x: e.x, y: e.y, r: kind === "oil" ? OIL.ZONE_R : 0, at: e.at, until: e.until, holder: e.holder, warn, anchors: this.resAnchors };
+    const anchors = kind === "crash" ? this.resAnchors.filter((p) => this.anchorShown(kind, p, me)) : this.resAnchors;
+    worldEventsView.res = { kind, state: e.state, x: e.x, y: e.y, r: kind === "oil" ? OIL.ZONE_R : 0, at: e.at, until: e.until, holder: e.holder, warn, anchors };
+  }
+
+  /** The Satellite Crash's terminals are found with the scanner (HW §9.6): drawn only within RES_MECH.CRASH.SHOW_PX. */
+  private anchorShown(kind: ResEventKind, p: { x: number; y: number }, me: { x: number; y: number }): boolean {
+    if (kind !== "crash") return true;
+    const r = RES_MECH.CRASH.SHOW_PX;
+    return (p.x - me.x) ** 2 + (p.y - me.y) ** 2 <= r * r;
   }
 
   /** F at an open event object (the server's Match.interact takes it first): the hint of the nearest one in reach. */

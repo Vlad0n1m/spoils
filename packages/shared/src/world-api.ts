@@ -98,6 +98,12 @@ export interface WorldAssignment {
   plans: WorldEventPlan[];
   /** WP-14: new lines of the world feed above the host's cursor. */
   feed: { lines: AssignmentFeedLine[]; cursor: number };
+  /**
+   * WP-10 (HW §9.4 «Вышел из гильдии посреди сессии — до конца сессии одиночка»): entry ids of active sessions in this
+   * host's rooms whose player left the session's guild — the room makes each a solo side (`u:<userId>`, no guild) for
+   * the rest of the session. Absent from an older web.
+   */
+  guildLeft?: string[];
 }
 
 // ---------------------------------------------------------------- host → W: heartbeat

@@ -8,6 +8,8 @@
  *     `Guarded — clear the guards` / `Pump dry` / `Pump 142/300` (pumpLabel), the valves `Valves 2/3 · [ABC]`, the convoy
  *     `Convoy · truck 64%`, the objects `<Event> 142/300` — and `Held by [TAG]` while a side holds it (the tag is
  *     public to the whole tile, Vlad);
+ *   - the vault `Drill 42% · HP 80% · 2/5 open` / `Vault 2/5 open · plant the drill` (vaultLabel); the crash scanner
+ *     `Signal 3/5` (signalLabel, a personal notice) within RES_MECH.CRASH.SCANNER_PX of an unhacked terminal;
  *   - the sides whose quota is reached: `Pump quota reached for [ABC]` (quotaReachedLabel);
  *   - the load while carrying resources: `Load 36/60 · −18% speed` (loadLabel).
  * Every text comes from the rules book's label functions (ui-numbers.test.ts). No JSX here (a .ts file): createElement.
@@ -27,7 +29,9 @@ import {
   pumpLabel,
   quotaReachedLabel,
   resEventOfWevKind,
+  signalLabel,
   valvesLabel,
+  vaultLabel,
   type KothCtl,
   type ResEventKind,
 } from "@extract/shared";
@@ -52,9 +56,11 @@ export interface EventPillsView {
   holder: string;
   aux: string;
   load: number;
+  /** The crash scanner's Signal (EventsMsg.res `res_sig`), −1 out of range. */
+  signal: number;
 }
 
-const NONE: EventPillsView = { kind: null, state: -1, startsInMs: 0, ctl: KOTH_CTL.IDLE, prog: 0, minted: 0, cap: 0, holder: "", aux: "", load: 0 };
+const NONE: EventPillsView = { kind: null, state: -1, startsInMs: 0, ctl: KOTH_CTL.IDLE, prog: 0, minted: 0, cap: 0, holder: "", aux: "", load: 0, signal: -1 };
 
 /** The pill texts of a view, in order (pure: tests and the view). */
 export function eventPillTexts(v: EventPillsView): Array<{ text: string; tone: "event" | "warn" | "load" | "held" }> {
@@ -70,10 +76,13 @@ export function eventPillTexts(v: EventPillsView): Array<{ text: string; tone: "
           ? valvesLabel(aux.v ?? [], v.holder || null)
           : v.kind === "convoy"
             ? convoyLabel(aux.t ?? 0, !!aux.s)
-            : eventCountLabel(v.kind, v.minted, v.cap);
+            : v.kind === "vault"
+              ? vaultLabel({ openings: aux.o?.[0] ?? 0, drilling: aux.d !== undefined, progressPct: aux.dp ?? 0, hpPct: aux.d ?? 0 })
+              : eventCountLabel(v.kind, v.minted, v.cap);
     const warn = v.ctl === KOTH_CTL.CONTESTED || v.ctl === KOTH_CTL.GUARDED;
     out.push({ text: status, tone: warn ? "warn" : "event" });
     if (v.holder && v.kind === "oil" && v.ctl === KOTH_CTL.RUNNING) out.push({ text: heldByLabel(v.holder), tone: "held" });
+    if (v.kind === "crash" && v.signal >= 0) out.push({ text: signalLabel(v.signal), tone: "held" });
     for (const tag of aux.q ?? []) out.push({ text: quotaReachedLabel(v.kind, tag), tone: "warn" });
   }
   if (v.load > 0) out.push({ text: loadLabel(v.load), tone: "load" });
@@ -108,10 +117,11 @@ export function eventPillsOf(
   e: { kind: number; state: number; at: number; ctl: number; prog: number; minted: number; cap: number; holder: string; aux: string } | undefined,
   clock: number,
   load: number,
+  signal = -1,
 ): EventPillsView {
   const kind = e ? resEventOfWevKind(e.kind) : null;
   if (!e || !kind) return { ...NONE, load };
-  return { kind, state: e.state, startsInMs: Math.max(0, e.at - clock), ctl: e.ctl as KothCtl, prog: e.prog, minted: e.minted, cap: e.cap, holder: e.holder, aux: e.aux, load };
+  return { kind, state: e.state, startsInMs: Math.max(0, e.at - clock), ctl: e.ctl as KothCtl, prog: e.prog, minted: e.minted, cap: e.cap, holder: e.holder, aux: e.aux, load, signal };
 }
 
 const PILL = "toon-chip whitespace-nowrap font-body font-extrabold tabular-nums tracking-wide";

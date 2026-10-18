@@ -15,7 +15,7 @@
  */
 import { XP } from "./economy.js";
 import { itemDef } from "./item-defs.js";
-import { RES_EVENTS, OIL, eventCapUnits, type ResAcq, type ResEventKind } from "./resource-events.js";
+import { RES_EVENTS, OIL, eventCapMax, eventCapUnits, tierEventBpMax, type ResAcq, type ResEventKind } from "./resource-events.js";
 import { rvCents } from "./tile-loot.js";
 import { SERVER, fmtMonthDay, fmtOrdinal, fmtPct, fmtThousands, gateKitCents, type DeepTier, type TileTier } from "./world-rules.js";
 
@@ -611,14 +611,20 @@ export function verifiedDaily(i: { session8m: boolean; passAtEntry: boolean; ten
 
 /**
  * P-10: ceiling of one row; a row above it is written with 0 and an alert. donate / trophy: the
- * event cap × w × DONATE_PTS_PER_BP of THAT event (`kind`; T4 electronics 133 × 3 × 3 = 1 197),
- * trophy half of it; without `kind` the tier bound TIER_CAP × DONATE_PTS_PER_BP (≥ every kind's
- * cap, = it for oil, water and the w that divide TIER_CAP). 0 on a tier the kind does not run on.
+ * event cap × w × DONATE_PTS_PER_BP of THAT event (`kind`; `cap` — its world_events.cap, else the
+ * tier's cap under RES_EVENTS.CAP_MODE; T4 electronics 133 × 3 × 3 = 1 197), trophy half of it;
+ * without `kind` the tier bound tierEventBpMax × DONATE_PTS_PER_BP (TIER_CAP in "bp" mode: ≥ every
+ * kind's cap, = it for oil, water and the w that divide TIER_CAP). 0 on a tier the kind does not run on.
  */
-export function rowCap(source: PointSource, tier: TileTier = 4, kind?: ResEventKind): number {
+export function rowCap(source: PointSource, tier: TileTier = 4, kind?: ResEventKind, cap?: number): number {
   const r = SEASON_RULES;
-  const eventBp = (): number =>
-    tier === 1 ? 0 : kind === undefined ? RES_EVENTS.TIER_CAP[tier] : eventCapUnits(kind, tier) * RES_EVENTS.KINDS[kind].w;
+  const eventBp = (): number => {
+    if (tier === 1) return 0;
+    if (kind === undefined) return tierEventBpMax(tier);
+    if (eventCapUnits(kind, tier, "bp") === 0) return 0;
+    const units = cap !== undefined && Number.isFinite(cap) ? Math.min(Math.max(0, Math.floor(cap)), eventCapMax(kind, tier)) : eventCapUnits(kind, tier);
+    return units * RES_EVENTS.KINDS[kind].w;
+  };
   switch (source) {
     case "extract":
       return r.EXTRACT.MAX;

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { KOTH_CTL, RES_EVENTS, WEV_STATE, encodeEventAux, type EventAux } from "@extract/shared";
 import { eventPills, eventPillTexts, eventPillsOf, eventPillsView, type EventPillsView } from "./event-pills";
 
-const OIL_VIEW: EventPillsView = { kind: "oil", state: WEV_STATE.ANNOUNCED, startsInMs: 130_000, ctl: KOTH_CTL.IDLE, prog: 0, minted: 0, cap: 300, holder: "", aux: "", load: 0 };
+const OIL_VIEW: EventPillsView = { kind: "oil", state: WEV_STATE.ANNOUNCED, startsInMs: 130_000, ctl: KOTH_CTL.IDLE, prog: 0, minted: 0, cap: 300, holder: "", aux: "", load: 0, signal: -1 };
 const texts = (v: Partial<EventPillsView>, aux?: EventAux) => eventPillTexts({ ...OIL_VIEW, ...v, ...(aux ? { aux: encodeEventAux(aux) } : {}) }).map((p) => `${p.tone}:${p.text}`);
 
 test("announced: the countdown pill to the start", () => {
@@ -31,6 +31,14 @@ test("the valves, the convoy and the object events print their own status", () =
   assert.deepEqual(texts({ kind: "convoy", state: WEV_STATE.ACTIVE }, { t: 64 }), ["event:Convoy · truck 64%"]);
   assert.deepEqual(texts({ kind: "convoy", state: WEV_STATE.ACTIVE }, { t: 0, s: true }), ["event:Convoy stopped — search the crates"]);
   assert.deepEqual(texts({ kind: "scrap", state: WEV_STATE.ACTIVE, minted: 142 }), ["event:Scrap yard 142/300"]);
+});
+
+test("the vault prints the drill (progress, HP, openings) and the crash its scanner's Signal", () => {
+  assert.deepEqual(texts({ kind: "vault", state: WEV_STATE.ACTIVE }, { o: [2] }), ["event:Vault 2/5 open · plant the drill"]);
+  assert.deepEqual(texts({ kind: "vault", state: WEV_STATE.ACTIVE }, { o: [2, 15], d: 80, dp: 42 }), ["event:Drill 42% · HP 80% · 2/5 open"]);
+  assert.deepEqual(texts({ kind: "vault", state: WEV_STATE.ACTIVE }, { o: [5] }), ["event:Vault open"]);
+  assert.deepEqual(texts({ kind: "crash", state: WEV_STATE.ACTIVE, minted: 20, cap: 100, signal: 3 }), ["event:Satellite crash 20/100", "held:Signal 3/5"]);
+  assert.deepEqual(texts({ kind: "crash", state: WEV_STATE.ACTIVE, minted: 20, cap: 100, signal: -1 }), ["event:Satellite crash 20/100"], "no pill out of range");
 });
 
 test("no event: only the load; nothing at all draws nothing", () => {

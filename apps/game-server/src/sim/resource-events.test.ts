@@ -8,7 +8,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BOSS_EVENT,
   EVAC,
+  HEX_EDGE_FRAMES,
   KOTH_CTL,
   LOAD,
   NPC_TILE,
@@ -18,9 +20,14 @@ import {
   RES_WEV_KEY,
   SERVER_TICK_MS,
   WEV_STATE,
+  RES_EVENT_KINDS as RES_EVENT_KIND_LIST,
+  SoundKind,
   carriedLoad,
   clearOfYard,
+  crashSignal,
   decodeEventAux,
+  hexDepth,
+  hexNearestEdge,
   eventCapUnits,
   eventObjectUnits,
   hexLayout,
@@ -47,6 +54,7 @@ import { Match, type MatchOptions } from "./match.js";
 import { isResourceItem } from "./resource-events.js";
 import { counterUid, enter, snapshotOf, type WallClock } from "./test-utils.js";
 import type { MatchEvent, PlayerRuntime } from "./types.js";
+import { applyGuildLeft, makeSolo } from "../world/event-runner.js";
 
 const L = hexLayout();
 const CYCLE = 1000;
@@ -518,4 +526,418 @@ test("NPC worst case on T4 with an event: posts, respawns, the event's NPCs and 
   assert.ok(alive <= NPC_TILE.RUNTIMES - NPC_TILE.RUNTIME_HEADROOM, `${alive} alive runtimes`);
   const npcs = m.allRuntimes().filter((rt) => rt.isNpc && rt.pub.alive).length;
   assert.ok(npcs <= t.npcCap, `${npcs} NPCs alive`);
+});
+
+// ---------------------------------------------------------------- WP-10 continued: the mechanics the first pass left out
+
+const privateOf = (m: Match) => m.resEvents as unknown as { eventSpawned: number; vault: { drill: PlayerRuntime | null; openings: number; drillFrom: number } | null };
+
+/** The pump of a T-tier oil event, active, its garrison cleared, with `crew` holding (one side each list). */
+function activePump(key: string, sides: ReadonlyArray<readonly [string, number]>): { m: Match; wall: WallClock; startsAt: number; pump: { x: number; y: number }; crews: PlayerRuntime[][] } {
+  const { m, wall, startsAt } = tileMatch(key, "oilfield");
+  m.resEvents.apply(planOf(key, "oil", startsAt), startsAt - 10 * MIN);
+  play(m, wall, 1_000, []);
+  const pump = anchors(m, "oilfield", "pump")[0]!;
+  const crews = sides.map(([side, n]) => Array.from({ length: n }, (_, k) => raider(m, `${side}u${k}`, side)));
+  for (const c of crews) for (const rt of c) put(rt, pump);
+  wall.t = startsAt + 5 * MIN;
+  play(m, wall, 1_000, crews.flat());
+  clearGuards(m, pump);
+  return { m, wall, startsAt, pump, crews };
+}
+
+test("OIL.SPOTLIGHT: after 20 s of contest, every 10 s, the holders through the fog to everyone in the zone + 800 px — not farther, not oneself", () => {
+  const { m, wall, pump, crews } = activePump(T3, [["ga", 1], ["gb", 1]]);
+  const [a, b] = [crews[0]![0]!, crews[1]![0]!];
+  put(b, { x: pump.x + 200, y: pump.y });
+  const near = raider(m, "near", "gn");
+  const far = raider(m, "far", "gf");
+  put(near, { x: pump.x + OIL.ZONE_R + OIL.SPOTLIGHT.RADIUS_PX - 50, y: pump.y });
+  put(far, { x: pump.x + OIL.ZONE_R + OIL.SPOTLIGHT.RADIUS_PX + 200, y: pump.y });
+  const all = [a, b, near, far];
+  const first = play(m, wall, OIL.SPOTLIGHT.AFTER_MS - 3_000, all);
+  assert.equal(m.state.wev.get(RES_WEV_KEY)!.ctl, KOTH_CTL.CONTESTED);
+  assert.equal(first.filter((e) => e.type === "spotlight").length, 0, "not before AFTER_MS");
+  const evs = play(m, wall, 2 * OIL.SPOTLIGHT.EVERY_MS + 4_000, all).filter((e): e is Extract<MatchEvent, { type: "spotlight" }> => e.type === "spotlight");
+  const to = (rt: PlayerRuntime) => evs.filter((e) => e.to === rt.rosterIndex);
+  assert.equal(to(near).length, 3, "at AFTER_MS, then every EVERY_MS");
+  assert.equal(to(far).length, 0, "beyond the zone + RADIUS_PX");
+  assert.deepEqual(to(near)[0]!.pts, [Math.round(a.pub.x), Math.round(a.pub.y), Math.round(b.pub.x), Math.round(b.pub.y)]);
+  assert.deepEqual(to(a)[0]!.pts, [Math.round(b.pub.x), Math.round(b.pub.y)], "a holder sees the others, not himself");
+  // The contest ends (b leaves): no more spotlights; a new contest waits AFTER_MS again.
+  put(b, { x: pump.x + 3_000, y: pump.y });
+  const quiet = play(m, wall, OIL.SPOTLIGHT.EVERY_MS + 2_000, all).filter((e) => e.type === "spotlight");
+  assert.equal(quiet.length, 0);
+});
+
+test("OIL.NOISE_PX: the running pump is a world sound heard 3 000 px away, every NOISE_EVERY_MS; a contested one is silent", () => {
+  const { m, wall, pump, crews } = activePump(T2, [["ga", 2]]);
+  const evs = play(m, wall, 10_000, crews.flat());
+  const pumps = evs.filter((e): e is Extract<MatchEvent, { type: "sound" }> => e.type === "sound" && e.kind === SoundKind.extract && e.variant === OIL.PUMP_SOUND_VARIANT);
+  assert.ok(pumps.length >= 3 && pumps.length <= 5, `${pumps.length} pump noises in 10 s`);
+  for (const p of pumps) {
+    assert.equal(p.src, -1, "a world sound: never pinned to a holder");
+    assert.equal(Math.round(p.radius), OIL.NOISE_PX);
+    assert.deepEqual([p.x, p.y], [pump.x, pump.y]);
+  }
+  const b = raider(m, "b1", "gb");
+  put(b, pump);
+  play(m, wall, 3_000, [...crews.flat(), b]);
+  const contested = play(m, wall, 6_000, [...crews.flat(), b]).filter((e) => e.type === "sound" && e.kind === SoundKind.extract && e.variant === OIL.PUMP_SOUND_VARIANT);
+  assert.equal(contested.length, 0);
+});
+
+test("the oil reinforcement comes from the hex edge nearest the yard — not from its gate, not from the yard's rim", () => {
+  const { m, wall, pump, crews } = activePump(T2, [["ga", 4]]);
+  const before = privateOf(m).eventSpawned;
+  const npcs0 = new Set(m.allRuntimes().filter((rt) => rt.isNpc));
+  // T2: cap 200, a side's quota 100 = REINFORCE_AT of the cap — 13 rounds of 8.
+  play(m, wall, 13 * OIL.ROUND_MS + 2_000, crews.flat());
+  assert.ok(m.resEvents.minted >= m.resEvents.cap * OIL.REINFORCE_AT);
+  const fresh = m.allRuntimes().filter((rt) => rt.isNpc && !npcs0.has(rt));
+  assert.equal(privateOf(m).eventSpawned - before, OIL.REINFORCE[2]);
+  assert.equal(fresh.length, OIL.REINFORCE[2]);
+  const edge = hexNearestEdge(pump.x, pump.y);
+  const gate = HEX_EDGE_FRAMES[edge]!;
+  for (const rt of fresh) {
+    // Spawned at hexEdgePoints (they may have walked a little toward the pump since).
+    const p = m.npcs.info(rt)?.anchor ?? rt.pub;
+    assert.ok(hexDepth(p.x, p.y) < 900, `${Math.round(hexDepth(p.x, p.y))} px from the hex edge`);
+    assert.ok(Math.hypot(p.x - gate.gx, p.y - gate.gy) > 1_500, "away from the edge's gate");
+    assert.equal(clearOfYard(p.x, p.y, m.map.site!.rect), true, "outside the yard");
+  }
+  for (const p of m.resEvents.hexEdgePoints(6)) assert.ok(hexDepth(p.x, p.y) >= 0 && hexDepth(p.x, p.y) < 700);
+});
+
+test("water: the single wave of WATER.WAVE comes once, when a side first holds two valves", () => {
+  const { m, wall, startsAt } = tileMatch(T2, "waterworks");
+  m.resEvents.apply(planOf(T2, "water", startsAt), startsAt - 10 * MIN);
+  play(m, wall, 1_000, []);
+  const valves = anchors(m, "waterworks", "valve");
+  const [a, a2] = [raider(m, "a1", "ga"), raider(m, "a2", "ga")];
+  put(a, valves[0]!);
+  put(a2, valves[1]!);
+  wall.t = startsAt + RES_EVENTS.KINDS.water.startMs;
+  play(m, wall, 1_000, [a, a2]);
+  for (const v of valves) clearGuards(m, v, RES_MECH.WATER.VALVE_R + 300);
+  const spawned0 = privateOf(m).eventSpawned;
+  play(m, wall, RES_MECH.WATER.CAPTURE_MS - 2_000, [a, a2]);
+  assert.equal(privateOf(m).eventSpawned, spawned0, "no wave before two valves are held");
+  play(m, wall, 4_000, [a, a2]);
+  assert.equal(privateOf(m).eventSpawned - spawned0, RES_MECH.WATER.WAVE);
+  play(m, wall, 2 * 31_000, [a, a2]);
+  assert.equal(privateOf(m).eventSpawned - spawned0, RES_MECH.WATER.WAVE, "one wave only");
+  assert.ok(RES_MECH.WATER.NPC_PER_VALVE[2] * RES_MECH.WATER.VALVES + RES_MECH.WATER.WAVE <= RES_EVENTS.KINDS.water.npcMax);
+});
+
+test("scrap: each wave of wrecks brings SCRAP.NPC_PER_WAVE NPCs when it opens (start, +4, +8 min)", () => {
+  const { m, wall, startsAt } = tileMatch(T4, "scrapyard");
+  assert.equal(m.resEvents.apply(planOf(T4, "scrap", startsAt), startsAt - 10 * MIN), "applied");
+  play(m, wall, 1_000, []);
+  const garrison = privateOf(m).eventSpawned;
+  assert.equal(garrison, RES_MECH.SCRAP.NPC[4]);
+  const S = RES_MECH.SCRAP;
+  wall.t = startsAt + RES_EVENTS.KINDS.scrap.startMs;
+  play(m, wall, 1_000, []);
+  assert.equal(privateOf(m).eventSpawned, garrison + S.NPC_PER_WAVE);
+  play(m, wall, S.WAVE_AT_MS[1]!, [], 5_000);
+  assert.equal(privateOf(m).eventSpawned, garrison + 2 * S.NPC_PER_WAVE);
+  play(m, wall, S.WAVE_AT_MS[2]! - S.WAVE_AT_MS[1]!, [], 5_000);
+  assert.equal(privateOf(m).eventSpawned, garrison + 3 * S.NPC_PER_WAVE);
+  assert.equal(garrison + S.WAVE_AT_MS.length * S.NPC_PER_WAVE, RES_EVENTS.KINDS.scrap.npcMax, "T4: 8 + 3 × 2 = its npcMax");
+});
+
+test("crash: the scanner's Signal 0–5 within 1 200 px of an unhacked terminal, a personal notice on change; the hacked one goes quiet", () => {
+  assert.equal(crashSignal(RES_MECH.CRASH.SCANNER_PX + 1), null);
+  assert.equal(crashSignal(RES_MECH.CRASH.SCANNER_PX), 0);
+  assert.equal(crashSignal(0), RES_MECH.CRASH.SIGNAL_MAX);
+  const { m, wall, startsAt } = tileMatch(T3, "crash");
+  m.resEvents.apply(planOf(T3, "crash", startsAt), startsAt - 10 * MIN);
+  play(m, wall, 1_000, []);
+  const terms = anchors(m, "crash", "terminal");
+  const a = raider(m, "a1", "ga");
+  // Far from every terminal.
+  const far = { x: m.map.shape!.cx + 4_500, y: m.map.shape!.cy };
+  put(a, far);
+  wall.t = startsAt + RES_EVENTS.KINDS.crash.startMs;
+  const sig = (evs: MatchEvent[]) => evs.flatMap((e) => (e.type === "res" && e.to === a.rosterIndex && e.msg.t === "res_sig" ? [e.msg.s] : []));
+  assert.ok(terms.every((t) => Math.hypot(t.x - far.x, t.y - far.y) > RES_MECH.CRASH.SCANNER_PX));
+  assert.deepEqual(sig(play(m, wall, 3_000, [a])), [], "out of range: nothing (−1 is the start)");
+  put(a, { x: terms[0]!.x + 900, y: terms[0]!.y });
+  const s1 = sig(play(m, wall, 2_000, [a]));
+  assert.equal(s1.length, 1, "once, on the change");
+  assert.ok(s1[0]! >= 1 && s1[0]! <= 2);
+  put(a, terms[0]!);
+  clearGuards(m, terms[0]!, 2_000);
+  assert.equal(sig(play(m, wall, 2_000, [a]))[0], RES_MECH.CRASH.SIGNAL_MAX);
+  assert.ok(m.interact(a.id));
+  const hacked = sig(play(m, wall, RES_MECH.CRASH.HACK_MS + 3_000, [a]));
+  assert.equal(m.resEvents.minted, eventObjectUnits("crash", 3)[0]);
+  // Hacked: the next unhacked terminal decides (or none in range: −1).
+  const next = terms.slice(1).reduce((best, t) => Math.min(best, Math.hypot(t.x - a.pub.x, t.y - a.pub.y)), Infinity);
+  assert.equal(hacked.pop(), crashSignal(next) ?? -1);
+});
+
+test("the vault: plant 5 s, the drill drills alone 180 s (an event object of DRILL_HP), each opening fills a vault box; a broken drill loses the opening", () => {
+  const { m, wall, startsAt } = tileMatch(T3, "vault");
+  assert.equal(m.resEvents.apply(planOf(T3, "vault", startsAt), startsAt - 10 * MIN), "applied");
+  play(m, wall, 1_000, []);
+  const door = anchors(m, "vault", "drill")[0]!;
+  const V = RES_MECH.VAULT;
+  const a = raider(m, "a1", "ga");
+  const b = raider(m, "b1", "gb");
+  put(a, door);
+  put(b, { x: door.x + 150, y: door.y });
+  wall.t = startsAt + RES_EVENTS.KINDS.vault.startMs;
+  play(m, wall, 1_000, [a, b]);
+  clearGuards(m, door, 3_000);
+  // The plant: F at the door, PLANT_MS; damage breaks it.
+  assert.ok(m.interact(a.id));
+  play(m, wall, 2_000, [a, b]);
+  damagePlayer(m, a, 5, b, "rifle", a.pub.x, a.pub.y);
+  play(m, wall, V.PLANT_MS, [a, b]);
+  assert.equal(privateOf(m).vault!.drill, null, "interrupted: no drill");
+  assert.ok(m.interact(a.id));
+  play(m, wall, V.PLANT_MS + 1_000, [a, b]);
+  const drill = privateOf(m).vault!.drill!;
+  assert.ok(drill && drill.pub.alive && drill.eventObject);
+  assert.equal(drill.pub.maxHp, V.DRILL_HP);
+  // It drills alone: the planter walks off.
+  put(a, { x: door.x + 2_000, y: door.y });
+  play(m, wall, V.DRILL_MS + 1_000, [a, b], 2_000);
+  const vault = privateOf(m).vault!;
+  assert.equal(vault.openings, 1);
+  const box = [...m.containers.targets.values()].find((t) => t.key === "kvb1")!;
+  const share = eventObjectUnits("vault", 3)[0]!;
+  assert.ok(box);
+  assert.equal(box.items.reduce((s, it) => s + it.qty, 0), share, "a fifth of the cap in the box");
+  assert.equal(m.resEvents.minted, 0, "minted on the take, not at the opening");
+  assert.ok(decodeEventAux(m.state.wev.get(RES_WEV_KEY)!.aux).d! > 0, "the drill goes on with the next opening");
+  // b breaks the drill: no kill credit, no body; the opening in progress is lost.
+  const npcKills = b.stats.npcKills;
+  damagePlayer(m, drill, 10_000, b, "rifle", drill.pub.x, drill.pub.y);
+  assert.equal(drill.pub.alive, false);
+  assert.equal(b.stats.npcKills, npcKills, "no XP for an event object");
+  assert.equal(m.containers.corpseOf(drill.rosterIndex), undefined, "no body");
+  play(m, wall, V.DRILL_MS, [a, b], 5_000);
+  assert.equal(privateOf(m).vault!.openings, 1, "no drill, no opening");
+  // b takes the box: its units are minted to the taker within his side's quota.
+  put(b, box);
+  assert.ok(m.openSearch(b.id, box.key));
+  play(m, wall, V.SEARCH_MS + 8_000, [b]);
+  m.invTakeAll(b.id);
+  assert.equal(m.resEvents.minted, unitsOf(b));
+  assert.ok(unitsOf(b) > 0 && unitsOf(b) <= share);
+  // The same drill stands again at the next plant.
+  put(a, door);
+  assert.ok(m.interact(a.id));
+  play(m, wall, V.PLANT_MS + 1_000, [a]);
+  assert.equal(privateOf(m).vault!.drill, drill);
+  assert.equal(drill.pub.alive, true);
+  assert.equal(drill.pub.hp, V.DRILL_HP);
+});
+
+test("hot zones never run while the tile's resource event is ACTIVE: one running at the start is cut short", () => {
+  const { m, wall, startsAt } = tileMatch(T2, "oilfield", { worldEvents: true });
+  const hots = (m.worldEvents as unknown as { hots: Array<{ state: number; plan: { announceAt: number; startAt: number; endAt: number } }> }).hots;
+  assert.ok(hots.length > 0);
+  const h = hots[0]!;
+  const s = RES_EVENTS.KINDS.oil.startMs;
+  Object.assign(h.plan, { announceAt: s - 3 * MIN, startAt: s - 2 * MIN, endAt: s + 10 * MIN });
+  m.resEvents.apply(planOf(T2, "oil", startsAt), startsAt - 10 * MIN);
+  wall.t = startsAt + s - MIN;
+  play(m, wall, 2_000, []);
+  assert.equal(h.state, WEV_STATE.ACTIVE, "the hot zone runs before the event");
+  wall.t = startsAt + s;
+  const evs = play(m, wall, 2_000, []);
+  assert.equal(m.resEvents.active, true);
+  assert.equal(h.state, WEV_STATE.DONE, "cut short at the event's start");
+  assert.ok(evs.some((e) => e.type === "wev" && e.ev === "hot_end"));
+});
+
+test("a raider who left his guild mid-session is a solo side from W's word on: he contests his former guild's pump", () => {
+  const { m, wall, crews } = activePump(T2, [["ga", 2]]);
+  play(m, wall, 31_000, crews.flat());
+  assert.equal(m.state.wev.get(RES_WEV_KEY)!.ctl, KOTH_CTL.RUNNING);
+  const leaver = crews[0]![1]!;
+  assert.equal(makeSolo(leaver), true);
+  assert.equal(makeSolo(leaver), false, "once");
+  assert.equal(leaver.side, `u:${leaver.userId}`);
+  assert.equal(leaver.guildId, null);
+  play(m, wall, 3_000, crews.flat());
+  assert.equal(m.state.wev.get(RES_WEV_KEY)!.ctl, KOTH_CTL.CONTESTED, "two sides in the zone now");
+  // His next mint lot carries no guild (mg null): it never scores for anyone (HW §9.4).
+  const prov = [...(m.resEvents.book as unknown as { lots: Map<string, { prov: { mg: string | null; mu: string } }> }).lots.values()].map((l) => l.prov);
+  assert.ok(prov.every((p) => p.mu !== leaver.userId || p.mg === "ga"), "the units minted before stay as they were");
+  // The assignment path: applyGuildLeft finds the runtime by its entry.
+  const dir = { allRooms: () => [{ room: { match: m } }] } as unknown as Parameters<typeof applyGuildLeft>[0];
+  const other = crews[0]![0]!;
+  assert.equal(applyGuildLeft(dir, [other.entryId.toUpperCase()]), 1);
+  assert.equal(other.side, `u:${other.userId}`);
+});
+
+test("event boss shares: every human's damage to the boss's HP life by bps; an HP reset starts a new book", () => {
+  const { m, wall } = tileMatch(T3, "idle");
+  assert.equal(m.startEventBoss("foreman"), true);
+  const boss = m.eventBoss()!;
+  const [a, b, c] = [raider(m, "a1", "ga"), raider(m, "b1", "gb"), raider(m, "c1", "gc")];
+  for (const rt of [a, b, c]) put(rt, boss.pub);
+  const hp = boss.pub.maxHp;
+  // c hits first, then everyone walks away: no hits for BOSS_EVENT.RESET_AFTER_MS and nobody in the leash — full HP, a new book.
+  damagePlayer(m, boss, hp * 0.2, c, "rifle", boss.pub.x, boss.pub.y);
+  assert.equal(boss.bossDmg!.get(c)! > 0, true);
+  for (const rt of [a, b, c]) put(rt, { x: boss.pub.x + 6_000, y: boss.pub.y });
+  play(m, wall, BOSS_EVENT.RESET_AFTER_MS + 10_000, [a, b, c], 5_000);
+  assert.equal(boss.pub.hp, boss.pub.maxHp);
+  const book = (): Map<PlayerRuntime, number> | null | undefined => boss.bossDmg;
+  assert.equal(book(), null, "the reset cleared the book");
+  // The new life: a 3/4, b 1/4 of the damage (armor aside: the book counts the HP taken); b kills it.
+  for (const rt of [a, b, c]) put(rt, boss.pub);
+  const before = boss.pub.hp;
+  damagePlayer(m, boss, before * 0.6, a, "rifle", boss.pub.x, boss.pub.y);
+  const dmgA = book()!.get(a)!;
+  damagePlayer(m, boss, dmgA / 3, b, "rifle", boss.pub.x, boss.pub.y);
+  const dmgB = book()!.get(b)!;
+  damagePlayer(m, boss, 1e9, a, "rifle", boss.pub.x, boss.pub.y);
+  assert.equal(boss.pub.alive, false);
+  const total = [...(book() ?? new Map<PlayerRuntime, number>()).values()].reduce((s, d) => s + d, 0);
+  const bpsOf = (rt: PlayerRuntime) => rt.bossHits?.[0]?.dmgBps ?? 0;
+  assert.equal(c.bossHits, undefined, "c's damage was in the old life");
+  assert.equal(bpsOf(b), Math.round((10_000 * dmgB) / total));
+  assert.equal(bpsOf(a), Math.round((10_000 * (total - dmgB)) / total));
+  assert.ok(Math.abs(bpsOf(a) + bpsOf(b) - 10_000) <= 1);
+});
+
+test("the book's equation with hops between rooms, deaths, drops, expiry, extracts and a wipe or a crash of the other room", () => {
+  for (const ending of ["wipe", "crash"] as const) {
+    const { m: a, wall, startsAt } = tileMatch(T2, "oilfield");
+    a.resEvents.apply(planOf(T2, "oil", startsAt), startsAt - 10 * MIN);
+    play(a, wall, 1_000, []);
+    const pump = anchors(a, "oilfield", "pump")[0]!;
+    const crew = Array.from({ length: 8 }, (_, k) => raider(a, `p${ending}${k}`, k < 4 ? "ga" : "gb"));
+    for (const rt of crew.slice(0, 4)) put(rt, pump);
+    for (const rt of crew.slice(4)) put(rt, { x: pump.x + 2_500, y: pump.y });
+    wall.t = startsAt + 5 * MIN;
+    play(a, wall, 1_000, crew);
+    clearGuards(a, pump);
+    play(a, wall, 5 * 30_000 + 1_000, crew);
+    const minted = a.resEvents.minted;
+    assert.ok(minted > 0);
+    const { m: b, wall: wb } = tileMatch(T3, "idle");
+    wb.t = wall.t;
+    b.step(SERVER_TICK_MS);
+    const rooms = [a, b];
+    const where = new Map<string, { m: Match; rt: PlayerRuntime }>(crew.map((rt) => [rt.userId!, { m: a, rt }]));
+    const rnd = mulberry32(ending === "wipe" ? 77 : 78);
+    let out = 0;
+    let broken = 0;
+    let gone = 0;
+    let hops = 0;
+    let bGone = false;
+    const expiredOf = (m: Match) => m.resEvents.expired.reduce((s, e) => s + e.seqs.length, 0);
+    const check = (step: number | string) => {
+      for (const m of rooms) assert.equal(roomUnits(m), m.resEvents.book.units(), `step ${step}: the room holds its book`);
+      const inRooms = rooms.reduce((s, m) => s + m.resEvents.book.units(), 0);
+      assert.equal(inRooms + out + broken + gone + expiredOf(a) + expiredOf(b), minted, `step ${step}: rooms + out + broken + gone + expired = minted`);
+    };
+    for (let step = 0; step < 240; step++) {
+      const live = [...where.values()].filter((x) => x.rt.pub.alive && !x.rt.exitReport && !x.m.ended);
+      if (live.length === 0) break;
+      const { m, rt } = live[Math.floor(rnd() * live.length)]!;
+      const r = rnd();
+      if (r < 0.22) {
+        const c = carriedItems(rt).find((x) => isResourceItem(x.item));
+        if (c) m.invDrop(rt.id, { key: c.key, uid: "", def: c.item.def, qty: Math.max(1, Math.floor(c.item.qty / 2)) });
+      } else if (r < 0.42) {
+        const g = [...m.ground.all()].find((x) => isResourceItem(x.item));
+        if (g) {
+          put(rt, g.schema);
+          m.pickupItem(rt.id, g.schema.id);
+        }
+      } else if (r < 0.72 && !bGone) {
+        // A hop to the other room: the snapshot's stacks by seq, the transfer, the arrival (W moved them at the commit).
+        const to = m === a ? b : a;
+        const snap = m.hopSnapshot(rt, `hop-${ending}-${step}`, 0);
+        m.transferOut(rt, { ticket: {} as never, toMatch: to.state.matchId, roomId: "r", hostPath: "", tileKey: to.tile!.key, mapId: "x", mapHash: "y" });
+        const nrt = to.arriveHuman(snap);
+        nrt.connected = true;
+        where.set(rt.userId!, { m: to, rt: nrt });
+        hops++;
+      } else if (r < 0.79) {
+        const killer = live.find((o) => o.m === m && o.rt !== rt)?.rt ?? null;
+        killPlayer(m, rt, killer, "rifle");
+        broken += (rt.exitReport?.resBroken ?? []).reduce((s, x) => s + x.seqs.length, 0);
+      } else if (r < 0.9) {
+        wall.t += 4 * MIN;
+        wb.t = wall.t;
+        for (const x of rooms) if (!x.ended) x.step(SERVER_TICK_MS);
+      } else {
+        extractPlayer(m, rt);
+        out += (rt.exitReport?.resources ?? []).reduce((s, x) => s + x.seqs.length, 0);
+      }
+      for (const x of rooms) x.drainEvents();
+      check(step);
+      if (hops >= 8 && rooms.includes(b) && [...where.values()].some((x) => x.m === b)) {
+        // The other room ends: a wipe (its units are MIA at W's applyEnd) or a crash (void-orphans voids them). Either
+        // way they leave the book's world at once: counted as gone, and nobody hops there any more.
+        const left = b.resEvents.book.units();
+        if (ending === "wipe") b.wipe();
+        bGone = true;
+        gone += left;
+        rooms.splice(rooms.indexOf(b), 1);
+        for (const [u, x] of where) if (x.m === b) where.delete(u);
+        check("end of B");
+      }
+    }
+    assert.ok(hops >= 8, `${hops} hops`);
+    assert.ok(!rooms.includes(b), "the other room ended mid-run");
+  }
+});
+
+test("NPC worst case on T4 with the heaviest event (the vault: npcMax 28 and its drill): ≤ 448 runtimes, the NPC cap holds", () => {
+  const { m, wall, startsAt } = tileMatch(T4, "vault");
+  assert.equal(m.resEvents.apply(planOf(T4, "vault", startsAt), startsAt - 10 * MIN), "applied");
+  play(m, wall, 1_000, []);
+  assert.equal(RES_EVENTS.KINDS.vault.npcMax, Math.max(...RES_EVENT_KIND_LIST.map((k) => RES_EVENTS.KINDS[k].npcMax)));
+  const t = NPC_TILE.TIERS[4];
+  const humans: PlayerRuntime[] = [];
+  for (let k = 0; m.runtimesLeft() > t.humanReserve - 10 && k < 400; k++) humans.push(raider(m, `v${k}`, `s${k}`));
+  wall.t = startsAt + RES_EVENTS.KINDS.vault.startMs;
+  play(m, wall, 1_000, humans);
+  const door = anchors(m, "vault", "drill")[0]!;
+  const planter = humans[0]!;
+  put(planter, door);
+  clearGuards(m, door, 3_000);
+  assert.ok(m.interact(planter.id));
+  play(m, wall, RES_MECH.VAULT.PLANT_MS + 1_000, humans);
+  // Five openings and their alarm waves; every respawn tries to come.
+  play(m, wall, RES_MECH.VAULT.OPENINGS * RES_MECH.VAULT.DRILL_MS + 10_000, humans, 2_000);
+  assert.equal(privateOf(m).vault!.openings, RES_MECH.VAULT.OPENINGS);
+  assert.ok(privateOf(m).eventSpawned <= RES_EVENTS.KINDS.vault.npcMax);
+  let alive = 0;
+  for (const rt of m.allRuntimes()) if (rt.pub.alive) alive++;
+  assert.ok(alive <= NPC_TILE.RUNTIMES - NPC_TILE.RUNTIME_HEADROOM, `${alive} alive runtimes`);
+  const npcs = m.allRuntimes().filter((rt) => rt.isNpc && rt.pub.alive).length;
+  assert.ok(npcs <= t.npcCap, `${npcs} NPCs alive`);
+  assert.ok(m.allRuntimes().length <= NPC_TILE.RUNTIMES, `${m.allRuntimes().length} runtimes used`);
+});
+
+test("cap readings: \"bp\" (the default) and \"units\" give the same oil and water; the object splits and the host bound follow the plan's cap", () => {
+  assert.equal(RES_EVENTS.CAP_MODE, "bp");
+  for (const tier of [2, 3, 4] as const) {
+    assert.equal(eventCapUnits("oil", tier, "bp"), eventCapUnits("oil", tier, "units"));
+    assert.equal(eventCapUnits("convoy", tier, "units"), tier === 4 ? 0 : RES_EVENTS.TIER_CAP[tier]);
+  }
+  for (const [kind, tier] of [["scrap", 2], ["scrap", 4], ["crash", 4], ["vault", 4], ["convoy", 3]] as const) {
+    const cap = eventCapUnits(kind, tier, "units");
+    assert.equal(eventObjectUnits(kind, tier, cap).reduce((s, n) => s + n, 0), cap, `${kind} T${tier} units`);
+  }
+  // A plan written under "units" runs with its cap on the host (bounded by eventCapMax, never more).
+  const { m, startsAt } = tileMatch(T3, "convoy");
+  const plan = { ...planOf(T3, "convoy", startsAt), cap: eventCapUnits("convoy", 3, "units") };
+  assert.equal(m.resEvents.apply(plan, startsAt - 10 * MIN), "applied");
+  assert.equal(m.resEvents.cap, 300);
+  const { m: m2, startsAt: s2 } = tileMatch(T3, "convoy");
+  m2.resEvents.apply({ ...planOf(T3, "convoy", s2), cap: 10_000 }, s2 - 10 * MIN);
+  assert.equal(m2.resEvents.cap, 300, "a plan over either reading's cap is bounded");
 });

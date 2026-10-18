@@ -13,10 +13,14 @@
  *     cancelled (cancelEventTicker); a `void` plan cancels its lines and stops the event if it has not started.
  * Lateness is judged by when THIS host first saw the plan (W's serverTime of that assignment), not by when the room was
  * created: a boss plan is always there before its room's prewarm.
+ *
+ * The same assignment's `guildLeft` (HW §9.4): the sessions whose player left the session's guild become solo sides in
+ * their rooms for the rest of the session (makeSolo) — sides, quotas, contests and the book's carriers follow at once.
  */
 import { isBossEventKind, planTooLate, type WorldEventPlan } from "@extract/shared";
 import { cancelEventTicker, scheduleEventTicker } from "./feed-relay.js";
 import { resPosts, type ResPostQueue } from "./res-posts.js";
+import type { PlayerRuntime } from "../sim/types.js";
 import type { TileDirectory, TileRoom } from "./tile-directory.js";
 
 /** Plan id → W's time this host first saw it (the lateness of a plan). Bounded: plans of past cycles are dropped. */
@@ -44,6 +48,7 @@ function wire(room: TileRoom): void {
 
 export function applyEventPlans(dir: TileDirectory, plans: readonly WorldEventPlan[]): void {
   const now = dir.current()?.serverTime ?? Date.now();
+  applyGuildLeft(dir, dir.current()?.guildLeft ?? []);
   for (const p of plans) {
     if (!firstSeen.has(p.id)) firstSeen.set(p.id, now);
     const e = dir.roomOf(p.tileKey, p.cycle);
@@ -79,6 +84,34 @@ export function applyPlanToRoom(room: TileRoom, p: WorldEventPlan, seenAt: numbe
   }
   if (r === "applied" || r === "same") scheduleEventTicker(room, { id: p.id, kind: p.kind, startsAt: p.startsAt });
   return r;
+}
+
+/**
+ * HW §9.4 «Вышел из гильдии посреди сессии — до конца сессии одиночка»: every runtime of these entries in this host's
+ * rooms is made a solo side (exported for the tests).
+ */
+export function applyGuildLeft(dir: Pick<TileDirectory, "allRooms">, entryIds: readonly string[]): number {
+  if (entryIds.length === 0) return 0;
+  const left = new Set(entryIds.map((e) => e.toLowerCase()));
+  let n = 0;
+  for (const e of dir.allRooms()) {
+    const m = e.room.match;
+    for (const rt of m.allRuntimes()) {
+      if (rt.isNpc || !rt.entryId || !left.has(rt.entryId.toLowerCase())) continue;
+      if (makeSolo(rt)) n++;
+    }
+  }
+  return n;
+}
+
+/** A session's side becomes its own (`u:<userId>`), without a guild: the tag over the head goes too. True when it changed. */
+export function makeSolo(rt: PlayerRuntime): boolean {
+  const solo = `u:${rt.userId ?? rt.rosterIndex}`;
+  if (rt.side === solo && !rt.guildId) return false;
+  rt.side = solo;
+  rt.guildId = null;
+  if (rt.pub.guild) rt.pub.guild = "";
+  return true;
 }
 
 /** Tests: forget what was seen. */

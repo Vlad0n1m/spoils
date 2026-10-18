@@ -531,6 +531,18 @@ export const misc = {
     g.gain.linearRampToValueAtTime(0, 0.5);
     chain(noise(c, "pink", r, 0, 0.55), filt(c, "bandpass", 2500, 0.7), g, out);
   },
+  /**
+   * WP-10 (HW §9.5 OIL.NOISE_PX): the running oil pump, ~0.9 s — two low piston chugs with a valve hiss and a rod's
+   * clank; the server repeats it every OIL.NOISE_EVERY_MS while the pump runs, heard far as a hidden world sound.
+   */
+  pump(c, out, r) {
+    for (const t0 of [0, 0.42]) {
+      tone(c, out, t0, { f0: 78, f1: 48, glide: 0.09, a: 0.004, d: 0.16, peak: 0.95 });
+      burst(c, out, r, t0, { type: "lowpass", f: 420, a: 0.003, d: 0.12, peak: 0.6, color: "pink" });
+      metal(c, out, r, t0 + 0.06, 620 + r() * 80, 0.18, 0.08);
+    }
+    burst(c, out, r, 0.2, { type: "highpass", f: 3200, a: 0.02, d: 0.16, peak: 0.12 });
+  },
   /** Corpse / container search, ~1 s: cloth rummage plus a few small item clinks. Repeats while searching. */
   search(c, out, r) {
     const g = gain(c, 0);
@@ -1027,6 +1039,7 @@ export const SFX = {
   zipper: sfx(misc.zipper, 1.0, -12, "interact"),
   rustle: sfx(misc.rustle, 0.55, -12, "interact", 1, { variants: 3, jitter: 0.04 }),
   search: sfx(misc.search, 1.0, -12, "interact", 2, { variants: 3, jitter: 0.03 }),
+  pump: sfx(misc.pump, 0.95, -9, "interact", 2, { variants: 2, jitter: 0.04 }),
   roll: sfx(misc.roll, 0.45, -12, "interact", 2, { jitter: 0.03 }),
   heal_bandage: sfx(misc.heal_bandage, 0.8, -12, "interact"),
   heal_medkit: sfx(misc.heal_medkit, 0.85, -12, "interact"),

@@ -341,6 +341,11 @@ export interface PlayerRuntime {
   resBroken?: Array<{ ev: string; seqs: number[] }>;
   /** Bosses only: the damage of each human to this HP life (GS P-6 shares, LegBossHit.dmgBps); cleared by the HP reset. */
   bossDmg?: Map<PlayerRuntime, number> | null;
+  /**
+   * An event object standing as a brainless NPC (the convoy truck, the vault drill; sim/resource-events.ts): shootable,
+   * but its death is the event's — no kill credit, no XP, no body (death.ts).
+   */
+  eventObject?: boolean;
 }
 
 export interface Bullet {
@@ -398,6 +403,8 @@ export type MatchEvent =
   | { type: "res"; to: number; msg: ResEvMsg }
   /** Hex world (WP-8): Gate watch dots for a shielded newcomer (sim/gates.ts). */
   | { type: "gatewatch"; to: number; pts: number[] }
+  /** WP-10 (HW §9.5 OIL.SPOTLIGHT): the contested pump's holders through the fog, to one recipient in its reach. */
+  | { type: "spotlight"; to: number; pts: number[] }
   /** Hex world (WP-8): the hop is committed — S2C.TRANSIT to that raider, then close 4106 (battle-room.ts). */
   | { type: "transit"; to: number; userId: string; msg: TransitMsg }
   /** Add / remove a `loot` entry to / from one client's StateView (WP-B search sessions). */
