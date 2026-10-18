@@ -2360,6 +2360,13 @@ type WorldHexDto = {
   `game/raid-reset.ts`; тикер ленты (`game/feed-ticker.ts`) хоп переживает — он про рейд, а не про комнату (§11.7, план
   §5 п. 611). Вкладки `Tile | World` — `components/raid-world-map.tsx` (бейджи гильдийцев из `/hex/me`, п. 423).
   Хэш карты при входе и хопе — только свой (`MapCache.ownHash`, п. 418); щит прибытия — фишка в HUD (п. 421).
+- **Доводка (WP-8-finish, 19.10):** `BigPool.clear()` из пункта выше в `switchRoom` WP-9 не попал — браузерный прогон хопа
+  на настоящих комнатах (`scripts/load/hex-live.mts phase-browser`) поймал зависший кадр сразу после хопа: Pixi 8
+  уничтожает bind group, как только уничтожена одна из её текстур, а общие шейдеры держат последнюю нарисованную
+  текстуру комнаты A — фильтры масок в `BigPool` и ещё default-шейдеры конвейеров частиц и мешей (их прототип WP-6 не
+  задевал). Первый кадр B падал на `ParticleContainer` или маске, HUD стоял. Теперь `game/gpu-handover.ts`
+  (`detachSharedGpu`) до разборки сцены A перевязывает default-шейдеры частиц и мешей на `Texture.EMPTY` и чистит
+  `BigPool` (план §5 п. 569); тест — `game/gpu-handover.test.ts` на настоящих классах Pixi.
 
 ### 12.4 Предупреждения о вайпе и стрелка
 `T = TILE.CYCLE_MS − clockMs` по часам комнаты, пороги `TILE.WARN_AT_S`.

@@ -6,6 +6,7 @@
  * goes and the pool is emptied. Without it the next room's first frame read a destroyed BindGroup — the frame threw on a
  * particle container or a mask and the screen froze after the hop (browser E2E 19.10, scripts/load/hex-live.mts
  * phase-browser). A full app destroy needs none of this (the renderer and GlobalResourceRegistry take everything).
+ * Plan §5 п. 569; HW §12.3.
  */
 import { BigPool, Texture } from "pixi.js";
 
