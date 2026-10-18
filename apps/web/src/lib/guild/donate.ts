@@ -217,6 +217,7 @@ export async function donateState(db: Q, userId: string, guildId: string, now: n
     select ${UNIT_COLS} from resource_units u join world_events e on e.id = u.event_id
     where u.owner = ${me}::uuid and u.state = 'in_stash' order by u.extracted_at, u.event_id, u.seq`);
   const units = r.rows.map(unitRow);
+  if (units.length === 0) return { rows: [], pending: null };
   const season = await seasonAt(db, now);
   const judged = await donatedUnits(db, units, guildId, season);
   let pending = 0;

@@ -905,7 +905,7 @@ describe("M-7 tag holds at the order (create-pay startGuildCreate)", () => {
 });
 
 describe("the Base tab's read and its 15 s poll (GET /api/guild/base, ?poll=1)", () => {
-  test("a quiet guild: neither read writes; the poll is the full read without the cosmetics and the deposit list, in fewer queries", async () => {
+  test("a quiet guild: neither read writes; the poll is the full read without the cosmetics, the deposit list and the Donate state, in fewer queries", async () => {
     const a = await user();
     const m = await user();
     const g = await guild(a, [m]);
@@ -915,15 +915,17 @@ describe("the Base tab's read and its 15 s poll (GET /api/guild/base, ?poll=1)",
     const poll = await countQueries(() => getBasePoll(db, m.id, NOW, SEASON));
     assert.deepEqual(full.writes, [], "no upsert of the base row, no transaction");
     assert.deepEqual(poll.writes, []);
-    // The budgets of a member's read (an officer skips the daily-take count): 13 for the poll, 20 for the full read.
+    // The budgets of a member's read (an officer skips the daily-take count): 13 for the poll, 21 for the full read
+    // (WP-10 added one: the caller's resource units for the Donate window; with units, two more — the season, the judge).
     assert.ok(poll.queries.length <= 13, `poll: ${poll.queries.length} queries`);
-    assert.ok(full.queries.length <= 20, `full: ${full.queries.length} queries`);
+    assert.ok(full.queries.length <= 21, `full: ${full.queries.length} queries`);
     assert.ok(poll.queries.length < full.queries.length);
     const f = full.out!;
     const p = poll.out!;
     assert.equal(p.cosmetics, null);
     assert.equal(p.storage.mine, null);
-    assert.deepEqual({ ...p, cosmetics: f.cosmetics, storage: { ...p.storage, mine: f.storage.mine } }, f);
+    assert.equal(p.donate, null, "the Donate state (WP-10) comes with the full read");
+    assert.deepEqual({ ...p, cosmetics: f.cosmetics, storage: { ...p.storage, mine: f.storage.mine }, donate: f.donate }, f);
   });
 
   test("a guild from before migration 038 without its base row: the read makes the L1 row", async () => {

@@ -196,9 +196,11 @@ export interface GuildBaseDto {
  * deposit candidates (they change by the caller's own actions or rarely). The tab keeps its last full read of
  * those two and reads everything again on open, after its own actions and on every 4th poll.
  */
-export type GuildBasePollDto = Omit<GuildBaseDto, "cosmetics" | "storage"> & {
+export type GuildBasePollDto = Omit<GuildBaseDto, "cosmetics" | "storage" | "donate"> & {
   cosmetics: null;
   storage: Omit<GuildBaseDto["storage"], "mine"> & { mine: null };
+  /** WP-10: the Donate window's state comes with the full read only. */
+  donate: null;
 };
 
 /** A live invite to the caller. */

@@ -29,8 +29,8 @@ import { GuildDonate } from "./guild-donate-dialog";
 
 const REFRESH_MS = 15_000;
 /**
- * Polls are light (`?poll=1`: no cosmetics, no deposit list — they change by the viewer's own actions or rarely);
- * every FULL_EVERY-th poll, the tab's opening and each action read everything.
+ * Polls are light (`?poll=1`: no cosmetics, no deposit list, no Donate state — they change by the viewer's own actions
+ * or rarely); every FULL_EVERY-th poll, the tab's opening and each action read everything.
  */
 const FULL_EVERY = 4;
 const BTN =
@@ -123,7 +123,7 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
         if (!prev || prev.level !== body.level || prev.myRole !== body.myRole || prev.storage.canDeposit !== body.storage.canDeposit) {
           return load();
         }
-        const next: GuildBaseDto = { ...body, storage: { ...body.storage, mine: prev.storage.mine }, cosmetics: prev.cosmetics };
+        const next: GuildBaseDto = { ...body, storage: { ...body.storage, mine: prev.storage.mine }, cosmetics: prev.cosmetics, donate: prev.donate };
         last.current = next;
         setBase(next);
       } else {
