@@ -648,7 +648,7 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
    `Server restarted — your gear is back in your stash`.
 
 Прогон 18.10: все проверки OK, от `kill -9` до пустых reopen — 7–16 с. Секреты генерируются на прогон и не печатаются,
-всё на 127.0.0.1. Стенд на копии прода и рестарт web во время хопа (хопы — WP-8, ещё не влит) — за Владом / после WP-8.
+всё на 127.0.0.1. Стенд на копии прода и рестарт web во время хопа (хопы — WP-8, влит в `hex-world` 18.10) — за Владом.
 
 Тесты с базой работают на своей базе пакета, а не на общей `extract_test` (`apps/web/scripts/infra-test-db.ts`):
 `DATABASE_URL` пакета, если это локальная тестовая база, иначе `extract_test_infra`. В CI
@@ -745,8 +745,9 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
 ### Ворота и хопы (WP-8, миграция 035)
 
 Спека — `docs/HEX_WORLD.md` §7 (§7.9 — как сделано); код — хост `apps/game-server/src/sim/gates.ts`,
-`src/world/{hop,arrivals}.ts`, W `apps/web/src/lib/inventory/{hop,legs}.ts`, маршруты `/api/raids/hop/*` (HMAC, как
-`raids/exit`). Новых env нет: ворота включаются вместе с миром гексов.
+`src/world/{hop,arrivals}.ts`, W `apps/web/src/lib/inventory/{hop,legs,hop-corrupt}.ts`, маршруты
+`/api/raids/hop/{reserve,commit,abort,arrive,corrupt}` (HMAC, как `raids/exit`). Новых env нет: ворота включаются вместе с
+миром гексов.
 
 - **Что двигает предметы.** Только `POST /api/raids/hop/commit` (транзакция: строки `raids` A и B → хоп → запись → лоадаут
   → предметы). Ключ любого вызова — `hop_id`: повтор commit, abort после commit и rejoin отдают тот же хоп с новой подписью
@@ -754,7 +755,11 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   `HOP.ABORT_AFTER_MS` — abort до однозначного ответа; таймаут игрока не размораживает никогда.
 - **Логи.** `[hop] hop …: dropped N uid(s)` + алерт — commit выкинул uid, который не сошёлся (не в рейде этой комнаты, нет
   строки у не-находки; журнал `item_events.reason = 'hop_dropped'`). `[integrity] severity 3: hop … the snapshot does not
-  add up` — B получил снимок с чужим `itemsHash` и не поставил игрока (сессия уйдёт в MIA/void по концу комнаты).
+  add up` — B получил снимок с чужим `itemsHash` (или id) и не поставил игрока; он сообщает W (`POST /api/raids/hop/corrupt`),
+  W сразу делает void сессии в B (вещи в схрон), закрывает хоп (`arrived`, `reason = corrupt`), поднимает флаг A-13
+  `transit_conservation` с severity 3 и шлёт алерт `severity 3: hop … flag #…` — флаг разбирает человек (`/admin`, флаги
+  целостности). `[raids/end] … arrived by hop … but the room never placed it: void` — ответ arrive потерялся, и B
+  вайпнулся раньше, чем переспросил: сессия void (снаряжение в схрон), не MIA.
   `[raids/end] … hop … never reached W (… ms): session … voided` — конец A при хопе, до которого W не доходил ≥
   `HOP.ABORT_AFTER_MS`. `[raids/end] … committed here … but never arrived: MIA` — конец B. `[tiles] …: hop … claimed by the
   room` — B забрал хоп сам через `HOP.ARRIVE_GRACE_MS` (клиент не пришёл).
@@ -764,7 +769,9 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
 - **Зависшие хопы.** Reserve старше `HOP.RESERVE_TTL_MS` закрывает минута мира (`expireStaleHops`) и любой следующий вызов
   по этой сессии; посмотреть открытые: `select hop_id, entry_id, state, reserved_at, committed_at from raid_hops where state
   in ('reserved','committed') order by reserved_at;`. Хоп `committed` без `arrived` живёт до прибытия или до конца
-  комнаты B (там — MIA). Руками ничего не править: конец комнаты и void разрешают всё сами.
+  комнаты B: там сессия MIA, а хоп закрывается как `arrived` без `arrived_at` (`reason` `mia_unarrived` / `room_end`, при
+  void комнаты B — `room_void`); такие видно запросом `select hop_id, reason, closed_at from raid_hops where state =
+  'arrived' and arrived_at is null;`. Руками ничего не править: конец комнаты и void разрешают всё сами.
 - **Сессия.** `raid_legs` — ноги сессии (часы W), `raid_kills` — убийства всех ног; `applyExit` идёт один раз — на
   финальном выходе. `users.first_crossing_at` — квест `First crossing` сдан (стек `evac_flare` выдан).
 

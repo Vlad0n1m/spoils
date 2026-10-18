@@ -915,11 +915,14 @@ WP-14 web влит раньше, и при вливании это не сдел
 **Файлы:** game-server новые `sim/gates.ts`, `world/{hop,arrivals}.ts`, правки `sim/{match,items,death,spawn,extraction,xp}.ts`,
 `rooms/battle-room.ts`; shared `types.ts` (`TransitSnapshot`), `quests.ts` (`First crossing`), `protocol.ts`
 (`C2S.GATE`, `C2S.READY`, `S2C.TRANSIT`, `CLOSE_CODES.TRANSIT`), `schema.ts` (`BattleState.gates`,
-`SelfState.gateFlags/gateReadyAt/shieldUntil`); web новый `lib/inventory/hop.ts`, правки
+`SelfState.gateFlags/gateReadyAt/shieldUntil`); web новые `lib/inventory/{hop,legs,hop-corrupt}.ts`, правки
 `lib/inventory/{raids,loadout,world,report-schemas}.ts`, `lib/lobby/join.ts`, `app/api/raids/hop/{reserve,commit,abort,
-arrive}`, `lib/admin/invariants/{loadout-match,transit}.ts` (реестр).
-**Миграция 035:** `raid_legs`, `raid_kills`, `raid_hops` (+ `raid_hops_one_open`, индексы from/to), `pvp_kills` +
-`killer_guild_id, victim_guild_id, victim_stake_cents, victim_dmg, tile_key, tier`.
+arrive,corrupt}` (`corrupt` — снимок, который не сходится в B: флаг severity 3 и void, §5 п. 568),
+`lib/admin/invariants/{loadout-match,transit}.ts` (реестр).
+**Миграция 035:** `raid_legs`, `raid_kills`, `raid_boss_hits` (доли урона по боссам по ногам, GS P-6), `raid_hops` (+
+`raid_hops_one_open`, индексы from/to/entry), `pvp_kills` + `killer_guild_id, victim_guild_id, victim_stake_cents,
+victim_dmg, tile_key, tier` и сверх списка `victim_entry_id`, `killed_at` (§5 п. 549), `leg_no` (нога убийцы),
+`users.first_crossing_at` (`First crossing` сдан, §5 п. 552).
 **Тесты:** интеграция «две комнаты в одном процессе» с инъекцией сбоя на каждом шаге протокола: двойной arrive (клиент и
 сервер) в одном тике; rejoin мёртвого по транзит-тикету; переподключение на каждом тике заморозки; W недоступен 8 с;
 конец комнаты A с `reserved` и `committed`; сессия из 4 ног с одним боссом даёт 1 босса; находка на T3 → 2 хопа →
@@ -3973,3 +3976,41 @@ WP-15 были 233–261 — номер +67; п. 313–320 и 321–328 — за
 561. Допуск: пользователь, замороженный в воротах этой комнаты, получает `409 in_transit`; транзит-тикет проверяется по
     `HOP.TICKET_TTL_MS` от выдачи (реальные часы), его hop — по пути прибытия (да). HW §7.6
 
+**Добавлено при доводке ворот и хопа (WP-8-finish, 18.10)** — номера с 562 (продолжение п. 541–561).
+
+562. Повтор arrive (`already_arrived`) несёт тот же снимок, пока сессия активна в B на ноге хопа и хоп не закрыт как
+    corrupt: первый ответ мог потеряться. B ставит его, только если рантайма этой ноги у него нет и хоп не принят, —
+    никогда дважды. Arrive без ясного ответа B держит в `arrivals.unanswered` и переспрашивает сам (`by: 'server'`) на
+    каждом assignment, пока не получит однозначный ответ, — клиент, бросивший попытку, не оставляет сессию «прибывшей» в
+    книгах W без тела на карте (да). HW §7.6 шаги 8–9
+563. Хоп, всё ещё `committed` в комнату B на её конце (`applyEnd(B)`: MIA незашедшего) или на её void (`voidRaidTx`:
+    крах хоста B, протухание), закрывается вместе с комнатой: `state = 'arrived'`, `arrived_at` пуст, `reason` =
+    `mia_unarrived` / `room_end` / `room_void`, бронь хопа снята. Иначе он навсегда оставался открытым: повтор
+    `raids/end` A и `settleHopsAtEnd` выдавали свежий тикет в закончившуюся комнату, запрос «Зависшие хопы» показывал его
+    вечно. Новое состояние не вводится (CHECK миграции 035 не меняется): `arrived` без `arrived_at` — «закрыт без
+    прибытия»; ночная проверка `transit` такой хоп читает (его uid сдвинул commit). Сессия, которую W уже отметил
+    `arrived`, но B так и не поставил к своему концу (ответ arrive потерян, B вайпнулся до переспроса; в `entries` конца её
+    нет), — **void**, не MIA: это сбой хоста, не выбор игрока, как крах хоста B (вещи с `match_id = B` назад, фунгиблы —
+    только у ноги 0, находки теряются). `applyEnd` блокирует хопы `committed` в свою комнату до записей — порядок arrive
+    (хоп → запись), без взаимной блокировки с ним (да). HW §7.6 «Правки void»
+564. Ответ `reserved`, пришедший, когда канала с этим hopId в комнате уже нет (сорвался или перезапущен уроном), — abort
+    ещё раз (`HopDriver`): попытки abort самого срыва (`PRECOMMIT_ABORT_ATTEMPTS` = 4) могли все потеряться, и тогда бронь,
+    «один открытый хоп» сессии и rejoin `in_transit` держались бы до `HOP.RESERVE_TTL_MS` (да). HW §7.6 «Сбои»
+565. `TransitSnapshot.xp` — оценка XP рейда для HUD: `raidXp`, счётчики контейнеров и целей и жертвы прошлых ног; в B
+    `SelfState.raidXp` продолжается с неё, а `raidXpGain` / `pvpLikelyRanked` режут по сессии (контейнеры сверх
+    `XP.CONTAINER_MAX` сессии в B ничего не добавляют), как web считает XP на выходе по сумме ног. W поле не читает. Снимок
+    несёт и `dropId` (HW §7.6): поздний член той же высадки, впущенный на тайл, встаёт рядом (`pickDropSpawn`) (да).
+    HW §7.6, §8.4
+566. Две трактовки HW §7.6, равные по итогу: уборщик минуты мира (`expireStaleHops`) закрывает протухший reserve как
+    `expired` и снимает бронь (спека: «отдельный уборщик только чистит брони», протухание — под блокировкой commit; commit
+    делает то же под той же блокировкой); после `HOP.ABORT_AFTER_MS` A повторяет только abort, не «abort/commit»: abort
+    закоммиченного хопа отвечает сохранённым тикетом, так что исход тот же — решает первый, кто взял блокировку (да).
+    HW §7.6 шаги 5–6
+567. `raids/end` дольше `SETTLE_WAIT_MS` (5 с): `SETTLED` уходит всем, кроме замороженных в воротах, чей хоп W ещё не
+    решил; им — `TRANSIT` из ответа end (хоп закоммичен) или `SETTLED` после ответа (MIA / void). Экран итога никогда не
+    приходит раньше перехода (да). HW §7.6 «Конец комнаты A»
+568. `POST /api/raids/hop/corrupt` (`lib/inventory/hop-corrupt.ts`): B получил снимок, который не сходится (`itemsHash`
+    или id сессии / хопа), и не поставил его — W поднимает флаг A-13 `transit_conservation` (severity 3 в evidence, алерт),
+    сразу void сессии в B (вещи в B назад, игрок ничего не теряет; не ждать конца комнаты) и закрывает хоп (`arrived`,
+    `reason = corrupt`): rejoin, тикет и заявка B к нему больше не ведут. Тот же путь — если снимок не сходится у самого W
+    на arrive (`arriveHopChecked`). Идемпотентно по `hopId` (да). HW §7.6 шаг 8, GS §8.3
