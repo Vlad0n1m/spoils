@@ -13,7 +13,12 @@ Every raw picture is 1024 px on pure black (the image model has no transparent m
          clamped to the edge colour, so an SVG pattern in objectBoundingBox units fills each map hex exactly
          (hex-map.tsx) with no black corners.
 * crop - the oil yard ground: the sand inside the drawn fence (the generator places its own fence with its
-         own passes, map/hex/site.ts, so the drawn one is cut away).
+         own passes, map/hex/site.ts, so the drawn one is cut away), as a round decal: the alpha falls off
+         over the outer FADE of its radius (corners transparent), so the raid draws it at the yard's centre over
+         the generator's own yard, roads and fence (plan §5 п. 706, ART-finish: the picture is not stretched
+         over the whole yard).
+* ground - a yard ground drawn edge to edge without a fence (the yards queued in art/prompts-pending.md): the
+         whole frame as the same round decal.
 
 Outputs go to apps/web/public/sprites (items: PNG at /sprites/<icon>.png, the path the inventory and the
 raid's IconCache read) and apps/web/public/sprites/{hex,guild} (WebP). The table is ASSETS below; the
@@ -40,7 +45,7 @@ PUB = ROOT / "apps/web/public/sprites"
 class Asset:
     src: Path
     out: Path
-    kind: str  # key | face | crop
+    kind: str  # key | face | crop | ground
     size: int
     #: key: keep the trimmed aspect (in-raid props) instead of fitting a square.
     aspect: bool = False
@@ -74,7 +79,7 @@ ASSETS: list[Asset] = [
     *[A(RAW / f"base-l{l}.png", f"guild/base-l{l}.webp", "key", 384) for l in (1, 3, 5, 8)],
     A(GUILD_RAW / "base_fortress.png", "guild/base_fortress.webp", "key", 384),
     A(GUILD_RAW / "base_oasis.png", "guild/base_oasis.webp", "key", 384),
-    # The oil event yard (raid; the renderer is WP-10's): the ground inside the fence and the pumpjack from above.
+    # The oil event yard (raid; the renderer is WP-10's): the ground decal at the yard's centre and the pumpjack.
     A(RAW / "yard-oil.png", "hex/yard-oil.webp", "crop", 1024, quality=80),
     A(RAW / "prop-pumpjack-top.png", "hex/prop-pumpjack-top.webp", "key", 512, aspect=True, hole_max=0.01),
 ]
@@ -175,9 +180,31 @@ def hex_face(img: Image.Image, ow: int, inset: float = 0.045) -> Image.Image:
 YARD_INNER = (152, 130, 876, 834)
 
 
+#: The decal's soft edge: alpha 1 inside (1 - FADE) of the radius, smoothstep to 0 at the radius.
+FADE = 0.3
+
+
+def round_decal(rgb: Image.Image) -> Image.Image:
+    """A square picture as a round decal: alpha 1 inside (1 - FADE) of the radius, smoothstep to 0 at it."""
+    size = rgb.size[0]
+    c = (size - 1) / 2
+    yy, xx = np.mgrid[0:size, 0:size]
+    d = np.hypot(xx - c, yy - c) / (size / 2)
+    t = np.clip((1 - d) / FADE, 0, 1)
+    alpha = (t * t * (3 - 2 * t) * 255).round().astype(np.uint8)
+    out = rgb.convert("RGBA")
+    out.putalpha(Image.fromarray(alpha))
+    return out
+
+
 def yard_ground(img: Image.Image, size: int) -> Image.Image:
-    """The oil yard's ground without its drawn fence, square."""
-    return img.convert("RGB").crop(YARD_INNER).resize((size, size), Image.LANCZOS)
+    """The oil yard's ground without its drawn fence, square, as a round decal with a soft edge."""
+    return round_decal(img.convert("RGB").crop(YARD_INNER).resize((size, size), Image.LANCZOS))
+
+
+def ground_decal(img: Image.Image, size: int) -> Image.Image:
+    """A yard ground drawn edge to edge with no fence (the queued yards, art/prompts-pending.md): the whole frame."""
+    return round_decal(img.convert("RGB").resize((size, size), Image.LANCZOS))
 
 
 def build(a: Asset) -> Image.Image:
@@ -186,6 +213,8 @@ def build(a: Asset) -> Image.Image:
         out = hex_face(img, a.size)
     elif a.kind == "crop":
         out = yard_ground(img, a.size)
+    elif a.kind == "ground":
+        out = ground_decal(img, a.size)
     else:
         out = fit(key_black(img, a.hole_max), a.size, a.aspect)
     a.out.parent.mkdir(parents=True, exist_ok=True)

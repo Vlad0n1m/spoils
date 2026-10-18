@@ -57,7 +57,8 @@
 scipy scripts/hex-art-wire.py`; `--only <имя файла>` — один, `--preview <png>` — контактный лист на сером). Обработка:
 `key` — вырезка чёрного с сохранением контура (ядро + 7 px каймы, мелкие дыры залиты, мягкий край), обрезка, вписывание;
 `face` — верхняя грань плитки, растянутая в правильный flat-top шестиугольник рамки 320 × 277; `crop` — песок двора
-внутри нарисованного забора. Таблица картинок для кода — `apps/web/src/lib/hex-art.ts` (лобби), shared `item-art.ts`
+внутри нарисованного забора, круглой декалью (альфа спадает на внешних 30 % радиуса); `ground` — земля двора без забора
+целиком, той же декалью (для дворов из очереди `art/prompts-pending.md`). Таблица картинок для кода — `apps/web/src/lib/hex-art.ts` (лобби), shared `item-art.ts`
 (предметы), `apps/web/src/game/yard-art.ts` (двор в рейде).
 
 | сырой | в игре (`apps/web/public/…`) | обработка | где |
@@ -73,7 +74,7 @@ scipy scripts/hex-art-wire.py`; `--only <имя файла>` — один, `--pr
 | `key-t2…t4` | `sprites/key_t2…t4.png` 128 | key | ключи тайлов T2–T4 и ключи комнат Степи того же тира (заменили прежние) |
 | `base-l1/l3/l5/l8` | `sprites/guild/base-l1…l8.webp` 384 | key | вкладка Base: L1–2, L3–4, L5–7, L8 |
 | `base_fortress`, `base_oasis` (`art/raw/guild/`) | `sprites/guild/base_*.webp` 384 | key | виды базы B-7 (`guild-designs.ts`, `art: false` снят) |
-| `yard-oil` | `sprites/hex/yard-oil.webp` 1024 | crop | земля двора нефти (рендер — WP-10) |
+| `yard-oil` | `sprites/hex/yard-oil.webp` 1024 | crop | земля двора нефти — круглая декаль с мягким краем в альфе, 2 048 мировых px на насосе (ART-finish; рендер — WP-10) |
 | `prop-pumpjack-top` | `sprites/hex/prop-pumpjack-top.webp` 512×249 | key | насос сверху на силосе (рендер — WP-10) |
 | `gate-decal` | — | — | WP-8 (`sprites/gate_decal.png` в его ветке) |
 

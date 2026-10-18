@@ -16,3 +16,12 @@ export function webpSize(path: string): { w: number; h: number } {
   if (chunk !== "VP8 ") throw new Error(`${path}: unknown WebP chunk ${chunk}`);
   return { w: b.readUInt16LE(26) & 0x3fff, h: b.readUInt16LE(28) & 0x3fff };
 }
+
+/** Whether a WebP carries an alpha channel (the VP8X header's alpha flag; plain VP8 never does, VP8L may). */
+export function webpHasAlpha(path: string): boolean {
+  const b = readFileSync(path);
+  const chunk = b.toString("ascii", 12, 16);
+  if (chunk === "VP8X") return (b[20]! & 0x10) !== 0;
+  if (chunk === "VP8L") return ((b.readUInt32LE(21) >>> 28) & 1) === 1;
+  return false;
+}
