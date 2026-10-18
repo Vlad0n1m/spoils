@@ -635,11 +635,13 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       // HW §7.6 step 5: a uid that does not check out is dropped from the hop, journaled and alerted.
       dropped.push(uid);
       if (row) {
+        // Journaled under A (the room whose snapshot claimed it; the row stays where it is): the nightly transit check
+        // finds a hop's drops by room (lib/admin/invariants/transit.ts).
         await tx.insert(itemEvents).values({
           itemId: uid,
           fromState: row.state,
           toState: row.state,
-          matchId: row.matchId,
+          matchId: a.match_id,
           reason: "hop_dropped",
           refId: hop.hop_id,
         }).onConflictDoNothing();
