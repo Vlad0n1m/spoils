@@ -1027,8 +1027,8 @@ game server 530/530; web — все 185 файлов `src/**/*.test.ts` одни
 идёт, обратно, эвакуация, без ошибок страницы (скриншоты — `docs/screens/wp-8-hop/`); ночные кроны на этой базе:
 инварианты `transit_conservation` и `loadout_match` чистые, детектор A-13 `transit_conservation` — `ok`, 0 флагов.
 **Итог прогонов (19.10):** `pnpm shared:build && pnpm typecheck` — чисто; shared 604/604, `typecheck:tests` — чисто; game
-server 559/559; web — все [WEBFILES] файлов `src/**/*.test.ts` одним прогоном на своей БД `extract_test_wp_8_finish`,
-[WEBTESTS]; миграция и `schema.ts` не менялись.
+server 559/559; web — все 192 файла `src/**/*.test.ts` одним прогоном (`--test-concurrency=1`) на своей БД `extract_test_wp_8_finish`,
+2 364/2 364; миграция и `schema.ts` не менялись.
 
 ### WP-9. Клиент мира (hex-world)
 **Цель.** HW §6.9, §12: панель карты мира, выбор сервера, `Auto`, часы лобби по `serverTime`, `MapWorker` + LRU, заготовка
