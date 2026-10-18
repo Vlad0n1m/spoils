@@ -559,6 +559,44 @@ describe("crash at every step (HW §7.6 «Сбои»)", () => {
     assert.equal(r.status, "ok", "the nightly run shows transit_conservation ok (not waiting / loader_missing)");
     assert.equal(r.drafts.length, 1);
   });
+
+  test("a snapshot that lists one uid twice (in items, or in items and destroyed) is refused bad_snapshot: nothing moves, the hop closes", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const rifle = gear(p)[0]!;
+    const cases: Array<{ name: string; items: TransitItem[]; destroyed?: TransitItem[] }> = [
+      { name: "twice in items", items: [...gear(p), { ...rifle, key: "b0" }] },
+      { name: "twice in items, the second upper-case", items: [...gear(p), { ...rifle, key: "b0", uid: p.rifle.toUpperCase() }] },
+      { name: "in items and destroyed", items: gear(p), destroyed: [{ ...gear(p)[1]!, dur: 0 }] },
+    ];
+    let at = NOW;
+    for (const k of cases) {
+      const { hopId, res } = await reserve(p, e, a, B, 0, {}, at);
+      assert.equal(res.status, "reserved", `${k.name}: ${JSON.stringify(res)}`);
+      const base = snap(p, { hopId, entryId: e, legNo: 0, from: a, fromSlot: slot(A, B), items: k.items });
+      const s: TransitSnapshot = { ...base, ...(k.destroyed ? { destroyed: k.destroyed } : {}) };
+      assert.ok(transitSnapshotSchema.safeParse(s).success, `${k.name}: the route's schema lets it through to W's check`);
+      const c = await commitHop(db, { hopId, snapshot: s }, at + 1_000);
+      assert.deepEqual([c.status, c.res], [409, { status: "refused", reason: "bad_snapshot" }], k.name);
+      assert.equal(await hopState(hopId), "expired", `${k.name}: the hop closes (A unfreezes the raider at the gate)`);
+      const again = await commitHop(db, { hopId, snapshot: s }, at + 2_000);
+      assert.deepEqual([again.status, again.res], [409, { status: "refused", reason: "expired" }], `${k.name}: a retry is refused, not a 500`);
+      for (const uid of [p.rifle, p.armor, p.bp]) {
+        const row = await itemRow(uid);
+        assert.deepEqual([row.state, row.match_id], ["in_raid", a.matchId], `${k.name}: ${uid} stays in A`);
+      }
+      const en = await entryRow(e);
+      assert.deepEqual([en.status, en.match_id, Number(en.leg_no), en.tile_key], ["active", a.matchId, 0, A], `${k.name}: the session stays in A`);
+      const moved = await db.execute(sql`select 1 from item_events where ref_id = ${hopId}`);
+      assert.equal(moved.rows.length, 0, `${k.name}: nothing journaled for the hop`);
+      at += 5_000;
+    }
+    // The raider then goes through the same gate with a sound snapshot.
+    const { hopId } = await hop(p, e, a, b, 0, undefined, at);
+    assert.equal(await hopState(hopId), "arrived");
+    assert.equal((await itemRow(p.rifle)).match_id, b.matchId);
+  });
 });
 
 describe("the room's end with hops in flight (HW §7.6)", () => {

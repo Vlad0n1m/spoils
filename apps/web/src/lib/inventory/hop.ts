@@ -466,6 +466,18 @@ export function snapshotStakeCents(s: Pick<TransitSnapshot, "items" | "guest">):
   return stakeCentsOf(stakeItemsOf(store as never, (it) => !!it.uid && bound.has(it.uid), true));
 }
 
+/** The first uid a snapshot lists more than once across `items` and `destroyed` (case-insensitive), or null. */
+export function repeatedUid(s: Pick<TransitSnapshot, "items" | "destroyed">): string | null {
+  const seen = new Set<string>();
+  for (const it of [...s.items, ...(s.destroyed ?? [])]) {
+    if (!it.uid) continue;
+    const uid = it.uid.toLowerCase();
+    if (seen.has(uid)) return uid;
+    seen.add(uid);
+  }
+  return null;
+}
+
 export interface CommitOutcome {
   res: HopCommitResponse;
   /** HTTP status: 200 committed (also a repeat), 409 refused. */
@@ -518,6 +530,13 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       s.v !== HOP.SNAPSHOT_V || s.hopId.toLowerCase() !== hop.hop_id || s.entryId.toLowerCase() !== hop.entry_id ||
       s.userId.toLowerCase() !== hop.user_id || Number(s.legNo) !== Number(hop.leg_no) || (s.res ?? []).length > 0
     ) {
+      return close("bad_snapshot");
+    }
+    // One uid in two places (twice in items, or in items and destroyed) is a broken host: refused cleanly, not left to
+    // applyMoves' throw and an 8 s run of 500s until the abort (plan §5 п. 574).
+    const twice = repeatedUid(s);
+    if (twice) {
+      alerts.push(`hop ${hop.hop_id}: snapshot from ${hop.from_match} lists uid ${twice} twice — refused (bad_snapshot)`);
       return close("bad_snapshot");
     }
     if ((s.guildId ?? null)?.toLowerCase() !== (entry.guild_id ?? null)?.toLowerCase()) return close("guild_mismatch");
