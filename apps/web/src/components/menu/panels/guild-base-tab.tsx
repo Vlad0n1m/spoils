@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { guildDesign, itemDef, type GuildSlot } from "@extract/shared";
-import { baseArt } from "@/lib/hex-art";
+import { BASE_ASLEEP_FILTER, baseArt } from "@/lib/hex-art";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { Paged } from "@/components/paged";
 import { ApiCallError, api } from "@/components/lobby/use-lobby";
@@ -194,7 +194,7 @@ export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; 
 
   const officer = base.myRole !== "member";
   const kit = ammo ?? base.ration.kits[0]?.ammo ?? null;
-  const art = baseArt(base.level, base.cosmetics.look.baseLook);
+  const art = baseArt(base.level, base.cosmetics.look.baseLook, base.power.asleep);
   return (
     <Paged gap={8} minCol={340} maxCols={2} label="Base pages">
       <section aria-labelledby="b-level" className={CARD}>
@@ -210,7 +210,8 @@ export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; 
             height={144}
             decoding="async"
             draggable={false}
-            className={clsx("h-36 w-36 shrink-0 object-contain short:h-28 short:w-28", base.power.asleep && "brightness-75 saturate-50")}
+            data-asleep={art.dim ? "" : undefined}
+            className={clsx("h-36 w-36 shrink-0 object-contain short:h-28 short:w-28", art.dim && BASE_ASLEEP_FILTER)}
           />
           <div className="min-w-0 flex-1">
             <p className={clsx("font-body text-sm font-bold", base.power.asleep ? "text-rose-300" : "text-zooa-lime")}>{base.power.label}</p>

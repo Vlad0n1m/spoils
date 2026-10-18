@@ -11,6 +11,11 @@
  * `/sprites/<SPRITE_NAMES>.png` — so the renderer loads each `src` itself, lazily when the set switches on
  * (`Assets.load<Texture>(src)`, as objectives.ts does for the key tags), not in the warm-up of every raid; until a
  * texture has loaded, the generator's yard shows as it is.
+ * Sharpness (not checked in a raid yet): a T2-T4 yard is 4096 world px a side, so the 1024 px ground is stretched
+ * over 4032 px — ~3.9 world px a texel, against 1 : 1 for the raid's sprites; it may look soft at the raid's zoom.
+ * If it does: keep the art for the pad and the stains at the centre and lay a seamless sand texture
+ * (`TilingSprite`, ~1 world px a texel) under it, or order a 2048 px+ ground (prompt in art/hex/MANIFEST.md,
+ * `yard-oil`) — yard-art.test.ts pins the density today.
  *
  * The ground picture is the sand inside the drawn fence: the generator builds its own corrugated fence with
  * passes where the roads come in (map/hex/site.ts siteBase), so the art's fence is cut away (it would show a
@@ -31,7 +36,10 @@ export interface YardSprite {
   layer: "ground" | "prop";
 }
 
-/** The yard ground of a kind (square WebP, 1024 px). */
+/** The side of a yard ground's square WebP, px (yard-art.test.ts holds the files to it). */
+export const YARD_GROUND_PX = 1024;
+
+/** The yard ground of a kind (square WebP, YARD_GROUND_PX). */
 export const YARD_GROUND: Readonly<Partial<Record<SiteKind, string>>> = {
   oilfield: "/sprites/hex/yard-oil.webp",
 };

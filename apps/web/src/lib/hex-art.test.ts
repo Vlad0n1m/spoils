@@ -1,28 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE, GUILD_DESIGNS, RES_EVENT_KINDS, RESOURCE_KEYS, TILE_TIERS } from "@extract/shared";
-import { BASE_LEVEL_ART, BOSS_ART, CAMP_PLATE, EVENT_ART, HEX_PLATE, baseArt, baseLevelArt, resourceIcon } from "./hex-art";
+import { BASE_ASLEEP_FILTER, BASE_LEVEL_ART, BOSS_ART, CAMP_PLATE, EVENT_ART, HEX_PLATE, SEALED_HEX, baseArt, baseLevelArt, resourceIcon } from "./hex-art";
+import { webpSize } from "./webp-size";
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "../../public");
 const file = (src: string) => join(PUBLIC, src);
-
-/** Width × height of a WebP (VP8 lossy, VP8L lossless or VP8X extended header). */
-function webpSize(path: string): { w: number; h: number } {
-  const b = readFileSync(path);
-  assert.equal(b.toString("ascii", 0, 4), "RIFF", path);
-  assert.equal(b.toString("ascii", 8, 12), "WEBP", path);
-  const chunk = b.toString("ascii", 12, 16);
-  if (chunk === "VP8X") return { w: 1 + b.readUIntLE(24, 3), h: 1 + b.readUIntLE(27, 3) };
-  if (chunk === "VP8L") {
-    const v = b.readUInt32LE(21);
-    return { w: (v & 0x3fff) + 1, h: ((v >> 14) & 0x3fff) + 1 };
-  }
-  assert.equal(chunk, "VP8 ", path);
-  return { w: b.readUInt16LE(26) & 0x3fff, h: b.readUInt16LE(28) & 0x3fff };
-}
 
 test("hex art: every lobby picture is there, small", () => {
   const lobby = [...TILE_TIERS.map((t) => HEX_PLATE[t]), CAMP_PLATE, ...RES_EVENT_KINDS.map((k) => EVENT_ART[k]), BOSS_ART];
@@ -63,13 +49,31 @@ test("hex art: the base by level — four pictures for every level, clamped", ()
 });
 
 test("hex art: a worn base look replaces the level's picture; the looks are drawn and on disk", () => {
-  assert.deepEqual(baseArt(3, null), { src: baseLevelArt(3), look: false });
-  assert.deepEqual(baseArt(8, { name: "Iron Fortress", icon: null }), { src: baseLevelArt(8), look: false });
-  assert.deepEqual(baseArt(8, { name: "Iron Fortress", icon: "/sprites/guild/base_fortress.webp" }), { src: "/sprites/guild/base_fortress.webp", look: true });
+  assert.deepEqual(baseArt(3, null), { src: baseLevelArt(3), look: false, dim: false });
+  assert.deepEqual(baseArt(8, { name: "Iron Fortress", icon: null }), { src: baseLevelArt(8), look: false, dim: false });
+  assert.deepEqual(baseArt(8, { name: "Iron Fortress", icon: "/sprites/guild/base_fortress.webp" }), { src: "/sprites/guild/base_fortress.webp", look: true, dim: false });
   const looks = GUILD_DESIGNS.filter((d) => d.slot === "base_look");
   assert.ok(looks.length >= 2);
   for (const d of looks) {
     assert.notEqual(d.art, false, d.id);
     assert.ok(d.icon && existsSync(file(d.icon)), `${d.id}: ${d.icon}`);
+  }
+});
+
+test("hex art: a sleeping base is dimmed — the level's picture and a worn look alike (plan §5 п. 704)", () => {
+  assert.deepEqual(baseArt(3, null, true), { src: baseLevelArt(3), look: false, dim: true });
+  assert.deepEqual(baseArt(8, { name: "Iron Fortress", icon: "/sprites/guild/base_fortress.webp" }, true), { src: "/sprites/guild/base_fortress.webp", look: true, dim: true });
+  assert.equal(baseArt(5, null, false).dim, false);
+  // Dimmer and greyer, never hidden: the base is still there, it only needs oil.
+  assert.deepEqual(BASE_ASLEEP_FILTER.split(" ").sort(), ["brightness-75", "saturate-50"]);
+});
+
+test("hex art: a sealed hex is one flat grey (the map and the tile sheet's thumbnail), not a tier colour", () => {
+  for (const c of [SEALED_HEX.fill, SEALED_HEX.stroke]) {
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/.exec(c);
+    assert.ok(m, c);
+    const [r, g, b] = m!.slice(1).map((x) => parseInt(x, 16)) as [number, number, number];
+    // A cool slate grey at most (the tier colours spread 100+ between channels).
+    assert.ok(Math.max(r, g, b) - Math.min(r, g, b) <= 24, `${c} is grey`);
   }
 });

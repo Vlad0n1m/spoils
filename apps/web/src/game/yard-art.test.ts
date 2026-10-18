@@ -4,12 +4,19 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SITE_KINDS, generateTile, hexLayout, tileDefOfMapId } from "@extract/shared";
-import { PUMPJACK, YARD_FENCE_INSET_PX, YARD_GROUND, yardArt } from "./yard-art";
+import { webpSize } from "../lib/webp-size";
+import { PUMPJACK, YARD_FENCE_INSET_PX, YARD_GROUND, YARD_GROUND_PX, yardArt } from "./yard-art";
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "../../public");
 
-test("yard art: the files are there", () => {
+test("yard art: the files are there, at the sizes the code places them by", () => {
   for (const src of [...Object.values(YARD_GROUND), PUMPJACK.src]) assert.ok(existsSync(join(PUBLIC, src!)), src);
+  // The ground is square (stretched over the square yard inside the fence) and YARD_GROUND_PX wide.
+  for (const src of Object.values(YARD_GROUND)) assert.deepEqual(webpSize(join(PUBLIC, src!)), { w: YARD_GROUND_PX, h: YARD_GROUND_PX }, src);
+  // The pumpjack's height comes from PUMPJACK.ASPECT: a re-cut file with another aspect would squash it.
+  const p = webpSize(join(PUBLIC, PUMPJACK.src));
+  assert.ok(Math.abs(p.h / p.w - PUMPJACK.ASPECT) < 0.002, `${PUMPJACK.src}: ${p.w}×${p.h} vs ASPECT ${PUMPJACK.ASPECT}`);
+  assert.ok(p.w >= PUMPJACK.W, `${PUMPJACK.src}: ${p.w} px for ${PUMPJACK.W} world px — at most 1 world px a texel`);
 });
 
 test("yard art: the oil yard on a generated T2 tile — ground inside the fence, the pumpjack on its silo", () => {
@@ -43,4 +50,16 @@ test("yard art: kinds without art and tiles without a yard draw nothing", () => 
   const t2 = hexLayout("s1a").tiles.find((t) => t.tier === 2)!;
   const { map } = generateTile(tileDefOfMapId(t2.mapId)!, { validate: "none" });
   for (const k of SITE_KINDS) if (k !== "oilfield") assert.deepEqual(yardArt(map.site, k), [], k);
+});
+
+test("yard art: the oil ground's texel density on every generated T2-T4 yard (the WP-10 risk, plan ART-WIRE)", () => {
+  // Today's yard is 4096 world px a side, so the 1024 px ground is drawn ~3.9 world px a texel — softer than the
+  // raid's 1 : 1 sprites. Pinned here so a bigger yard (even softer) or a sharper file shows up as a change.
+  for (const t of hexLayout("s1a").tiles.filter((x) => x.tier >= 2)) {
+    const { map } = generateTile(tileDefOfMapId(t.mapId)!, { validate: "none" });
+    const g = yardArt(map.site, "oilfield")[0];
+    assert.ok(g, t.key);
+    const perTexel = g.w / YARD_GROUND_PX;
+    assert.ok(perTexel <= 4, `${t.key}: ${g.w} world px over ${YARD_GROUND_PX} px = ${perTexel.toFixed(2)} a texel`);
+  }
 });

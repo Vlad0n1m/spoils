@@ -18,6 +18,10 @@ export const HEX_PLATE: Readonly<Record<TileTier, string>> = {
   4: "/sprites/hex/hex-t4.webp",
 };
 
+/** A sealed tile: a flat grey face, no plate (HW §12.2) — the map's hex and the tile sheet's thumbnail. A sealed
+ *  tier costs no download. */
+export const SEALED_HEX = { fill: "#1b1f27", stroke: "#323845" } as const;
+
 /** The Camp's plate in the middle of the map (the lobby, not a tile). */
 export const CAMP_PLATE = "/sprites/hex/hex-camp.webp";
 
@@ -59,10 +63,13 @@ export function baseLevelArt(level: number): string {
   return src;
 }
 
+/** The Base tab's picture of a sleeping base (no oil, GS §4.3): dimmed and washed out (Tailwind filters). */
+export const BASE_ASLEEP_FILTER = "brightness-75 saturate-50";
+
 /**
  * What the Base tab draws: the worn base look (slot B-7, L8) when the guild wears one with its art, else the
- * level's picture.
+ * level's picture; `dim` — the base is asleep (plan §5 п. 704): either picture is drawn with BASE_ASLEEP_FILTER.
  */
-export function baseArt(level: number, look: { name: string; icon: string | null } | null): { src: string; look: boolean } {
-  return look?.icon ? { src: look.icon, look: true } : { src: baseLevelArt(level), look: false };
+export function baseArt(level: number, look: { name: string; icon: string | null } | null, asleep = false): { src: string; look: boolean; dim: boolean } {
+  return look?.icon ? { src: look.icon, look: true, dim: asleep } : { src: baseLevelArt(level), look: false, dim: asleep };
 }

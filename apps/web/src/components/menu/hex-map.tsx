@@ -4,7 +4,8 @@
  * The world map (HW §12.2): an SVG of up to 30 flat-top hexes — the same shape as a tile's playable zone,
  * so a side of a hex here is the edge of the tile with the same gates. An open tile: its tier's plate (art,
  * lib/hex-art.ts) under a scrim with the tier-coloured edge — the card preview keeps flat tier fills, so the lobby
- * loads no plate until a full map opens, and a full map loads only the plates of tiers with an open tile — wipe timer (1 s),
+ * loads no plate until a full map opens (its event icons are the same art, ~6 KB a kind), and a full map loads only
+ * the plates of tiers with an open tile — wipe timer (1 s),
  * load dots, the event chip with its timer or `left` bar, the boss, the `You` pin, party initials, the
  * guildmates badge; ≤ 5 min to the wipe — a red frame (still under prefers-reduced-motion); a T1 whose
  * entry closed is hatched; a sealed tile is grey (a flat face, no plate). The Camp in the middle is not a tile. Gates are strokes
@@ -14,7 +15,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import type { HexLayout } from "@extract/shared";
-import { BOSS_ART, CAMP_PLATE, EVENT_ART, HEX_PLATE } from "@/lib/hex-art";
+import { BOSS_ART, CAMP_PLATE, EVENT_ART, HEX_PLATE, SEALED_HEX } from "@/lib/hex-art";
 import { HEX_SVG_SCALE, hexFocusKeys, layoutFor, hexPolygon, hexStrokes, hexViewBox, type HexTileView } from "@/lib/lobby/world-map";
 
 /** An event the map has no art for (a kind newer than this build): a grey chip with a mark. */
@@ -27,8 +28,8 @@ const plateId = (t: (typeof TIERS)[number] | "camp") => (t === "camp" ? "hex-pla
 const SCRIM = { open: 0.34, selected: 0.12 } as const;
 
 const LIME = "#ccff00";
-const SEALED_FILL = "#1b1f27";
-const SEALED_STROKE = "#323845";
+const SEALED_FILL = SEALED_HEX.fill;
+const SEALED_STROKE = SEALED_HEX.stroke;
 
 export interface HexMapProps {
   views: readonly HexTileView[];
@@ -163,7 +164,7 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact, k }: { v: HexT
           />
         </>
       ) : (
-        // Sealed: grey, as before the art (HW §12.2) — the tile sheet's thumbnail of it is greyed too.
+        // Sealed: grey, as before the art (HW §12.2) — the tile sheet's thumbnail of it is the same flat grey hex.
         <polygon className="hex-face hex-edge" points={v.points} fill={SEALED_FILL} stroke={stroke} strokeWidth={2.5} strokeLinejoin="round" />
       )}
       {v.hatched && <polygon points={v.points} fill="url(#hex-hatch)" pointerEvents="none" />}
