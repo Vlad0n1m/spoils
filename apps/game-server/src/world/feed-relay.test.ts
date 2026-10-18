@@ -290,6 +290,15 @@ test("scheduleEventTicker: the plan's lines go out at their time, once, whatever
   scheduleEventTicker(asRoom(voided), { id: "e8", kind: "oil", startsAt: start });
   scheduleEventTicker(asRoom(voided), { id: "e80", kind: "oil", startsAt: start });
   assert.equal(cancelEventTicker(asRoom(voided), "e8"), 1, "only that plan's keys");
+  // The next answer (assignment, raids/open) still carries the cancelled plan: it stays silent.
+  assert.equal(scheduleEventTicker(asRoom(voided), { id: "e8", kind: "oil", startsAt: start }), 1);
+  assert.equal(voided.ticker.plannedCount, 1, "the cancelled plan is not planned again");
+  // A plan cancelled before it was ever applied stays silent too.
+  assert.equal(cancelEventTicker(asRoom(voided), "e9"), 0);
+  scheduleEventTicker(asRoom(voided), { id: "e9", kind: "oil", startsAt: start });
+  assert.equal(voided.ticker.plannedCount, 1);
+  assert.equal(cancelEventTicker(asRoom(voided), ""), 0, "no id, no cancel of everything");
+  assert.equal(voided.ticker.plannedCount, 1);
   voided.t = start - CHAT.TICKER.SOON_MS;
   assert.deepEqual(voided.sent(), ["Oil pump starts in 1:00"]);
   const gone = new SinkRoom();

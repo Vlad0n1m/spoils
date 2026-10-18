@@ -60,6 +60,8 @@ export class TickerOutbox {
   private readonly planned = new Map<string, { msg: TickerEvMsg; at: number }>();
   /** Plan keys already handed out (or dropped as late), with their time: a plan applied again does not repeat them. */
   private readonly done = new Map<string, number>();
+  /** Key prefixes of cancelled plans (void / skipped), with when: a plan applied again after its cancel stays silent. */
+  private readonly voided = new Map<string, number>();
 
   constructor(private readonly now: () => number = worldNow) {}
 
@@ -100,11 +102,18 @@ export class TickerOutbox {
    * (or dropped as late) stays done — the assignment repeats its plans every poll.
    */
   schedule(key: string, msg: TickerEvMsg, at: number): void {
-    if (Number.isFinite(at) && !this.done.has(key)) this.planned.set(key, { msg, at });
+    if (!Number.isFinite(at) || this.done.has(key)) return;
+    for (const p of this.voided.keys()) if (key.startsWith(p)) return;
+    this.planned.set(key, { msg, at });
   }
 
-  /** Drops the planned lines whose key starts with `prefix`; returns how many. */
+  /**
+   * Drops the planned lines whose key starts with `prefix` and keeps them from coming back (a void or skipped plan's
+   * lines never go out, whichever answer — `assignment`, `raids/open` — carries the plan again); returns how many.
+   */
   cancel(prefix: string): number {
+    if (!prefix) return 0;
+    this.voided.set(prefix, this.now());
     let n = 0;
     for (const k of [...this.planned.keys()]) {
       if (!k.startsWith(prefix)) continue;
@@ -122,9 +131,10 @@ export class TickerOutbox {
    */
   take(events?: readonly MatchEvent[] | null): TickerEvMsg[] | null {
     // Most ticks of most rooms: nothing waits, nothing planned — no clock read, no arrays (every room, every tick).
-    if (this.lines.length === 0 && this.planned.size === 0 && this.done.size === 0 && !events?.length) return null;
+    if (this.lines.length === 0 && this.planned.size === 0 && this.done.size === 0 && this.voided.size === 0 && !events?.length) return null;
     const now = this.now();
     for (const [k, at] of this.done) if (now - at > PLAN_DONE_KEEP_MS) this.done.delete(k);
+    for (const [k, at] of this.voided) if (now - at > PLAN_DONE_KEEP_MS) this.voided.delete(k);
     const out: Array<{ msg: TickerEvMsg; at: number }> = this.lines.filter((l) => now - l.at <= CHAT.TICKER.DROP_OLDER_MS);
     this.lines = [];
     for (const [k, p] of this.planned) {
@@ -255,8 +265,12 @@ export function scheduleEventTicker(room: TileRoom, plan: EventTickerPlan): numb
   return lines.length;
 }
 
-/** A plan voided or skipped (HW §9.2, §9.9): its lines that have not gone out yet never do. Returns how many. */
+/**
+ * A plan voided or skipped (HW §9.2, §9.9): its lines that have not gone out yet never do — the plan applied again
+ * later (the next answer still carries it) plans nothing. Returns how many lines were waiting.
+ */
 export function cancelEventTicker(room: TileRoom, planId: string): number {
+  if (typeof planId !== "string" || !planId) return 0;
   return outboxOf(room)?.cancel(`${planId}:`) ?? 0;
 }
 
