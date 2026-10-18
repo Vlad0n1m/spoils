@@ -7,7 +7,8 @@
 --                     (the room's summary: DEPLETED / EXPIRED kept in end_state) or VOID (a room crash, a plan the
 --                     room skipped). seed_hash = sha256(r) is published with the plan, r (`seed`) after DONE
 --                     (GET /api/world/events/<id>). summary: {plan: the planner's inputs (H, Gd, budgets), ledger:
---                     the room's EventLedger at DONE (rounds, sides, pairs, hits)}.
+--                     the room's EventLedger at DONE (rounds, sides, pairs, hits)}. contested — some side of it was
+--                     contested at DONE (the season changelog's events per server, lib/season/public-log.ts).
 --   world_event_participants  one row per side of a done event (HW §9.4, §9.11): units minted to it, its holders,
 --                     the PvP damage it exchanged in the zone + 800 px (qualifying shooters only, GS P-4 p. 5) and
 --                     `contested` — contestedFor(G, hits, rivals) decided by W at DONE (DonatedUnit.contested).
@@ -40,6 +41,7 @@ create table if not exists world_events (
   ends_at timestamp with time zone not null,
   cap integer not null default 0,
   minted integer not null default 0,
+  contested boolean not null default false,
   seed_hash text not null,
   seed text,
   match_id uuid,

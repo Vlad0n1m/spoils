@@ -254,6 +254,9 @@ export interface DonateResult {
 
 export type DonateOutcome = ({ ok: true } & DonateResult) | { ok: false; code: GuildErrCode };
 
+/** pg_advisory_xact_lock namespace of a member's donations (the trophy cap uses 727_110). */
+const DONATE_LOCK = 727_111;
+
 /**
  * One donation (module doc). Idempotent per (user, requestId): a repeat answers what the first one did and moves
  * nothing. Units are taken FOR UPDATE: two donations of the same units never both get them.
@@ -265,6 +268,9 @@ export async function donate(db: Db, userId: string, body: { requestId: string; 
   const guildId = m.guildId.toLowerCase();
   const want = Math.max(1, Math.floor(body.units));
   return db.transaction(async (tx) => {
+    // One donation of a member at a time: a twin with the same requestId waits here and then reads the first's answer
+    // (without it, it would wait on the units' row locks and find them donated: nothing_to_donate).
+    await tx.execute(sql`select pg_advisory_xact_lock(${DONATE_LOCK}, hashtext(${me}))`);
     const seen = await tx.execute<{ id: number; units: number; bp: string | number }>(sql`
       select id, units, bp from guild_donations where user_id = ${me}::uuid and request_id = ${body.requestId}`);
     if (seen.rows[0]) return { ok: true, ...(await donationResult(tx, Number(seen.rows[0].id))) } as const;

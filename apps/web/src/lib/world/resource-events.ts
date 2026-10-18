@@ -404,10 +404,12 @@ export async function finishEvent(db: Db, req: EventSummaryRequest, now: number 
     const guildIds = [...new Set(sides.map((s) => guildOfSide(s.side, s.guildId)).filter((g): g is string => !!g))];
     const rivals = await contestGuilds(tx, guildIds, now);
     const hits: ContestHit[] = req.hits.map((h) => ({ from: h.from, to: h.to, dmg: h.dmg, fromCanContest: h.fromCanContest }));
+    let anyContested = false;
     for (const s of sides) {
       const g = guildOfSide(s.side, s.guildId);
       // contestDamage reads the side keys of the hits: a guild side's key is its guild id (HW §9.4).
       const cd = g ? contestDamage(g, hits, rivals) : 0;
+      if (g !== null && cd >= SEASON_RULES.CONTEST_DMG) anyContested = true;
       const dealt = hits.filter((h) => h.from === s.side && h.to !== s.side && h.fromCanContest).reduce((a, h) => a + h.dmg, 0);
       const taken = hits.filter((h) => h.to === s.side && h.from !== s.side && h.fromCanContest).reduce((a, h) => a + h.dmg, 0);
       await tx.execute(sql`
@@ -419,7 +421,7 @@ export async function finishEvent(db: Db, req: EventSummaryRequest, now: number 
     }
     const ledger = { ...req, rounds: req.rounds.slice(0, 200), pairs: req.pairs.slice(0, 200), hits: req.hits.slice(0, 500) };
     await tx.execute(sql`
-      update world_events set state = 'DONE', end_state = ${req.end}, minted = ${n}, match_id = coalesce(match_id, ${req.matchId}::uuid),
+      update world_events set state = 'DONE', end_state = ${req.end}, minted = ${n}, contested = ${anyContested}, match_id = coalesce(match_id, ${req.matchId}::uuid),
         seed = ${revealSeed(ev.worldId, ev.tileKey, ev.tileCycle)}, done_at = ${new Date(now)},
         summary = summary || ${JSON.stringify({ ledger })}::jsonb
       where id = ${ev.id}::uuid`);

@@ -55,6 +55,7 @@ import {
 import { worldServer } from "./world-state";
 import { donate, donateState } from "../guild/donate";
 import { resourceScore } from "../season/resource-score";
+import { eventStatsByServer } from "../season/public-log";
 import { resourceChecks } from "../admin/invariants/resources";
 import { EVENT_LOADERS } from "../integrity/detectors/loaders";
 import { coexistDetector, afkHoldDetector, feederDetector, uncontestedDetector, groundPickupDetector, sparringDetector } from "../integrity/detectors/events";
@@ -498,6 +499,10 @@ describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
       assert.equal(rs[0]!.reason, "uncontested");
     }
     assert.equal(soloPts, 225);
+    // The season changelog's events per server (WP-15, lib/season/public-log.ts) reads 036: 2 events, 1 contested.
+    const stats = await eventStatsByServer(db, { startsAt: NOW - DAY, endsAt: null });
+    assert.equal(stats.available, true);
+    assert.deepEqual(stats.servers.map((x) => [x.server, x.planned, x.contested, x.minted]), [[W, 2, 1, 234 + 150]]);
     for (const c of resourceChecks) assert.equal((await db.transaction((tx) => c.run(tx))).count, 0, c.key);
   });
 
@@ -577,7 +582,7 @@ describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
       donate(db, c.members[0]!, { requestId: req, resource: "oil", units: 5 }, NOW),
       donate(db, c.members[0]!, { requestId: req, resource: "oil", units: 5 }, NOW),
     ]);
-    assert.ok(a.ok && b.ok);
+    assert.ok(a.ok && b.ok, JSON.stringify([a, b]));
     assert.deepEqual({ units: a.units, bp: a.bp }, { units: b.units, bp: b.bp });
     const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_donations where user_id = ${c.members[0]!}::uuid`);
     assert.equal(Number(n.rows[0]!.n), 1);

@@ -10,6 +10,8 @@ import type { Db, Tx } from "../inventory/db";
 import type { SeasonInfo } from "./config";
 import { judgeDonationUnits } from "../guild/donate";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function resourceUnitReview(q: Pick<Db, "execute"> | Pick<Tx, "execute">, season: SeasonInfo, guildId: string): Promise<string> {
   const rows = await q.execute<{ ref_id: string }>(sql`
     select ref_id from season_points
@@ -19,7 +21,7 @@ export async function resourceUnitReview(q: Pick<Db, "execute"> | Pick<Tx, "exec
   const fail = new Map<string, number>();
   for (const r of rows.rows) {
     const [donation, event] = r.ref_id.split(":");
-    if (!donation || !event || !/^\d+$/.test(donation)) continue;
+    if (!donation || !event || !/^\d+$/.test(donation) || !UUID_RE.test(event)) continue;
     for (const j of await judgeDonationUnits(q, Number(donation), event)) {
       counted++;
       if (j.reason === null || j.reason === "uncontested") pass++;

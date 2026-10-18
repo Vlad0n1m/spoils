@@ -3397,6 +3397,8 @@ export const worldEvents = pgTable(
     /** Units of a resource event (eventCapUnits), 0 for a boss; minted — units the room granted (the ledger at DONE). */
     cap: integer("cap").notNull().default(0),
     minted: integer("minted").notNull().default(0),
+    /** Some side was contested at DONE (participants' `contested`; the season changelog counts these). */
+    contested: boolean("contested").notNull().default(false),
     seedHash: text("seed_hash").notNull(),
     /** r (hex), revealed after DONE. */
     seed: text("seed"),
