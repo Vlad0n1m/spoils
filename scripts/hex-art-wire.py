@@ -17,8 +17,12 @@ Every raw picture is 1024 px on pure black (the image model has no transparent m
          over the outer FADE of its radius (corners transparent), so the raid draws it at the yard's centre over
          the generator's own yard, roads and fence (plan §5 п. 706, ART-finish: the picture is not stretched
          over the whole yard).
-* ground - a yard ground drawn edge to edge without a fence (the yards queued in art/prompts-pending.md): the
+* ground - a yard ground drawn edge to edge without a fence (water, scrap, crash, vault, lab, convoy): the
          whole frame as the same round decal.
+* strip - a decal laid end to end along a line (the convoy's tire tracks along convoyPath): the band of the
+         picture that holds the tracks, cut at the width where its two ends match best (the tread repeats, so
+         the piece wraps) with a short cross-fade over the cut, fitted to size x size/2 and faded out across its
+         width (alpha 1 over the tracks, smoothstep to 0 at the long edges).
 
 Outputs go to apps/web/public/sprites (items: PNG at /sprites/<icon>.png, the path the inventory and the
 raid's IconCache read) and apps/web/public/sprites/{hex,guild} (WebP). The table is ASSETS below; the
@@ -45,7 +49,7 @@ PUB = ROOT / "apps/web/public/sprites"
 class Asset:
     src: Path
     out: Path
-    kind: str  # key | face | crop | ground
+    kind: str  # key | face | crop | ground | strip
     size: int
     #: key: keep the trimmed aspect (in-raid props) instead of fitting a square.
     aspect: bool = False
@@ -82,6 +86,12 @@ ASSETS: list[Asset] = [
     # The oil event yard (raid; the renderer is WP-10's): the ground decal at the yard's centre and the pumpjack.
     A(RAW / "yard-oil.png", "hex/yard-oil.webp", "crop", 1024, quality=80),
     A(RAW / "prop-pumpjack-top.png", "hex/prop-pumpjack-top.webp", "key", 512, aspect=True, hole_max=0.01),
+    # The other event yards (ART-finish, 19.10): the ground decal of each kind (game/yard-art.ts YARD_GROUND) and
+    # the decals of HW §6.6 over it (yardDecals: crash debris along the trail and at the terminals, the convoy's
+    # tire tracks along its road; the water puddles reuse the map's own sprites/puddle.png).
+    *[A(RAW / f"yard-{k}.png", f"hex/yard-{k}.webp", "ground", 1024, quality=80) for k in ("water", "scrap", "crash", "vault", "lab", "convoy")],
+    A(RAW / "decal-crash-debris.png", "hex/decal-crash-debris.webp", "key", 512, aspect=True, hole_max=0.01),
+    A(RAW / "decal-tire-tracks.png", "hex/decal-tire-tracks.webp", "strip", 512, quality=80),
 ]
 
 CORE = 26  # max channel above this = the art, not the background
@@ -207,6 +217,58 @@ def ground_decal(img: Image.Image, size: int) -> Image.Image:
     return round_decal(img.convert("RGB").resize((size, size), Image.LANCZOS))
 
 
+#: strip: the cross-fade over the cut, as a share of the picture's width; the faded share of each long edge.
+STRIP_SEAM = 0.06
+STRIP_EDGE = 0.3
+
+
+def tire_strip(img: Image.Image, size: int) -> Image.Image:
+    """The tracks' band of a picture of tracks running left to right, as a piece that tiles end to end.
+
+    The band: the rows whose darkness (grooves) stands out from the dirt above and below, grown to a 2 : 1 window
+    of the piece's length. The cut: of the widths between 75 % and 94 % of the picture, the one whose column after
+    the cut repeats the first column best over the band (the tread repeats with its own period), then a smoothstep
+    cross-fade over STRIP_SEAM of the picture's width hides what is left. Alpha: 1 over the middle, smoothstep to 0
+    over STRIP_EDGE of the height at each long edge (the decal fades into the road it lies on).
+    """
+    rgb = np.asarray(img.convert("RGB")).astype(np.float32)
+    h, w, _ = rgb.shape
+    lum = rgb.mean(axis=2)
+    # Grooves: a row's darkness against the picture's median dirt, smoothed over a few rows.
+    dark = np.clip(np.median(lum) - lum, 0, None).mean(axis=1)
+    dark = ndimage.uniform_filter1d(dark, 15)
+    rows = np.where(dark > dark.max() * 0.35)[0]
+    top, bot = int(rows.min()), int(rows.max())
+    mid = (top + bot) // 2
+    # The cut: column cw repeats column 0 best (the tread's period), so [0, cw) wraps; leave room for the fade.
+    band = rgb[top : bot + 1]
+    n = int(w * STRIP_SEAM)
+    lo, hi = int(w * 0.75), w - n
+    errs = [np.abs(band[:, 0] - band[:, c]).mean() for c in range(lo, hi)]
+    cw = lo + int(np.argmin(errs))
+    # What is left of the mismatch: the piece's first n columns fade from the columns after the cut (which follow
+    # its last column without a break) to its own, so the wrap from column cw - 1 to 0 is continuous.
+    t = np.linspace(0, 1, n, dtype=np.float32)
+    t = (t * t * (3 - 2 * t))[None, :, None]
+    piece = rgb[:, :cw].copy()
+    piece[:, :n] = rgb[:, cw : cw + n] * (1 - t) + rgb[:, :n] * t
+    # The 2 : 1 window around the tracks, in picture px, then fitted to size x size/2.
+    win = cw // 2
+    y0 = int(np.clip(mid - win // 2, 0, h - win))
+    crop = Image.fromarray(np.clip(piece[y0 : y0 + win], 0, 255).astype(np.uint8)).resize((size, size // 2), Image.LANCZOS)
+    hh = size // 2
+    # Alpha across the width: 1 over the tracks (with a little dirt), smoothstep to 0 at the long edges.
+    yy = (np.arange(hh) + 0.5) / hh
+    edge = np.minimum(yy, 1 - yy) / STRIP_EDGE
+    a = np.clip(edge, 0, 1)
+    a = a * a * (3 - 2 * a)
+    alpha = np.repeat((a * 255).round().astype(np.uint8)[:, None], size, axis=1)
+    out = crop.convert("RGBA")
+    out.putalpha(Image.fromarray(alpha))
+    print(f"  strip: tracks rows {top}-{bot}, cut at {cw} of {w} px (seam error {min(errs):.1f}), window {y0}-{y0 + win}")
+    return out
+
+
 def build(a: Asset) -> Image.Image:
     img = Image.open(a.src)
     if a.kind == "face":
@@ -215,6 +277,8 @@ def build(a: Asset) -> Image.Image:
         out = yard_ground(img, a.size)
     elif a.kind == "ground":
         out = ground_decal(img, a.size)
+    elif a.kind == "strip":
+        out = tire_strip(img, a.size)
     else:
         out = fit(key_black(img, a.hole_max), a.size, a.aspect)
     a.out.parent.mkdir(parents=True, exist_ok=True)
