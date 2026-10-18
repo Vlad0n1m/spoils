@@ -1,0 +1,77 @@
+/**
+ * Event yard art for the raid (ART-WIRE; HW §6.6, §9): what a tile's yard looks like while its event is on —
+ * placed from the tile's MapData.site, pure (no Pixi), so the renderer only loads and draws the list.
+ *
+ * TODO(WP-10): the event yard renderer does not exist yet. When BattleState.siteKind switches a set on, it draws
+ * `yardArt(map.site, kind)`: the `ground` sprite over the generator's GRAVEL / CONCRETE yard (under bodies and
+ * loot, over the terrain chunks), the `prop` sprites over it at their solids (under players). Only the oil pump
+ * has art (art/hex/raw/yard-oil.png, prop-pumpjack-top.png → public/sprites/hex by scripts/hex-art-wire.py);
+ * every other kind returns [] and keeps the generator's yard. The idle cycle draws nothing.
+ *
+ * The ground picture is the sand inside the drawn fence: the generator builds its own corrugated fence with
+ * passes where the roads come in (map/hex/site.ts siteBase), so the art's fence is cut away (it would show a
+ * wall where the real one has a pass) and the picture covers the yard inside the real fence line.
+ */
+import type { MapCircle, SiteKind, TileSite } from "@extract/shared";
+
+/** The generator's fence runs this far inside the yard rect (map/hex/site.ts siteBase: `rect.x + 32`). */
+export const YARD_FENCE_INSET_PX = 32;
+
+export interface YardSprite {
+  src: string;
+  /** World px: the picture's top-left corner and size (props: centred on their solid). */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  layer: "ground" | "prop";
+}
+
+/** The yard ground of a kind (square WebP, 1024 px). */
+export const YARD_GROUND: Readonly<Partial<Record<SiteKind, string>>> = {
+  oilfield: "/sprites/hex/yard-oil.webp",
+};
+
+/**
+ * The pumpjack seen from above (512 × 249 px WebP, the beam along x), drawn over the pump's silo (the oilfield
+ * set's solid circle of r 96 next to the `pump` anchor). PUMPJACK.W world px wide: twice the silo, so the frame
+ * stands on it and the beam reaches over the pad; the collider stays the generator's.
+ */
+export const PUMPJACK = { src: "/sprites/hex/prop-pumpjack-top.webp", W: 384, ASPECT: 249 / 512 } as const;
+
+/** The pump's silo: the set's silo circle nearest its `pump` anchor. */
+function pumpSilo(circles: readonly MapCircle[], pump: { x: number; y: number } | undefined): MapCircle | null {
+  let best: MapCircle | null = null;
+  let bestD = Infinity;
+  for (const c of circles) {
+    if (c.k !== "silo") continue;
+    const d = pump ? (c.x - pump.x) ** 2 + (c.y - pump.y) ** 2 : 0;
+    if (d < bestD) {
+      best = c;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/** The art of `kind`'s yard on this tile, ground first; [] when the tile has no yard or the kind no art. */
+export function yardArt(site: TileSite | undefined, kind: SiteKind): YardSprite[] {
+  if (!site) return [];
+  const out: YardSprite[] = [];
+  const ground = YARD_GROUND[kind];
+  if (ground) {
+    const r = site.rect;
+    const i = YARD_FENCE_INSET_PX;
+    out.push({ src: ground, x: r.x + i, y: r.y + i, w: r.w - 2 * i, h: r.h - 2 * i, layer: "ground" });
+  }
+  if (kind === "oilfield") {
+    const set = site.sets.find((s) => s.kind === "oilfield");
+    const silo = set ? pumpSilo(set.circles, set.anchors.find((a) => a.k === "pump")) : null;
+    if (silo) {
+      const w = PUMPJACK.W;
+      const h = Math.round(w * PUMPJACK.ASPECT);
+      out.push({ src: PUMPJACK.src, x: silo.x - w / 2, y: silo.y - h / 2, w, h, layer: "prop" });
+    }
+  }
+  return out;
+}
