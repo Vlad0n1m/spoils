@@ -20,8 +20,8 @@
  *
  * For the art E2E (scripts/e2e-art-wire.mjs) the mount carries data-ready, data-kind, data-sprites (the list's
  * length), data-loaded / data-failed (textures), data-zoom, data-res; `window.__yard` has the list, the camera's
- * focus and probe(world rect) — the region rendered with the art and without it (the yard layers hidden), each as
- * its mean colour, and their mean per-pixel difference (0–255).
+ * focus, the yard rect and probe(world rect) — the region rendered with the art and without it (the yard layers
+ * hidden), each as its mean colour, and their mean per-pixel difference (0–255).
  */
 
 import { Suspense, useEffect, useMemo, useRef } from "react";
@@ -65,7 +65,14 @@ interface Probe {
 
 declare global {
   interface Window {
-    __yard?: { kind: SiteKind; list: YardSprite[]; focus: { x: number; y: number }; probe: (r: { x: number; y: number; w: number; h: number }) => Probe };
+    __yard?: {
+      kind: SiteKind;
+      list: YardSprite[];
+      focus: { x: number; y: number };
+      /** The yard rect (MapData.site.rect; the fence runs YARD_FENCE_INSET_PX inside it). */
+      rect: { x: number; y: number; w: number; h: number };
+      probe: (r: { x: number; y: number; w: number; h: number }) => Probe;
+    };
   }
 }
 
@@ -283,7 +290,7 @@ function YardBench() {
         for (let i = 0; i < n; i += 4) d += Math.abs(on[i]! - off[i]!) + Math.abs(on[i + 1]! - off[i + 1]!) + Math.abs(on[i + 2]! - off[i + 2]!);
         return { on: mean(on), off: mean(off), diff: +(d / Math.max(1, (n / 4) * 3)).toFixed(2) };
       };
-      window.__yard = { kind, list, focus, probe };
+      window.__yard = { kind, list, focus, rect: map.site!.rect, probe };
       mount.dataset.zoom = zoom().toFixed(3);
       mount.dataset.res = String(app.renderer.resolution);
       mount.dataset.sprites = String(list.length);

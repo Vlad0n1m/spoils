@@ -630,10 +630,90 @@ for (const v of VIEWS) {
   });
 }
 
+// 4. The event yards at the raid's zoom (/dev/yard-art: the real tile ground, the set's solids, yardArt() and
+// yardDecals() drawn as the WP-10 hand-off says), a phone held sideways at the renderer's 1.5×. Each yard's pictures
+// load; its ground draws at its middle and leaves its round edge clear (the alpha); the decals draw (puddles, the
+// crash trail, the tire tracks); oil: the pumpjack draws and nothing reaches the fence line. `probe` renders a world
+// rect with the yard's layers and without them and returns their mean per-pixel difference (0–255).
+const YARD_KINDS = ["oilfield", "waterworks", "scrapyard", "crash", "vault", "lab", "convoy"];
+const YARD_VIEW = { name: "phone-844x390", viewport: { width: 844, height: 390 }, mobile: true };
+/** A difference this big is a picture on the ground; under this, nothing is drawn there. */
+const DRAWN = 8;
+const CLEAR = 1;
+for (const kind of YARD_KINDS) {
+  await scenario(`yard ${kind}`, async (own) => {
+    const ctx = own(await browser.newContext({ viewport: YARD_VIEW.viewport, deviceScaleFactor: 1.5, isMobile: true, hasTouch: true }));
+    // The dev overlay's badge stays out of the screenshots (as in contextFor).
+    await ctx.addInitScript(() => {
+      const add = () => {
+        const st = document.createElement("style");
+        st.textContent = "nextjs-portal{display:none!important}";
+        document.head.appendChild(st);
+      };
+      if (document.head) add();
+      else document.addEventListener("DOMContentLoaded", add);
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.goto(`${base}/dev/yard-art?kind=${kind}&mode=art&at=centre`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+    const ready = await page.waitForSelector("[data-bench-canvas][data-ready='1']", { state: "attached", timeout: 120_000 }).then(() => true, () => false);
+    const d = await page.evaluate(() => {
+      const el = document.querySelector("[data-bench-canvas]");
+      const y = window.__yard;
+      return { sprites: Number(el?.dataset.sprites ?? 0), loaded: Number(el?.dataset.loaded ?? 0), failed: Number(el?.dataset.failed ?? 0), list: y?.list ?? [] };
+    });
+    check(ready && d.sprites > 0 && d.loaded === d.sprites && d.failed === 0, `yard ${kind}: every picture loads (${d.loaded}/${d.sprites}, ${d.failed} failed)`);
+    const probe = (r) => page.evaluate((rect) => window.__yard?.probe(rect) ?? { diff: -1 }, r);
+    const g = d.list.find((a) => a.layer === "ground" && a.w >= 1024);
+    const mid = g ? await probe({ x: g.x + g.w / 2 - 200, y: g.y + g.h / 2 - 200, w: 400, h: 400 }) : { diff: -1 };
+    check(mid.diff > DRAWN, `yard ${kind}: the ground draws at its middle (diff ${mid.diff})`);
+    // The decal's corner (inside its box, outside its round edge) is transparent: the generator's yard shows.
+    const corner = g ? await probe({ x: g.x + 8, y: g.y + 8, w: 160, h: 160 }) : { diff: -1 };
+    check(corner.diff >= 0 && corner.diff < CLEAR, `yard ${kind}: its corner is clear — the soft round edge (diff ${corner.diff})`);
+    const decals = d.list.filter((a) => a !== g && a.layer === "ground");
+    if (["waterworks", "crash", "convoy"].includes(kind)) {
+      // The first decal's middle (a puddle, the trail's first piece, the road's first piece by its gate).
+      const a = decals[0];
+      const s = a ? Math.min(a.w, a.h) * 0.4 : 0;
+      const dd = a ? await probe({ x: a.x + a.w / 2 - s / 2, y: a.y + a.h / 2 - s / 2, w: s, h: s }) : { diff: -1 };
+      check(decals.length > 0 && dd.diff > DRAWN, `yard ${kind}: ${decals.length} decals, the first draws (diff ${dd.diff})`);
+    }
+    if (kind === "oilfield") {
+      const prop = d.list.find((a) => a.layer === "prop");
+      const pp = prop ? await probe({ x: prop.x + prop.w / 4, y: prop.y + prop.h / 4, w: prop.w / 2, h: prop.h / 2 }) : { diff: -1 };
+      check(pp.diff > DRAWN, `yard ${kind}: the pumpjack draws on its silo (diff ${pp.diff})`);
+      // The fence line (32 px in from the yard rect, map/hex/site.ts siteBase) along all four sides: the art never
+      // covers it, so the generator's fence and its passes stay as they are.
+      const r = await page.evaluate(() => window.__yard?.rect ?? null);
+      const sides = r
+        ? [
+            { x: r.x, y: r.y + 16, w: r.w, h: 32 },
+            { x: r.x, y: r.y + r.h - 48, w: r.w, h: 32 },
+            { x: r.x + 16, y: r.y, w: 32, h: r.h },
+            { x: r.x + r.w - 48, y: r.y, w: 32, h: r.h },
+          ]
+        : [];
+      const fence = [];
+      for (const sd of sides) fence.push((await probe(sd)).diff);
+      check(fence.length === 4 && fence.every((x) => x >= 0 && x < CLEAR), `yard ${kind}: nothing drawn over the fence line (diffs ${fence.join(", ")})`);
+    }
+    check(errors.length === 0, `yard ${kind}: no page errors${errors.length ? ` (${errors[0]})` : ""}`);
+    if (out) await page.screenshot({ path: join(out, `yard-${kind}-${YARD_VIEW.name}.jpg`), type: "jpeg", quality: 80 });
+  });
+}
+
+/**
+ * The run's fixed count: per view 15 (world map, T4 sealed) + 9 (T4 open) + 4 + 5 + 4 (Base: Lv 3, Lv 8 with its
+ * look, asleep) + 6 (raid World tab); the yards 7 × 4 + 3 (decals) + 2 (oil). A scenario dropped or cut short shows
+ * as a FAIL here, not as a shorter green run.
+ */
+const EXPECTED = VIEWS.length * (15 + 9 + 4 + 5 + 4 + 6) + YARD_KINDS.length * 4 + 3 + 2;
 closing = true;
 current = null;
 await browser.close();
 server?.stop();
+check(checks === EXPECTED, `the run made its ${EXPECTED} checks (${checks})`);
 console.log(
   failed
     ? `\n${failed} of ${checks} check(s) failed${retried ? ` (${retried} scenario(s) retried after a closed page)` : ""}`
