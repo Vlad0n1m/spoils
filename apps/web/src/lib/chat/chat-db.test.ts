@@ -1211,13 +1211,13 @@ describe("the Guild panel's chat after joining (WP-14 client review)", () => {
     }
   });
 
-  test("the Party channel the same way: inviting (a new party), accepting, leaving, kicking and disbanding answer the waiting polls at once", async () => {
+  test("the Party channel the same way: inviting (a new party), accepting, leaving, kicking, disbanding and admitting an ask answer the waiting polls at once", async () => {
     const hub = new ChatHub(db);
     hub.start(TEST_DATABASE_URL);
     try {
       await until(() => hub.listening);
-      const [a, b] = [await user(), await user()];
-      await guild("PTY", [a, "leader"], [b, "member"]);
+      const [a, b, c] = [await user(), await user(), await user()];
+      await guild("PTY", [a, "leader"], [b, "member"], [c, "member"]);
       const party = (r: { info?: { channels: Array<{ key: string; kind: string }> } }) => r.info?.channels.find((c) => c.kind === "party")?.key ?? null;
       const last = new Map<string, Awaited<ReturnType<typeof hub.poll>>>();
       for (const u of [a, b]) last.set(u.id, await hub.poll(who(u), new Map(), 0));
@@ -1265,6 +1265,15 @@ describe("the Guild panel's chat after joining (WP-14 client review)", () => {
       await answered([a, b], async () => assert.ok((await partyAction(db, a.id, "disband", {}, Date.now())).ok), "disband");
       assert.equal(party(last.get(a.id)!), null);
       assert.equal(party(last.get(b.id)!), null);
+      // "Ask to join" -> Admit: the admitted one's channel at once (the ask alone gives none).
+      const fourth = await partyAction(db, a.id, "invite", { nickname: c.nick }, Date.now());
+      const pid4 = fourth.ok ? fourth.partyId! : "";
+      assert.ok((await partyAction(db, c.id, "accept", { partyId: pid4 }, Date.now())).ok);
+      assert.ok((await partyAction(db, b.id, "ask", { nickname: a.nick }, Date.now())).ok);
+      last.set(b.id, await hub.poll(who(b), cursorsOf(last.get(b.id)!), 0));
+      assert.equal(party(last.get(b.id)!), null, "asking is not joining");
+      await answered([b], async () => assert.ok((await partyAction(db, a.id, "admit", { nickname: b.nick }, Date.now())).ok), "admit");
+      assert.equal(party(last.get(b.id)!), `party:${pid4}`);
     } finally {
       await hub.stop();
     }
