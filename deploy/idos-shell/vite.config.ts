@@ -28,6 +28,8 @@ import { shellGameServerUrl } from "./game-server-url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.resolve(here, "../../apps/web");
 const webSrc = path.join(web, "src");
+/** @extract/shared as the bundle reads it (the workspace link resolves to its real path: dist/, or src/ in dev). */
+const shared = path.resolve(here, "../../packages/shared") + path.sep;
 const webRequire = createRequire(path.join(web, "package.json"));
 
 const env = (k: string, fallback = "") => process.env[k]?.trim() || fallback;
@@ -50,7 +52,11 @@ const clientEnv = (gameServerUrl: string): Record<string, string> => ({
 /**
  * The app addresses its public files absolutely ("/sprites/x.png"); the iDos test copy is served
  * under /v/<build>/, so they become relative, which also works at the live root:
- * - JS string literals and inline-style url(/…) → "./sprites/x.png" (resolved against the page);
+ * - JS string literals and inline-style url(/…) → "./sprites/x.png" (resolved against the page) — in the web's
+ *   source and in @extract/shared, whose catalogs name files too (guild-designs.ts base looks, economy.ts sprays;
+ *   ART-finish, plan §5 п. 711). A path that reaches the client at run time from an API answer (a guild's worn
+ *   base look) is made relative by apps/web lib/hex-art.ts publicArt; scripts/ci/idos-shell.mjs checks that the
+ *   bundle keeps no absolute literal;
  * - Tailwind classes like bg-[url('/lobby/bg.webp')] stay as written in the source (Tailwind builds
  *   their CSS from the files on disk, so the class name must not change); in the emitted CSS, which
  *   sits in assets/, their url(/lobby/…) becomes url(../lobby/…).
@@ -64,7 +70,7 @@ function relativePublicPaths(): Plugin {
     name: "spoils-relative-public-paths",
     enforce: "pre",
     transform(code, id) {
-      if (!id.startsWith(webSrc) || !/\.(tsx?|jsx?|mjs)$/.test(id.split("?")[0]!)) return null;
+      if (!(id.startsWith(webSrc) || id.startsWith(shared)) || !/\.(tsx?|jsx?|mjs)$/.test(id.split("?")[0]!)) return null;
       const out = code.replace(literal, "$1./$2/").replace(inlineUrl, "url(./$1/");
       return out === code ? null : { code: out, map: null };
     },

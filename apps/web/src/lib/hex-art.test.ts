@@ -78,8 +78,9 @@ test("hex art: a sealed hex is one flat grey (the map and the tile sheet's thumb
   }
 });
 
-test("hex art: a picture path from data (base looks: the shared catalog, the guild DTO) is relative in the iDos shell", () => {
-  // The shell's test copy lives under /v/<build>/ and rewrites only apps/web/src literals (vite relativePublicPaths).
+test("hex art: a picture path from an API answer (the guild DTO's worn base look) is relative in the iDos shell", () => {
+  // The shell's test copy lives under /v/<build>/; its build rewrites bundled literals (vite relativePublicPaths),
+  // not what the server sends: the DTO carries the shared catalog's absolute path.
   for (const d of GUILD_DESIGNS.filter((x) => x.slot === "base_look" && x.icon)) {
     assert.equal(publicArt(d.icon!, ""), d.icon, "the web keeps the root path");
     assert.equal(publicArt(d.icon!, "idos"), `.${d.icon}`, "the shell resolves it next to its page");

@@ -65,11 +65,12 @@ export function baseLevelArt(level: number): string {
 }
 
 /**
- * A public file's address when the path comes from data — the shared catalog (guild-designs.ts base looks) or an API
- * DTO (`look.baseLook.icon`) — and not from this app's source. The iDos shell serves its copy under /v/<build>/ and
- * makes only the literals in apps/web/src relative (deploy/idos-shell/vite.config.ts relativePublicPaths), so an
- * absolute `/sprites/…` from data would miss there: in the shell it becomes `./sprites/…` (the live root works with
- * both). On the web it is returned as it is.
+ * A public file's address when the path reaches the client at run time — an API DTO (`look.baseLook.icon`, built by
+ * the server from the shared catalog) — and not from a bundled literal. The iDos shell serves its copy under
+ * /v/<build>/ and makes the literals of apps/web/src and @extract/shared relative at build time
+ * (deploy/idos-shell/vite.config.ts relativePublicPaths: the catalog's base looks and sprays are covered there), so
+ * an absolute `/sprites/…` from the server would miss: in the shell it becomes `./sprites/…` (the live root works
+ * with both). On the web it is returned as it is.
  */
 export function publicArt(src: string, shell: string = SHELL_CLIENT): string {
   return shell === "idos" && /^\/(sprites|lobby|sfx|landing)\//.test(src) ? `.${src}` : src;

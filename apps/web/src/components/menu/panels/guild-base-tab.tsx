@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { guildDesign, itemDef, type GuildSlot } from "@extract/shared";
-import { BASE_ASLEEP_FILTER, baseArt, publicArt } from "@/lib/hex-art";
+import { BASE_ASLEEP_FILTER, baseArt } from "@/lib/hex-art";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { Paged } from "@/components/paged";
 import { ApiCallError, api } from "@/components/lobby/use-lobby";
@@ -76,7 +76,7 @@ function DesignSwatch({ slot, d, tag }: { slot: GuildSlot; d: GuildDesignDto; ta
       const g = guildDesign(d.id);
       if (g?.icon && g.art !== false) {
         // eslint-disable-next-line @next/next/no-img-element
-        return <img src={publicArt(g.icon)} alt="" width={40} height={40} loading="lazy" decoding="async" draggable={false} className="h-10 w-10 shrink-0 object-contain" />;
+        return <img src={g.icon} alt="" width={40} height={40} loading="lazy" decoding="async" draggable={false} className="h-10 w-10 shrink-0 object-contain" />;
       }
       return <span aria-hidden className="h-5 w-5 shrink-0 rounded-full border-2 border-black" style={{ background: d.hex }} />;
     }
