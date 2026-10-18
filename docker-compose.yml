@@ -42,6 +42,11 @@ x-web: &web
     # servers of that id (bluegreen.sh up refuses a "stray" game server; the host map check fails on
     # the resolved model). Blanked here, whatever .env says.
     GAME_SERVER_ID: ""
+    # The chat's server id (WP-14: Global `g:<id>`, the world feed `sys:<id>`) is the world server of the
+    # game hosts below unless .env names one (deploy/scripts/check-hosts.mjs refuses a mismatch). The web
+    # lays a new server's tiles out over WORLD_HOSTS_PER_SERVER hosts (from .env; unset → SERVER.HOSTS = 4,
+    # the four hosts per colour below; check-hosts.mjs refuses any other count).
+    SPOILS_WORLD_ID: ${SPOILS_WORLD_ID:-${WORLD_SERVER_ID:-eu1}}
     # Replay chunks on disk, the index in the database (HW §13, WP-13). Both web containers mount the
     # same volume; REPLAY_VOLUME may be a host path of a separate disk (chown 1001:1001 it first).
     # Disk only with a budget: REPLAY_DIR is set ONLY when REPLAY_DISK_BUDGET_GB is (in .env). Without
@@ -72,7 +77,9 @@ x-web: &web
 
 # ---------------------------------------------------------------- game host (one Colyseus process)
 x-game-host: &game-host
-  # Production boot needs GAME_SERVER_ID, WEB_API_BASE_URL and GAME_SERVER_HMAC_SECRET (src/env.ts).
+  # Production boot needs WEB_API_BASE_URL, GAME_SERVER_HMAC_SECRET and the host identity: WORLD_SERVER_ID,
+  # GAME_SERVER_ID = <WORLD_SERVER_ID>-h<N>[b] and GAME_HOST_PATH = /h<N>[b], all three consistent
+  # (apps/game-server/src/env.ts, world/host.ts; HEX_WORLD_PLAN section 5 p. 113).
   # Only the variables the game server reads, interpolated from .env (security audit: the process
   # that parses every player's traffic must not get the wallet keys, MASTER_SEED_HEX, SESSION_SECRET,
   # CRON_SECRET or the DB password). It never opens Postgres and is not on `db`.
@@ -120,8 +127,9 @@ x-game-env: &game-env
   WEB_API_BASE_URL: http://web:3000
   GAME_SERVER_PORT: "2567"
   # World server of these hosts (HW §5: `eu1`, ids eu1-h1..h4); GAME_SERVER_ID = <server>-<host>.
-  # WORLD_SERVER_ID and GAME_HOST_PATH (below) are the env contract proposed to WP-7 (HEX_WORLD_PLAN
-  # section 5 p. 88, waiting for Vlad): no game-server code reads them yet. GAME_SERVER_ID is read today.
+  # With WORLD_SERVER_ID the process is a hex world host (TileDirectory; without it, the Steppe world):
+  # it polls GET /api/world/assignment?host=<GAME_SERVER_ID>, runs the tiles world_tiles gives that id
+  # and reports GAME_HOST_PATH (below) in raids/open → raids.host_path, the path the client joins on.
   WORLD_SERVER_ID: ${WORLD_SERVER_ID:-eu1}
   # HW §5.6: 1–1.5 GB RSS per host at peak.
   NODE_OPTIONS: ${GAME_NODE_OPTIONS:---max-old-space-size=3072}
@@ -216,10 +224,10 @@ services:
       web:
         condition: service_healthy
 
-  # Replaces Vercel Cron (apps/web/vercel.json) on the VPS. Schedule: deploy/cron/schedule.json
-  # (void-raids every 5 min, watch-deposits every 10 min, economy-daily at 00:05 UTC, chain-events
-  # every minute: queued game results to the Solana program, README "On-chain"; replays-retention at
-  # 03:30 UTC; invariants 02:40 UTC; retry-grants every 10 min). Only CRON_SECRET is passed in.
+  # Replaces Vercel Cron (apps/web/vercel.json) on the VPS. The jobs, their times and timeouts:
+  # deploy/cron/schedule.json (its $comment says what each one does), the same set as vercel.json and
+  # one route per job (scripts/ci/cron-registry.mjs, CI step "cron registry"). Re-read on a restart:
+  # `docker compose up -d --no-deps --force-recreate cron`. Only CRON_SECRET is passed in.
   cron:
     image: node:20-bookworm-slim
     command: ["node", "/opt/spoils-cron/scheduler.mjs"]
@@ -241,9 +249,10 @@ services:
 
   # ------------------------------------------------------------ game hosts, blue (h1..h4)
   # Public path /hN/ on game.<domain> (deploy/nginx/spoils.conf), port 127.0.0.1:257N. GAME_HOST_PATH
-  # is the room URL path the host would report (raids.host_path, HW §5.4) once WP-7 reads it (plan
-  # section 5 p. 88; unread today). The label is what bluegreen.sh checks before a start: one live
-  # process per GAME_SERVER_ID.
+  # is the room URL path the host reports (raids.host_path, HW §5.4): the client joins
+  # <NEXT_PUBLIC_GAME_SERVER_URL>/hN. The label is what bluegreen.sh checks before a start: one live
+  # process per GAME_SERVER_ID. The web lays the tiles out over h1..h4 (world_tiles.host_id); a
+  # compatible release moves each tile to its green twin on its own wipe (bluegreen.sh move).
   game-h1:
     <<: *game-blue
     pull_policy: missing

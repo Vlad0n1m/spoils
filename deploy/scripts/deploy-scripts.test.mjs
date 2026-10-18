@@ -11,9 +11,10 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkHosts, gameHosts, legacyHosts, nginxUpstreams, nonGameServices } from "./check-hosts.mjs";
+import { checkHosts, gameHosts, hostsPerServer, legacyHosts, nginxUpstreams, nonGameServices, SERVER_HOSTS } from "./check-hosts.mjs";
 import { MAINTENANCE_MIRROR, parseUtc, planWindow } from "./maintenance-plan.mjs";
-import { MAINTENANCE } from "../../packages/shared/src/world-rules.ts";
+import { MAINTENANCE, SERVER } from "../../packages/shared/src/world-rules.ts";
+import { hostsPerServer as webHostsPerServer } from "../../apps/web/src/lib/world/world-state.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -40,7 +41,7 @@ function model({ server = "eu1", hosts = 4, mutate } = {}) {
       services[`game-${seg}`] = {
         image: `spoils-game:${colour}`,
         profiles: [colour],
-        environment: { GAME_SERVER_ID: `${server}-${seg}`, GAME_HOST_PATH: `/${seg}`, GAME_SERVER_PORT: "2567" },
+        environment: { WORLD_SERVER_ID: server, GAME_SERVER_ID: `${server}-${seg}`, GAME_HOST_PATH: `/${seg}`, GAME_SERVER_PORT: "2567" },
         labels: { "spoils.game-server-id": `${server}-${seg}`, "spoils.host-path": `/${seg}`, "spoils.colour": colour },
         ports: [{ target: 2567, published: String((colour === "green" ? 2580 : 2570) + n), host_ip: "127.0.0.1" }],
       };
@@ -103,8 +104,57 @@ describe("host map: compose ↔ nginx", () => {
   test("WP-7 contract: one world server, the id ends with the path segment", () => {
     const m = model({ mutate: (x) => (x.services["game-h2"].environment.GAME_SERVER_ID = x.services["game-h2"].labels["spoils.game-server-id"] = "eu1-x2") });
     assert.match(checkHosts(m, nginx).join("\n"), /game-h2: GAME_SERVER_ID eu1-x2 must be <WORLD_SERVER_ID>-h2/);
-    const two = model({ mutate: (x) => (x.services["game-h3b"].environment.GAME_SERVER_ID = x.services["game-h3b"].labels["spoils.game-server-id"] = "us1-h3b") });
+    const two = model({
+      mutate: (x) => {
+        x.services["game-h3b"].environment.GAME_SERVER_ID = x.services["game-h3b"].labels["spoils.game-server-id"] = "us1-h3b";
+        x.services["game-h3b"].environment.WORLD_SERVER_ID = "us1";
+      },
+    });
     assert.match(checkHosts(two, nginx).join("\n"), /more than one world server in one compose model: eu1, us1/);
+  });
+
+  test("4 hosts per server by tiles: blue is exactly h1..hN, N = the web's WORLD_HOSTS_PER_SERVER, else SERVER.HOSTS", () => {
+    assert.equal(SERVER_HOSTS, SERVER.HOSTS, "check-hosts.mjs SERVER_HOSTS mirrors world-rules.ts SERVER.HOSTS");
+    for (const v of [undefined, "", "0", "1", "2", "4", "16", "17", "2.5", "x", " 3 "]) {
+      const env = v === undefined ? {} : { WORLD_HOSTS_PER_SERVER: v };
+      assert.equal(hostsPerServer(env), webHostsPerServer(env), `WORLD_HOSTS_PER_SERVER=${JSON.stringify(v)}`);
+    }
+    // Three hosts per colour while the web lays tiles out over four: tiles of eu1-h4 would never open.
+    const three = checkHosts(model({ hosts: 3 }), nginx).join("\n");
+    assert.match(three, /blue hosts are \/h1 \/h2 \/h3, the web lays tiles out over \/h1 \/h2 \/h3 \/h4/);
+    // The web told to use two hosts while compose runs four: the same refusal the other way round.
+    const webTwo = model({ mutate: (x) => (x.services.web.environment = x.services.web2.environment = { WORLD_HOSTS_PER_SERVER: "2" }) });
+    assert.match(checkHosts(webTwo, nginx).join("\n"), /blue hosts are \/h1 \/h2 \/h3 \/h4, the web lays tiles out over \/h1 \/h2 \(/);
+    const split = model({ mutate: (x) => (x.services.web2.environment = { WORLD_HOSTS_PER_SERVER: "2" }) });
+    assert.match(checkHosts(split, nginx).join("\n"), /the web containers disagree on WORLD_HOSTS_PER_SERVER: 4, 2/);
+    // A gap (h1 h2 h3 h5): tiles of eu1-h4 have no host.
+    const gap = model({
+      mutate: (x) => {
+        for (const seg of ["h4", "h4b"]) {
+          const svc = x.services[`game-${seg}`];
+          const to = seg.replace("4", "5");
+          svc.environment.GAME_SERVER_ID = svc.labels["spoils.game-server-id"] = `eu1-${to}`;
+          svc.environment.GAME_HOST_PATH = svc.labels["spoils.host-path"] = `/${to}`;
+        }
+      },
+    });
+    assert.match(checkHosts(gap, nginx).join("\n"), /blue hosts are \/h1 \/h2 \/h3 \/h5/);
+    assert.deepEqual(checkHosts(model({ mutate: (x) => (x.services.web.environment = x.services.web2.environment = { WORLD_HOSTS_PER_SERVER: "4" }) }), nginx), []);
+  });
+
+  test("every host is a hex host of its own server (WORLD_SERVER_ID), and the chat names the same server", () => {
+    const none = model({ mutate: (x) => delete x.services["game-h2"].environment.WORLD_SERVER_ID });
+    assert.match(checkHosts(none, nginx).join("\n"), /game-h2: WORLD_SERVER_ID is empty \(the process would run the Steppe world, not hex host eu1-h2\)/);
+    const other = model({ mutate: (x) => (x.services["game-h3b"].environment.WORLD_SERVER_ID = "eu2") });
+    assert.match(checkHosts(other, nginx).join("\n"), /game-h3b: WORLD_SERVER_ID eu2 ≠ the server of its id eu1-h3b \(eu1\)/);
+    // SPOILS_WORLD_ID (WP-14 chat) unset → eu1: fine for eu1, a mismatch for eu2.
+    assert.deepEqual(checkHosts(model({ mutate: (x) => (x.services.web.environment = { SPOILS_WORLD_ID: "EU1" }) }), nginx), []);
+    const chat = model({ mutate: (x) => (x.services.web2.environment = { SPOILS_WORLD_ID: "eu2" }) });
+    assert.match(checkHosts(chat, nginx).join("\n"), /web2: SPOILS_WORLD_ID eu2 ≠ the world server of the game hosts \(eu1\)/);
+    const eu2 = model({ server: "eu2" });
+    const p = checkHosts(eu2, nginx).join("\n");
+    assert.match(p, /web: SPOILS_WORLD_ID eu1 ≠ the world server of the game hosts \(eu2\)/);
+    assert.deepEqual(checkHosts(model({ server: "eu2", mutate: (x) => (x.services.web.environment = x.services.web2.environment = { SPOILS_WORLD_ID: "eu2" }) }), nginx), []);
   });
 
   test("the Steppe server of the rollback: its own id and port, nginx game_steppe on that port", () => {
@@ -167,7 +217,10 @@ describe("host map: compose ↔ nginx", () => {
     const tmp = mkdtempSync(path.join(os.tmpdir(), "spoils-env-"));
     const steppeEra = path.join(tmp, "env");
     writeFileSync(steppeEra, readFileSync(path.join(root, ".env.example"), "utf8").replace(/^GAME_SERVER_ID=.*$/m, "GAME_SERVER_ID=world-1"));
-    for (const envFile of [path.join(root, ".env.example"), steppeEra]) {
+    // Another world server on this VPS: the chat's SPOILS_WORLD_ID follows WORLD_SERVER_ID by itself.
+    const eu2 = path.join(tmp, "env-eu2");
+    writeFileSync(eu2, readFileSync(path.join(root, ".env.example"), "utf8").replace(/^WORLD_SERVER_ID=.*$/m, "WORLD_SERVER_ID=eu2"));
+    for (const envFile of [path.join(root, ".env.example"), steppeEra, eu2]) {
       const r = spawnSync("bash", [path.join(root, "deploy/scripts/host-map.sh")], {
         encoding: "utf8",
         cwd: root,
@@ -204,9 +257,12 @@ describe("host map: compose ↔ nginx", () => {
       // Both web containers: the direct DSN for LISTEN and the replay volume. Without
       // REPLAY_DISK_BUDGET_GB (this empty .env) REPLAY_DIR is empty: chunks stay in the database, no
       // disk without the emergency purge (WP-13). With the budget: below.
+      for (const h of gameHosts(real)) assert.equal(h.worldId, "eu1", `${h.service} WORLD_SERVER_ID`);
       for (const svc of ["web", "web2"]) {
         const env = real.services[svc].environment;
         assert.ok(env.DATABASE_DIRECT_URL, `${svc} DATABASE_DIRECT_URL`);
+        // The chat's server id follows the hosts' WORLD_SERVER_ID (WP-14 Global / feed channels).
+        assert.equal(env.SPOILS_WORLD_ID, "eu1", `${svc} SPOILS_WORLD_ID`);
         assert.equal(env.REPLAY_DIR, "", `${svc} REPLAY_DIR without a budget`);
         assert.equal(env.REPLAY_DISK_BUDGET_GB, "", `${svc} REPLAY_DISK_BUDGET_GB passed explicitly`);
         assert.ok(real.services[svc].volumes.some((v) => v.target === "/data/replays"), `${svc} replay volume`);
