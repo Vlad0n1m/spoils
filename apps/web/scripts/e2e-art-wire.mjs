@@ -8,6 +8,7 @@
  *      plates and the event / boss icons load (no broken picture), the lobby card's preview loads no plate and
  *      no boss (flat fills, event icons only), the tile sheet: Mill Creek's plate, an event line's resource
  *      icon, a sealed T4's grey thumbnail with no T4 plate fetched; no <form>;
+ *      the ≤ 5 min red frames pulse on a layer of their own (nothing inside the map's SVG animates);
  *   1b. the same map with a T4 open (SEAL_ONE_T4: 3,-2 open, -2,-1 sealed): the T4 plate draws and loads, all
  *      seven event kinds and the boss are pictures, the open T4's sheet shows the T4 plate, the sealed T4's sheet
  *      stays grey although its tier's plate is on the page;
@@ -15,7 +16,7 @@
  *      it (Lv 8 wearing Iron Fortress); a sleeping base (Lv 5, no oil) is dimmed, an awake one is not; the
  *      base-look slot shows each look's picture; no <form>;
  *   3. the raid's World tab (/dev/hex-raid?scene=world, the shared <HexMap>): open hexes on plates, sealed grey,
- *      every picture loads.
+ *      every picture loads, the pulse on its own layer.
  * The signed-in player, the guild, the base and the world map are made up in the browser (page.route on /api/me,
  * /api/guild, /api/guild/base, /api/world/* — labels from the rules book, @extract/shared): no account, no
  * password, no game server. Every check runs on every run (no time-of-day branch), so the count is fixed.
@@ -424,6 +425,18 @@ async function plates(svg) {
   }, SEALED_FILL);
 }
 
+/**
+ * The ≤ 5 min red frames pulse on an SVG layer of their own (hex-map.tsx): nothing inside the map's SVG animates —
+ * an animated element there repaints every plate each frame (ART-finish, the 6× CPU measurement).
+ */
+async function pulseLayer(svg) {
+  return svg.evaluate((el) => {
+    const inMap = [...el.querySelectorAll("*")].filter((n) => n.getAnimations().length > 0).length;
+    const layer = el.parentElement?.querySelector("[data-wipe-soon]") ?? null;
+    return { inMap, frames: layer ? Number(layer.getAttribute("data-wipe-soon")) : 0, animates: layer ? layer.getAnimations().length > 0 : true };
+  });
+}
+
 /** Open the lobby on the fixed world `sealed` (SEAL_T4, SEAL_ONE_T4); `requested` collects every request's URL. */
 async function lobbyMap(ctx, sealed) {
   await routeWorld(ctx, sealed);
@@ -477,6 +490,8 @@ for (const v of VIEWS) {
     check(g.events.length >= 1 && g.events.every((h) => /^\/sprites\/hex\/event-[a-z]+\.webp$/.test(h)), `${v.name}: events and bosses are pictures (${g.events.length})`);
     const widths = await loaded(page, [...new Set([...g.pats, ...g.events])]);
     check(widths.every((w) => w > 0), `${v.name}: every map picture loads (${widths.join(", ")})`);
+    const pl = await pulseLayer(svg);
+    check(pl.inMap === 0 && pl.animates, `${v.name}: nothing in the map SVG animates, the ≤ 5 min frames pulse on their own layer (${pl.frames} frames, ${pl.inMap} animated in the map)`);
     // The selected tile's sheet: the plate thumbnail and the resource icons of its events.
     await selectHex(page, dialog, "1,0");
     const mill = await sheetThumb(dialog);
@@ -625,6 +640,8 @@ for (const v of VIEWS) {
     check(g !== null && g.pats.length === wantPats.length && wantPats.every((u) => g.pats.includes(u)), `${v.name}: raid World tab — plates only for the open tiers and the Camp (${g?.pats.join(", ")})`);
     const widths = g ? await loaded(page, [...new Set([...g.pats, ...g.events])]) : [0];
     check(widths.every((w) => w > 0), `${v.name}: raid World tab — every map picture loads (${widths.join(", ")})`);
+    const pl = (await svg.count()) ? await pulseLayer(svg) : { inMap: -1, frames: 0, animates: false };
+    check(pl.inMap === 0 && pl.animates, `${v.name}: raid World tab — nothing in the map SVG animates, the ≤ 5 min frames pulse on their own layer (${pl.frames} frames)`);
     check(errors.length === 0, `${v.name}: raid World tab — no page errors${errors.length ? ` (${errors[0]})` : ""}`);
     await shot(page, "raid-world", v);
   });
