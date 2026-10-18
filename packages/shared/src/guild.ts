@@ -24,13 +24,20 @@ export const GUILD = {
   LEAVE_COOLDOWN_MS: 12 * 60 * 60_000,
   /** A disbanded guild's tag stays reserved this long. */
   TAG_HOLD_MS: 7 * 24 * 60 * 60_000,
-  /** Guild chat: message length and history kept per guild. */
+  /** Guild chat: message length (lib/guild/rules.ts cleanChatText). */
   CHAT_MAX_CHARS: 200,
+  /**
+   * Old shell only: the history the pre-WP-14 guild chat kept per guild (now the chat's retention, CHAT). No code
+   * here reads it; the deployed old shell has its own copy. Goes with shell build #1 (HW §11.7).
+   */
   CHAT_KEEP: 200,
   /** Guild chat throttle per player: one message per CHAT_GAP_MS, CHAT_PER_MIN a minute. */
   CHAT_GAP_MS: 2_000,
   CHAT_PER_MIN: 30,
-  /** Lobby chat poll while the chat tab is open. */
+  /**
+   * Old shell only: its guild panel's chat tab polled /api/guild/chat this often. The WP-14 Guild panel reads the dock's
+   * poll (lib/chat/client.ts); no code here reads it. Goes with shell build #1 (HW §11.7).
+   */
   CHAT_POLL_MS: 4_000,
 } as const;
 

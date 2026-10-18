@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CHAT, RES_MECH, RES_EVENTS, TILE, type AssignmentFeedLine, type EventsMsg, type TickerEvMsg, type WorldAssignment } from "@extract/shared";
+import { CHAT, PERF_BUDGET, RES_MECH, RES_EVENTS, SERVER_TICK_MS, TILE, type AssignmentFeedLine, type EventsMsg, type TickerEvMsg, type WorldAssignment } from "@extract/shared";
 import type { MatchEvent } from "../sim/types.js";
 import {
   TickerOutbox,
@@ -338,4 +338,35 @@ test("withTicker: the lines ride on the client's batch (a copy) or make a batch 
   assert.deepEqual(merged, { xp: [], ticker: lines });
   assert.equal(b.ticker, undefined, "a shared batch is not changed");
   assert.deepEqual(withTicker(undefined, lines), { ticker: lines });
+});
+
+test("the room's tick: TickerOutbox.take + withTicker per client (BattleRoom.dispatch) for a 30-minute raid stay a sliver of PERF_BUDGET", () => {
+  // The soak (soak.test.ts) times Match.step and the telemetry, not dispatch; this times the ticker's share of it on a
+  // heavy tile room: 1 000 match events a tick (perf.bench's raid averages ~1.3; none here is a drop announcement, so
+  // every tick scans them all), 30 clients,
+  // a full queue pushed every second (the relay's pace), a cycle's event plans coming due, the airdrop now and then.
+  let t = NOW;
+  const box = new TickerOutbox(() => t);
+  const land: MatchEvent = { type: "wev", ev: "drop_land", n: 1, x: 100, y: 200, r: 0, zone: "Mill Yard" };
+  const quiet: MatchEvent[] = Array.from({ length: 1_000 }, () => land);
+  const drop: MatchEvent[] = [...quiet, { type: "wev", ev: "drop_announce", n: 1, x: 100, y: 200, r: 300, zone: "Mill Yard" }];
+  const batch: EventsMsg = { xp: [] };
+  const ticks = (30 * 60_000) / SERVER_TICK_MS;
+  for (let p = 0; p < 24; p++) box.schedule(`plan${p}:soon`, { k: "event_soon", t: `Oil pump starts in 1:00` }, NOW + p * 75_000);
+  const feed = (n: number): TickerEvMsg[] => Array.from({ length: CHAT.TICKER.QUEUE }, (_, i) => ({ k: "boss_killed", t: `[RKS] Vexa killed the Warden ${n}.${i}`, i: n * 10 + i }));
+  let sent = 0;
+  const run = (from: number, to: number): number => {
+    const t0 = performance.now();
+    for (let k = from; k < to; k++) {
+      t += SERVER_TICK_MS;
+      if (k % 20 === 0) box.push(feed(k));
+      const lines = box.take(k % 1_200 === 600 ? drop : quiet);
+      for (let c = 0; c < 30; c++) if (withTicker(batch, lines) !== batch) sent++;
+    }
+    return performance.now() - t0;
+  };
+  run(0, 1_000); // JIT warm-up
+  const avg = run(1_000, ticks) / (ticks - 1_000);
+  assert.ok(sent > 0 && box.plannedCount === 0, "lines went out and every plan came due");
+  assert.ok(avg < PERF_BUDGET.SERVER_STEP_AVG_MS * 0.01, `ticker work ${avg.toFixed(4)} ms a tick (budget ${PERF_BUDGET.SERVER_STEP_AVG_MS} ms for the whole step)`);
 });

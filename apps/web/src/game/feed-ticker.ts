@@ -293,10 +293,14 @@ export function createFeedTickerSystem(): GameSystem {
 
 // ---------------------------------------------------------------- the view
 
-const LINE = "pointer-events-none truncate font-body font-bold leading-tight animate-panel-in motion-reduce:animate-none [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]";
-// Phone: one small translucent line, no frame (the parent stack is already scaled down on touch); portrait gives it more width.
-const LINE_TOUCH = "max-w-[80vw] land:max-w-[56vw] rounded-full bg-black/30 px-2 py-px text-[0.8125rem] [@media(max-height:480px)]:text-[0.75rem]";
-const LINE_PC = "max-w-[min(32rem,60vw)] rounded-lg bg-black/35 px-3 py-0.5 text-sm";
+const LINE = "pointer-events-none truncate font-body font-bold animate-panel-in motion-reduce:animate-none [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]";
+// Phone: one small translucent line, no frame; portrait gives it more width. hud.tsx scales the whole notice stack by 0.8
+// on touch, so these CSS sizes render ×0.8: 15 px (a phone held sideways, ≤ 480 px tall) → 12 px text, 16 px → 12.8 px.
+// The pill is the line (leading 1) plus `.truncate`'s 0.25em bottom padding (globals.css, room for the descenders),
+// 1.25em: 15 px tall on such a phone (HW §11.7: text 12–13 px, height ~15 px). The E2E checks the rendered sizes.
+const LINE_TOUCH =
+  "max-w-[80vw] land:max-w-[56vw] rounded-full bg-black/30 px-2 text-[1rem] leading-none [@media(max-height:480px)]:text-[0.9375rem]";
+const LINE_PC = "max-w-[min(32rem,60vw)] rounded-lg bg-black/35 px-3 py-0.5 text-sm leading-tight";
 
 /** The ticker (hud.tsx mounts it last in the centred stack of transient notices under the top row). */
 export function FeedTicker({ touch = false }: FeedTickerProps) {

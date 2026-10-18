@@ -365,13 +365,18 @@ for (const v of VIEWS) {
       .then(() => true, () => false);
     check(loading, `${v.name}: joining — the pane says Loading guild chat…`);
     check(!(await pane.innerText()).includes("Join a guild"), `${v.name}: joining — never «Join a guild»`);
+    // Timed from the pane waiting (not from t0: the dev server's first compile of /play can take seconds on a busy Mac).
+    const t1 = Date.now();
     await shot(page, "guild-chat-joining", v);
     const came = await pane
       .getByText("pump is contested")
       .waitFor({ state: "visible", timeout: HANG + 5_000 })
       .then(() => true, () => false);
-    const dt = Date.now() - t0;
-    check(came && dt < 14_000, `${v.name}: joining — the guild's lines show in ${Math.round(dt / 1000)} s, not after the ${HANG / 1000} s poll`);
+    const dt = Date.now() - t1;
+    check(
+      came && dt < 14_000,
+      `${v.name}: joining — the guild's lines show ${Math.round(dt / 1000)} s after the pane waits (${Math.round((Date.now() - t0) / 1000)} s after opening), not after the ${HANG / 1000} s poll`,
+    );
     check(polls.length >= 3, `${v.name}: joining — the client asked again (${polls.length} polls)`);
     check(errors.length === 0, `${v.name}: joining — no page errors${errors.length ? ` (${errors[0]})` : ""}`);
     await ctx.close();
@@ -432,14 +437,21 @@ for (const v of VIEWS) {
     const look = await lines.first().evaluate((el) => {
       const r = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
-      return { bottom: r.bottom, h: r.height, w: r.width, font: parseFloat(cs.fontSize), bg: cs.backgroundColor, border: cs.borderTopWidth, pe: cs.pointerEvents };
+      // The rendered size: the computed font-size ignores the ancestors' transforms (hud.tsx scales the stack on touch);
+      // the width ratio gives their scale (offsetWidth is whole pixels, so the wide side keeps the error small).
+      const scale = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1;
+      return { bottom: r.bottom, h: r.height, w: r.width, font: parseFloat(cs.fontSize) * scale, lh: cs.lineHeight, bg: cs.backgroundColor, border: cs.borderTopWidth, pe: cs.pointerEvents };
     });
     const vh = v.viewport.height;
     check(look.bottom < vh * 0.42, `${v.name}: the ticker stays in the top part, off the raider in the middle (bottom ${Math.round(look.bottom)} of ${vh})`);
     check(look.pe === "none", `${v.name}: the ticker takes no taps`);
     const alpha = Number(/rgba?\([^)]*,\s*([\d.]+)\)/.exec(look.bg)?.[1] ?? 1);
     check(alpha <= 0.4 && (look.border === "0px" || look.border === ""), `${v.name}: translucent, no frame (bg ${look.bg})`);
-    if (v.mobile) check(look.font <= 13.5 && look.h <= 24, `${v.name}: phone — a small line (${look.font}px text, ${Math.round(look.h)} px tall)`);
+    if (v.mobile)
+      check(
+        look.font >= 11.5 && look.font <= 13.5 && look.h >= 13 && look.h <= 17,
+        `${v.name}: phone — a small line, HW §11.7 (${look.font.toFixed(1)} px text and ${look.h.toFixed(1)} px tall as rendered; CSS line-height ${look.lh})`,
+      );
     await shot(page, "raid-ticker", v);
     // The in-raid settings popover: `World feed in raid`; Off takes the feed line away, the room's line stays.
     await page.evaluate(() => window.__spoilsTicker.clear());
