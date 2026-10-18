@@ -4,7 +4,8 @@
 # blue game-h1..h4 (ids <server>-h1..h4, /h1../h4/), green game-h1b..h4b (<server>-h1b..h4b, /h1b../h4b/),
 # plus the Steppe server `game-server` (profile steppe) for the rollback of the first cut-over.
 #
-#   bluegreen.sh status                      hosts, health, images, game containers, rooms per host
+#   bluegreen.sh status                      hosts, health, images, game containers, rooms per host,
+#                                            tiles per host (world_tiles, moves) and fresh heartbeats
 #   bluegreen.sh up <colour> [--no-build | --previous] [--takeover]
 #                                            build the colour's image from this checkout (or reuse it:
 #                                            --no-build; or run spoils-game:previous: --previous), start
@@ -39,6 +40,8 @@
 # a fresh room heartbeat (WP-7: room_heartbeats.server_id/.at) — that covers a process on another
 # machine or stand pointed at the same database. Before WP-7 (no heartbeats) running rooms of the id
 # refuse too, unless --takeover (you checked that no such process runs anywhere; the boot voids them).
+# `up` also refuses (exit 3) a colour whose host count differs from world_servers.hosts of its world server:
+# the web laid the tiles out over <server>-h1..hN once (HW §5.4), a missing host's tiles would never open.
 # Never restarts every host at once. Env: DATABASE_URL (optional, see lib.sh), HEALTH_TIMEOUT_S (120).
 set -euo pipefail
 SCRIPT_NAME=bluegreen
@@ -127,6 +130,48 @@ tiles_left() {
   db_count "select count(*) from world_tiles where host_id in ($ids) and (next_host_id is null or next_host_id in ($ids))"
 }
 
+# map_world: the world server of the host map ("eu1" of eu1-h1; check-hosts.mjs allows one per file).
+map_world() {
+  host_ids blue | awk 'NF {print; exit}' | sed -E 's/-h[0-9]+b?$//'
+}
+
+# tiles_per_host: "host tiles [→ next n]" lines of this world server's world_tiles (WP-7): where each tile
+# runs and where a scheduled move takes it on its wipe. Empty before 034. Fails when the database fails.
+tiles_per_host() {
+  local rc=0 world
+  has_columns world_tiles host_id next_host_id || rc=$?
+  case "$rc" in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+  world="$(map_world)"
+  sql_list "$world" >/dev/null
+  db_value "select coalesce(host_id, '-') || ' ' || count(*) || coalesce(' → ' || string_agg(distinct next_host_id, ',') filter (where next_host_id is not null and next_host_id is distinct from host_id), '') from world_tiles where world_id = '$world' group by host_id order by host_id"
+}
+
+# heartbeats_per_host: "server_id rooms humans" of the hosts the web heard from in the last
+# HEARTBEAT_FRESH_S seconds (room_heartbeats, WP-7). Empty before 034.
+heartbeats_per_host() {
+  local rc=0
+  has_columns room_heartbeats server_id at || rc=$?
+  case "$rc" in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+  db_value "select server_id || ' ' || count(*) || ' ' || coalesce(sum(humans), 0) from room_heartbeats where at > now() - interval '$HEARTBEAT_FRESH_S seconds' group by server_id order by server_id"
+}
+
+# check_world_hosts <colour>: the world server lays its tiles out over world_servers.hosts hosts
+# (<server>-h1..hN, lib/world/world-state.ts defaultTileHosts, fixed when its first host polls); the colour
+# must run exactly that many, or tiles of a missing host never open (and a surplus host gets none).
+# Nothing to check before 034 or before the first poll (no row: the web creates it with
+# WORLD_HOSTS_PER_SERVER / SERVER.HOSTS, which check-hosts.mjs holds equal to the host map).
+check_world_hosts() {
+  local colour="$1" rc=0 world n want
+  has_columns world_servers hosts || rc=$?
+  case "$rc" in 0) ;; 1) return 0 ;; *) die "database not reachable: cannot read world_servers" 1 ;; esac
+  world="$(map_world)"
+  sql_list "$world" >/dev/null
+  n="$(db_value "select hosts from world_servers where id = '$world'")" || die "database not reachable: cannot read world_servers" 1
+  [ -n "$n" ] || return 0
+  want="$(host_ids "$colour" | awk 'NF' | wc -l | tr -d ' ')"
+  [ "$n" = "$want" ] || die "world server $world lays its tiles out over $n host(s) (world_servers.hosts), $colour has $want in docker-compose.yml: a tile of a missing host would never open. Make the host map match (game-hN services, WORLD_HOSTS_PER_SERVER) first" 3
+}
+
 web_healthy() {
   local cid
   cid="$(compose ps -q web 2>/dev/null | head -n 1)"
@@ -204,6 +249,25 @@ EOF
   say "running rooms per host (raids):"
   rooms_per_host \
     | sed 's/^/  /' || warn "database not reachable"
+  status_tiles
+}
+
+# status_tiles: the tiles of this world server by host (world_tiles) and the hosts the web hears from.
+status_tiles() {
+  local tiles beats known unknown h
+  tiles="$(tiles_per_host)" || { warn "database not reachable: world_tiles unknown"; return 0; }
+  [ -n "$tiles" ] || return 0
+  say "tiles per host of $(map_world) (world_tiles host_id → next_host_id of a scheduled move):"
+  printf '%s\n' "$tiles" | sed 's/^/  /'
+  known=" $(host_ids blue | tr '\n' ' ') $(host_ids green | tr '\n' ' ') "
+  unknown=""
+  for h in $(printf '%s\n' "$tiles" | awk '{print $1} $3 == "→" {n = split($4, a, ","); for (i = 1; i <= n; i++) print a[i]}'); do
+    case "$known" in *" $h "*) ;; *) unknown="$unknown $h" ;; esac
+  done
+  [ -z "$unknown" ] || warn "tiles on hosts outside the host map:$unknown — they never open (WP-7 contract: host ids are the compose hosts' GAME_SERVER_ID)"
+  beats="$(heartbeats_per_host)" || { warn "database not reachable: heartbeats unknown"; return 0; }
+  say "hosts the web heard from in the last ${HEARTBEAT_FRESH_S}s (room heartbeats: rooms, people):"
+  if [ -n "$beats" ]; then printf '%s\n' "$beats" | sed 's/^/  /'; else echo "  none"; fi
 }
 
 cmd_up() {
@@ -223,6 +287,7 @@ cmd_up() {
   stray="$(stray_project_games)" || die "docker ps / inspect failed" 1
   [ -z "$stray" ] || die "a game server of this project outside the host map still runs ($(printf '%s' "$stray" | tr '\n' ';')): the Steppe server talks to the same web. Stop it first (maintenance.sh stop-hosts in the window, or bluegreen.sh stop-legacy)" 2
   for id in $(host_ids "$colour"); do refuse_live_id "$id" "$takeover"; done
+  check_world_hosts "$colour"
   first="$(host_services "$colour" | head -n 1)"
   if [ "$previous" = 1 ]; then
     [ -n "$(image_id spoils-game:previous)" ] || die "no spoils-game:previous image (down --last tags it)" 2
@@ -503,11 +568,11 @@ cmd_rollback_steppe() {
   say "Steppe is back. Keep the iDos shell on the old build; reopen the lobby: maintenance.sh cancel"
 }
 
-[ $# -ge 1 ] || { sed -n '2,42p' "$0"; exit 3; }
+[ $# -ge 1 ] || { sed -n '2,45p' "$0"; exit 3; }
 cmd="$1"
 shift
 case "$cmd" in
-  -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
   web) ;;
   *) load_model ;;
 esac

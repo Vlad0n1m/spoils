@@ -501,6 +501,47 @@ describe("bluegreen.sh", () => {
     assert.match(r.out, /eu1-h1 3/);
   });
 
+  test("status: tiles per host of this world server (world_tiles, scheduled moves), tiles on unknown hosts, fresh heartbeats", () => {
+    setup({
+      containers: { ...running(BLUE), ...WEB },
+      worldTiles: true,
+      columns: { room_heartbeats: ["server_id", "at"] },
+      tilesPerHost: ["eu1-h1 7 → eu1-h1b", "eu1-h2 7", "eu1-h3 6", "eu1-h4 7", "eu1-h5 1"],
+      heartbeats: { "eu1-h1": 7, "eu1-h2": 7 },
+      humans: { "eu1-h1": 12 },
+    });
+    const r = run("bluegreen.sh", "status");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /tiles per host of eu1 \(world_tiles host_id → next_host_id of a scheduled move\):\n  eu1-h1 7 → eu1-h1b\n  eu1-h2 7/);
+    assert.match(r.out, /tiles on hosts outside the host map: eu1-h5 — they never open/);
+    assert.doesNotMatch(r.out, /outside the host map:.*eu1-h1b/);
+    assert.match(r.out, /hosts the web heard from in the last 30s \(room heartbeats: rooms, people\):\n  eu1-h1 7 12\n  eu1-h2 7 0/);
+    // The query is per world server: another server on the same database is not this VPS's.
+    const q = r.calls.find((c) => c.tool === "psql" && /from world_tiles where world_id/.test(c.sql ?? ""));
+    assert.match(q.sql, /where world_id = 'eu1' group by host_id/);
+    // Before 034: nothing about tiles.
+    setup({ containers: { ...running(BLUE), ...WEB } });
+    assert.doesNotMatch(run("bluegreen.sh", "status").out, /tiles per host/);
+  });
+
+  test("up refuses a colour whose host count differs from world_servers.hosts (the web's tile layout); nothing started", () => {
+    setup({ columns: { world_servers: ["hosts"] }, worldHosts: { eu1: 3 } });
+    const r = run("bluegreen.sh", "up", "green");
+    assert.equal(r.code, 3, r.out);
+    assert.match(r.out, /world server eu1 lays its tiles out over 3 host\(s\) \(world_servers.hosts\), green has 4 in docker-compose.yml/);
+    assert.deepEqual(composeCalls(r.calls, "build"), []);
+    assert.deepEqual(composeCalls(r.calls, "up"), []);
+    // The same count, or no row yet (the first host poll creates it): up goes on.
+    setup({ columns: { world_servers: ["hosts"] }, worldHosts: { eu1: 4 } });
+    assert.equal(run("bluegreen.sh", "up", "green").code, 0);
+    setup({ columns: { world_servers: ["hosts"] } });
+    assert.equal(run("bluegreen.sh", "up", "blue").code, 0);
+    setup({ columns: { world_servers: ["hosts"] }, psqlFail: "from world_servers" });
+    const lost = run("bluegreen.sh", "up", "blue");
+    assert.equal(lost.code, 1, lost.out);
+    assert.match(lost.out, /database not reachable: cannot read world_servers/);
+  });
+
   describe("up refuses a GAME_SERVER_ID that is alive (HW §5.4); nothing built or started", () => {
     const refused = (r, re) => {
       assert.equal(r.code, 2, r.out);
