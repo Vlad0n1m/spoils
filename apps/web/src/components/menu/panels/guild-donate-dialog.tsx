@@ -1,23 +1,28 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { donateRulesLabel, type ResourceKey } from "@extract/shared";
 import { resourceIcon } from "@/lib/hex-art";
-import type { GuildBaseDto } from "@/lib/guild/types";
+import { useLobby } from "@/lib/lobby/lobby-context";
+import type { DonateStateDto } from "@/lib/guild/donate";
 import type { ActResult } from "../party-context";
 
 /**
  * Guild · Base · Donate (WP-10; docs/GUILD_SEASON_RULES.md §4.3 B-2, P-4, P-5): the button and its window. The window
- * lists the resources of the caller's stash (the server's `base.donate`: units, BP and how many of them count for
+ * lists the resources of the caller's stash (GET /api/guild/base/donate: units, BP and how many of them count for
  * points now — `Counts for points` — or only build the base — `Base only`, GS P-4 p. 1–6), the line
  * `Pending: N pts · donate by …`, and donates a resource: POST /api/guild/base/donate {requestId, resource, units}.
- * One requestId per opening of the window: a double click donates once. The base gets the BP at once; the points come
- * with the event's DONE (≤ 30 min, the resource-score job). Every text with a rule number comes from the server or the
- * rules book; no <form> (the iDos frame).
+ * It reads its own state (on mount, on opening, after a donation and every STATE_REFRESH_MS while the lobby shows), so
+ * the Base tab (WP-12) only mounts it with one line. One requestId per opening of the window: a double click donates
+ * once. The base gets the BP at once (the tab reloads); the points come with the event's DONE (≤ 30 min, the
+ * resource-score job). Every text with a rule number comes from the server or the rules book; no <form> (the iDos frame).
  */
 
 type Run = (action: string, body?: Record<string, unknown>) => Promise<ActResult>;
+
+/** The stash's resources change by the caller's own extracts and donations: a slow refresh is enough. */
+const STATE_REFRESH_MS = 60_000;
 
 const BTN =
   "font-body inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border-[3px] border-black px-3 text-sm font-bold shadow-[0_3px_0_#000] transition-[transform,box-shadow] active:translate-y-[2px] active:shadow-[0_1px_0_#000] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70 disabled:cursor-not-allowed disabled:opacity-60";
@@ -31,19 +36,50 @@ function newRequestId(): string {
   }
 }
 
+/** The caller's Donate window state (null until the first read lands, or when the caller is in no guild). */
+function useDonateState(): { state: DonateStateDto | null; refresh: () => Promise<void> } {
+  const { visible } = useLobby();
+  const [state, setState] = useState<DonateStateDto | null>(null);
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch("/api/guild/base/donate", { credentials: "include", cache: "no-store" });
+      const body = (await res.json().catch(() => null)) as DonateStateDto | null;
+      if (res.ok && body && Array.isArray(body.rows)) setState(body);
+      else if (res.status === 403) setState(null);
+    } catch {
+      // A failed read keeps the last state; the next refresh tries again.
+    }
+  }, []);
+  useEffect(() => {
+    if (!visible) return;
+    void refresh();
+    const t = setInterval(() => void refresh(), STATE_REFRESH_MS);
+    return () => clearInterval(t);
+  }, [visible, refresh]);
+  return { state, refresh };
+}
+
 /** The Donate button of the Base tab and its window (guild-base-tab.tsx mounts it with one line). */
-export function GuildDonate({ base, run, reload, say }: { base: GuildBaseDto; run: Run; reload: () => Promise<void>; say?: (r: ActResult) => void }) {
+export function GuildDonate({ run, reload, say }: { run: Run; reload: () => Promise<void>; say?: (r: ActResult) => void }) {
   const [open, setOpen] = useState(false);
-  const rows = base.donate?.rows ?? [];
+  const { state, refresh } = useDonateState();
+  const rows = state?.rows ?? [];
   const units = rows.reduce((s, r) => s + r.units, 0);
+  const show = () => {
+    void refresh();
+    setOpen(true);
+  };
+  const after = async () => {
+    await Promise.all([reload(), refresh()]);
+  };
   return (
     <>
-      {base.donate?.pending && <p className="font-body text-sm font-bold text-amber-200">{base.donate.pending}</p>}
-      <button type="button" disabled={units === 0} onClick={() => setOpen(true)} className={clsx(BTN, "bg-zooa-lime text-black")}>
+      {state?.pending && <p className="font-body text-sm font-bold text-amber-200">{state.pending}</p>}
+      <button type="button" disabled={units === 0} onClick={show} className={clsx(BTN, "bg-zooa-lime text-black")}>
         Donate resources
       </button>
       {units === 0 && <p className={NOTE}>Carry resources out of an event to donate them.</p>}
-      {open && <DonateWindow rows={rows} pending={base.donate?.pending ?? null} run={run} say={say} onClose={() => setOpen(false)} reload={reload} />}
+      {open && <DonateWindow rows={rows} pending={state?.pending ?? null} run={run} say={say} onClose={() => setOpen(false)} reload={after} />}
     </>
   );
 }
@@ -56,7 +92,7 @@ function DonateWindow({
   onClose,
   reload,
 }: {
-  rows: GuildBaseDto["donate"]["rows"];
+  rows: DonateStateDto["rows"];
   pending: string | null;
   run: Run;
   say?: (r: ActResult) => void;

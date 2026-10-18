@@ -59,7 +59,7 @@ import {
   voidRoomResources,
 } from "./resource-events";
 import { worldServer } from "./world-state";
-import { donate, donateState } from "../guild/donate";
+import { donate, donateState, donateWindow } from "../guild/donate";
 import { resourceScore } from "../season/resource-score";
 import { eventStatsByServer } from "../season/public-log";
 import { resourceChecks } from "../admin/invariants/resources";
@@ -378,6 +378,56 @@ describe("the events W gives up on (WP-10, HEX_WORLD_PLAN §5)", () => {
     assert.equal((await resourceScore(db, endsAt + RES_PLAN.STUCK_AFTER_MS + 2)).pairs, 0, "scored once");
     for (const x of resourceChecks) assert.equal((await db.transaction((tx) => x.run(tx))).count, 0, x.key);
   });
+
+  test("GET /api/world/events/<id> reveals r of a VOID event — a crash, a skipped plan, one that never ran — at once, and sha256(r) = seed_hash", async () => {
+    await world();
+    const cycleOf = (key: string) => tileCycleNow(L.byKey.get(key)!.phase, NOW).cycle;
+    const commit = async (ev: string, key: string) => {
+      await db.execute(sql`update world_events set seed_hash = ${seedHashOf(planSeed(W, key, cycleOf(key)))} where id = ${ev}::uuid`);
+    };
+    const t3 = L.tiles.filter((x) => x.tier === 3);
+    // A crash: the room's event goes VOID with its units (void-orphans).
+    const k1 = t3[0]!.key;
+    const m1 = await room(k1);
+    const e1 = await eventRow(k1);
+    await commit(e1, k1);
+    await db.execute(sql`update world_events set match_id = ${m1}::uuid, state = 'ACTIVE' where id = ${e1}::uuid`);
+    const u1 = await user();
+    const en1 = await entry(u1, m1, null, k1);
+    await mint(e1, m1, { id: u1, entry: en1, guild: null }, 1, 4);
+    const before = (await eventResult(db, e1))!;
+    assert.equal(before.seed, null, "not while the event runs");
+    await db.transaction((tx) => voidRoomResources(tx, m1, new Date(NOW)));
+    // A plan the room skipped (it came too late).
+    const k2 = t3[1]!.key;
+    const m2 = await room(k2);
+    const e2 = await eventRow(k2);
+    await commit(e2, k2);
+    assert.equal((await eventState(db, { kind: "res_state", eventId: e2, matchId: m2, state: "skipped" }, NOW)).status, "ok");
+    // A plan whose room ended before it started.
+    const k3 = t3[2]!.key;
+    const m3 = await room(k3);
+    const e3 = await eventRow(k3);
+    await commit(e3, k3);
+    await db.execute(sql`update world_events set match_id = ${m3}::uuid where id = ${e3}::uuid`);
+    await applyEnd(db, { matchId: m3, mapId: L.byKey.get(k3)!.mapId as never, matchSeed: 7, startedAt: NOW - HOUR, endedAt: NOW, participants: [], leftOnMap: [], minted: [], entries: [] }, new Date(NOW));
+    for (const [ev, key, why] of [[e1, k1, "crash"], [e2, k2, "skipped"], [e3, k3, "never_ran"]] as const) {
+      const r = (await eventResult(db, ev))!;
+      assert.equal(r.state, "VOID", why);
+      assert.equal(r.endState, why);
+      assert.ok(r.seed, `${why}: r is revealed`);
+      assert.equal(createHash("sha256").update(Buffer.from(r.seed!, "hex")).digest("hex"), r.seedHash, `${why}: sha256(r) = seed_hash`);
+      const col = await db.execute<{ seed: string | null }>(sql`select seed from world_events where id = ${ev}::uuid`);
+      assert.equal(col.rows[0]!.seed, r.seed, `${why}: written at the VOID, not left for the sweep`);
+    }
+    // An older VOID row without r (written before this change) is revealed on read.
+    await db.execute(sql`update world_events set seed = null where id = ${e2}::uuid`);
+    assert.equal((await eventResult(db, e2))!.seed, planSeed(W, k2, cycleOf(k2)).toString("hex"));
+    // A planned event keeps it secret.
+    const k4 = t3[3]!.key;
+    const e4 = await eventRow(k4);
+    assert.equal((await eventResult(db, e4))!.seed, null);
+  });
 });
 
 // ---------------------------------------------------------------- DONE, donations, points
@@ -583,6 +633,11 @@ describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
     const ev = await eventRow(T3.key);
     const c = await crew("DBL", 3, m, T3.key);
     await carry(ev, m, c, 0, 1, 5);
+    // The window reads its own state (GET /api/guild/base/donate): the member's 5 barrels, all counting for points.
+    const win = (await donateWindow(db, c.members[0]!, NOW))!;
+    assert.deepEqual(win.rows.map((r) => [r.resource, r.units, r.counted, r.baseOnly]), [["oil", 5, 5, 0]]);
+    assert.ok(win.pending);
+    assert.equal(await donateWindow(db, await user(), NOW), null, "no guild: no window");
     const req = rid();
     const [a, b] = await Promise.all([
       donate(db, c.members[0]!, { requestId: req, resource: "oil", units: 5 }, NOW),
@@ -596,6 +651,7 @@ describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
     assert.equal(again.ok, false);
     assert.equal(!again.ok && again.code, "nothing_to_donate");
     assert.deepEqual(await units(ev), { donated: 5 });
+    assert.deepEqual((await donateWindow(db, c.members[0]!, NOW))!.rows, [], "nothing left to donate");
   });
 
   test("trophies: half of P-4, no contest multiplier, ≤ TROPHY_DAILY_MAX a guild a UTC day", async () => {

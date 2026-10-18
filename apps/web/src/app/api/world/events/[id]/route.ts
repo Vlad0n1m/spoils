@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * GET /api/world/events/<id> (public, HW §9.2): one event's result — state, units by state of the book, the sides'
- * tags with their units and `contested`, the planner's inputs, seed_hash and, after DONE, r (sha256(r) = seed_hash:
+ * tags with their units and `contested`, the planner's inputs, seed_hash and, after DONE or VOID, r (sha256(r) = seed_hash:
  * anyone can re-run the plan). No account ids.
  */
 export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {

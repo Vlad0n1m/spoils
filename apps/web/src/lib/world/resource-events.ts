@@ -294,10 +294,12 @@ export async function endRoomResources(tx: Tx, matchId: string, expired: Readonl
     update resource_units set state = 'destroyed', end_reason = 'mia', match_id = null, updated_at = ${now}
     where state = 'in_raid' and match_id = ${matchId}::uuid`);
   // The room's plan that never started (the room ended first, no unit minted): VOID now, not at the sweep.
-  await tx.execute(sql`
+  const never = await tx.execute<VoidedRow>(sql`
     update world_events set state = 'VOID', end_state = 'never_ran', done_at = ${now}
     where match_id = ${matchId}::uuid and state in ('PLANNED', 'ANNOUNCED')
-      and not exists (select 1 from resource_units u where u.event_id = world_events.id)`);
+      and not exists (select 1 from resource_units u where u.event_id = world_events.id)
+    returning ${VOIDED_COLS}`);
+  await revealVoided(tx, never.rows);
   return { expired: ex, mia: mia.rowCount ?? 0 };
 }
 
@@ -331,15 +333,32 @@ export async function sweepStuckEvents(db: Db, now: number, limit = 200): Promis
 /** world_events.minted of an event that ends VOID: the book's count (HW §9.9: minted = count(*) of its units), ≤ cap. */
 const MINTED_FROM_BOOK = sql`minted = least(cap, (select count(*)::int from resource_units u where u.event_id = world_events.id))`;
 
+/** What an UPDATE that voids events returns, to reveal their r (revealVoided). */
+type VoidedRow = { id: string; world_id: string; tile_key: string; tile_cycle: number };
+const VOIDED_COLS = sql`id::text as id, world_id, tile_key, tile_cycle`;
+
+/**
+ * HW §9.12–§9.13: r is revealed after DONE or VOID. Every path that voids an event (a room crash, a plan the room skipped,
+ * a plan that never ran before its room ended) writes r at once, as DONE does; the sweep still reveals any VOID left
+ * without it (an older row).
+ */
+async function revealVoided(q: Q, rows: readonly VoidedRow[]): Promise<void> {
+  for (const e of rows) {
+    await q.execute(sql`update world_events set seed = ${revealSeed(e.world_id, e.tile_key, Number(e.tile_cycle))} where id = ${e.id}::uuid and seed is null`);
+  }
+}
+
 /** A room that crashed (void-orphans): its units → void; its event → VOID (units in other rooms and stashes stay). */
 export async function voidRoomResources(tx: Tx, matchId: string, now: Date): Promise<{ units: number; events: number }> {
   const u = await tx.execute(sql`
     update resource_units set state = 'void', end_reason = 'void', match_id = null, updated_at = ${now}
     where state = 'in_raid' and match_id = ${matchId}::uuid`);
-  const e = await tx.execute(sql`
+  const e = await tx.execute<VoidedRow>(sql`
     update world_events set state = 'VOID', end_state = 'crash', done_at = ${now}, ${MINTED_FROM_BOOK}
-    where match_id = ${matchId}::uuid and state not in ('DONE', 'VOID')`);
-  return { units: u.rowCount ?? 0, events: e.rowCount ?? 0 };
+    where match_id = ${matchId}::uuid and state not in ('DONE', 'VOID')
+    returning ${VOIDED_COLS}`);
+  await revealVoided(tx, e.rows);
+  return { units: u.rowCount ?? 0, events: e.rows.length };
 }
 
 /** Units of a session voided in room `matchId` (a corrupt hop, HW §7.6 step 8) → void. */
@@ -363,9 +382,11 @@ export async function eventState(db: Db, r: ResStateReport, now: number = Date.n
   const world = await roomWorld(db, r.matchId);
   if (!ev || !world || world !== ev.worldId) return { status: "unknown_event" };
   if (r.state === "skipped") {
-    await db.execute(sql`
+    const v = await db.execute<VoidedRow>(sql`
       update world_events set state = 'VOID', end_state = 'skipped', done_at = ${new Date(now)}
-      where id = ${ev.id}::uuid and state in ('PLANNED', 'ANNOUNCED')`);
+      where id = ${ev.id}::uuid and state in ('PLANNED', 'ANNOUNCED')
+      returning ${VOIDED_COLS}`);
+    await revealVoided(db, v.rows);
   } else {
     await db.execute(sql`
       update world_events set match_id = coalesce(match_id, ${r.matchId}::uuid), state = 'ACTIVE'
@@ -472,7 +493,7 @@ export async function finishEvent(db: Db, req: EventSummaryRequest, now: number 
 
 // ---------------------------------------------------------------- reads
 
-/** GET /api/world/events/<id>: the event's result and, after DONE, its revealed r (HW §9.2). */
+/** GET /api/world/events/<id>: the event's result and, after DONE or VOID, its revealed r (HW §9.2, §9.12). */
 export interface WorldEventResultDto {
   id: string;
   worldId: string;
@@ -487,7 +508,7 @@ export interface WorldEventResultDto {
   cap: number;
   minted: number;
   seedHash: string;
-  /** r (hex), only after DONE; sha256(r) = seedHash. */
+  /** r (hex), only after DONE or VOID (HW §9.12–§9.13); sha256(r) = seedHash. */
   seed: string | null;
   /** The planner's inputs (H, Gd, the budgets) — enough to re-run decidePlan with r. */
   plan: Record<string, unknown> | null;
@@ -506,7 +527,10 @@ export async function eventResult(db: Q, id: string): Promise<WorldEventResultDt
     select g.tag, p.units, p.contested from world_event_participants p left join guilds g on g.id = p.guild_id
     where p.event_id = ${id}::uuid order by p.units desc, p.side`);
   const summary = (x.summary as Record<string, unknown> | null) ?? {};
-  const done = x.state === "DONE";
+  // r is public once the event is over for good: DONE, or VOID (an older VOID row without it is revealed on read).
+  const seed = x.state === "DONE" ? ((x.seed as string | null) ?? null)
+    : x.state === "VOID" ? ((x.seed as string | null) ?? revealSeed(String(x.world_id), String(x.tile_key), Number(x.tile_cycle)))
+    : null;
   return {
     id: String(x.id).toLowerCase(),
     worldId: String(x.world_id),
@@ -521,7 +545,7 @@ export async function eventResult(db: Q, id: string): Promise<WorldEventResultDt
     cap: Number(x.cap),
     minted: Number(x.minted),
     seedHash: String(x.seed_hash),
-    seed: done ? ((x.seed as string | null) ?? null) : null,
+    seed,
     plan: (summary.plan as Record<string, unknown> | undefined) ?? null,
     units: Object.fromEntries(units.rows.map((u) => [u.state, Number(u.n)])),
     // Solo sides have no guild: only the tag of a guild side is public.

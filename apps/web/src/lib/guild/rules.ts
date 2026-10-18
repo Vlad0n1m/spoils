@@ -306,6 +306,4 @@ export const GUILD_ERR: Readonly<Record<GuildErrCode, { status: number; message:
   print_workshop: { status: 409, message: "The base's workshop can't print that skin yet." },
   print_fee: { status: 409, message: printDenyLabel("fee") },
   print_owned: { status: 409, message: printDenyLabel("owned") },
-  // --- WP-10 (GS B-2): a donation of a resource the stash does not hold.
-  nothing_to_donate: { status: 409, message: "You have none of that resource in your stash." },
 };

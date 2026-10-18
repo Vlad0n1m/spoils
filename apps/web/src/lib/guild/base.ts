@@ -2,8 +2,7 @@
  * The guild base (WP-12; docs/GUILD_SEASON_RULES.md §4, rules book @extract/shared guild-base.ts): its level,
  * its store (BP by resource), the upgrade (B-3), the economy params of B-1 and the Base tab's state
  * (GET /api/guild/base, GuildBaseDto). The ration (B-4, B-5) is ration.ts, the shared storage (B-6)
- * storage.ts; donations (B-2) are WP-10's (lib/guild/donate.ts): they add to guild_base_store, and the tab reads the
- * Donate window's state from there (`donate`).
+ * storage.ts; donations (B-2) are WP-10's (lib/guild/donate.ts) and only add to guild_base_store.
  * The base gives no points, multipliers, seats or combat power (§4.1, §4.7).
  */
 import { sql } from "drizzle-orm";
@@ -49,7 +48,6 @@ import { chatWorld } from "../chat/channels";
 import { postFeed } from "../world/events";
 import { lockLiveGuild, memberRow, runDuePending, systemLine } from "./members";
 import { rationCheck } from "./ration";
-import { donateState } from "./donate";
 import { cosmeticsState, returnDeadOrders } from "./cosmetics";
 import { isOfficer } from "./rules";
 import { depositCandidates, storageRows, storageUsedSlots, takenToday, tenureNow } from "./storage";
@@ -254,8 +252,7 @@ export async function getBaseState(db: Db, me: string, now: number, seasonIn?: S
 
 /**
  * The Base tab's 15 s poll (GET /api/guild/base?poll=1, GuildBasePollDto): the same read without the cosmetics
- * (5 queries), the caller's deposit candidates (2) and the Donate window's state (WP-10: the caller's resource units, 1–3)
- * — they change by the caller's own actions or rarely, and
+ * (5 queries) and the caller's deposit candidates (2) — they change by the caller's own actions or rarely, and
  * the tab keeps its last full read of them (a full read on open, after each action and every 4th poll).
  */
 export async function getBasePoll(db: Db, me: string, now: number, seasonIn?: SeasonInfo): Promise<GuildBasePollDto | null> {
@@ -339,13 +336,10 @@ async function readBase(db: Db, me: string, now: number, season: SeasonInfo, ful
     log: log.rows.map(
       (x): GuildBaseLogDto => ({ at: ms(x.at) ?? 0, kind: x.kind, nickname: x.nickname ?? "", text: logText(x.kind, x.data ?? {}) }),
     ),
-    // WP-10 (GS B-2, P-4): the Donate window's state (lib/guild/donate.ts) — in the full read only (below).
-    donate: null,
   };
   if (!full) return poll;
   return {
     ...poll,
-    donate: await donateState(db, self, m.guildId, now),
     storage: { ...poll.storage, mine: depositDeny === null ? await depositCandidates(db, self) : [] },
     cosmetics: await cosmeticsState(db, m.guildId, self, level, officer, params.scale),
   };

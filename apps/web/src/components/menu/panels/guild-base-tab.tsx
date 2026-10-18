@@ -22,15 +22,15 @@ import { GuildDonate } from "./guild-donate-dialog";
  * the cosmetic slots with the guild's designs (wear, buy for SPOILS — B-7) and the workshop (print a skin
  * for a member: base BP + a SPOILS fee, GS §4.6; payments through PayBox), and the journal the whole guild
  * sees. Every text with a rule number comes from the server, built by the rules book (guild-base.ts); this
- * file types none. The Donate button and its window: guild-donate-dialog.tsx (WP-10). No <form>: buttons only
+ * file types none. WP-10 adds the Donate button (one line, guild-donate-dialog.tsx). No <form>: buttons only
  * (the iDos frame). The base is drawn by its level (lib/hex-art.ts: tent, stockade, fort, bastion) or by the
  * base look the guild wears (slot B-7).
  */
 
 const REFRESH_MS = 15_000;
 /**
- * Polls are light (`?poll=1`: no cosmetics, no deposit list, no Donate state — they change by the viewer's own actions
- * or rarely); every FULL_EVERY-th poll, the tab's opening and each action read everything.
+ * Polls are light (`?poll=1`: no cosmetics, no deposit list — they change by the viewer's own actions or rarely);
+ * every FULL_EVERY-th poll, the tab's opening and each action read everything.
  */
 const FULL_EVERY = 4;
 const BTN =
@@ -123,7 +123,7 @@ export function GuildBaseTab({ run, say }: { run: Run; say?: (r: ActResult) => v
         if (!prev || prev.level !== body.level || prev.myRole !== body.myRole || prev.storage.canDeposit !== body.storage.canDeposit) {
           return load();
         }
-        const next: GuildBaseDto = { ...body, storage: { ...body.storage, mine: prev.storage.mine }, cosmetics: prev.cosmetics, donate: prev.donate };
+        const next: GuildBaseDto = { ...body, storage: { ...body.storage, mine: prev.storage.mine }, cosmetics: prev.cosmetics };
         last.current = next;
         setBase(next);
       } else {
@@ -231,7 +231,7 @@ export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; 
           ))}
         </ul>
         <p className={NOTE}>Store total: {base.totalLabel}. Building takes BP but never points: points come with the donation.</p>
-        <GuildDonate base={base} run={run} reload={load} say={say} />
+        <GuildDonate run={run} reload={load} say={say} />
       </section>
 
       {base.next && (

@@ -245,6 +245,18 @@ export async function donateState(db: Q, userId: string, guildId: string, now: n
   return { rows, pending: donatePendingLabel(pending, deadline) };
 }
 
+/**
+ * GET /api/guild/base/donate: the Donate window's state of the caller (donateState for the caller's guild), or null when
+ * the caller is in no guild. The window reads it itself (guild-donate-dialog.tsx), so the Base tab's read (WP-12) does
+ * not carry it.
+ */
+export async function donateWindow(db: Db, userId: string, now: number): Promise<DonateStateDto | null> {
+  const me = userId.toLowerCase();
+  const m = await memberRow(db, me);
+  if (!m) return null;
+  return donateState(db, me, m.guildId.toLowerCase(), now);
+}
+
 // ---------------------------------------------------------------- POST /api/guild/base/donate
 
 export interface DonateResult {
@@ -256,7 +268,14 @@ export interface DonateResult {
   points: number;
 }
 
-export type DonateOutcome = ({ ok: true } & DonateResult) | { ok: false; code: GuildErrCode };
+/**
+ * A donation's refusal: a guild error (no_guild …) or `nothing_to_donate` — the stash holds none of that resource. The
+ * last one is WP-10's own (the route answers it 409 with DONATE_ERR), so the guild's error table (WP-12) is not touched.
+ */
+export type DonateErrCode = GuildErrCode | "nothing_to_donate";
+export const DONATE_ERR = { nothing_to_donate: { status: 409, message: "You have none of that resource in your stash." } } as const;
+
+export type DonateOutcome = ({ ok: true } & DonateResult) | { ok: false; code: DonateErrCode };
 
 /** pg_advisory_xact_lock namespace of a member's donations (the trophy cap uses 727_110). */
 const DONATE_LOCK = 727_111;
