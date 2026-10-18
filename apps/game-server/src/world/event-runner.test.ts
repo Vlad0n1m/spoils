@@ -142,12 +142,13 @@ test("applyEventPlans: plans by their room (tile, cycle); a later room gets them
     roomOf: (key: string, cycle: number) => rooms.find((e) => e.key === key && e.cycle === cycle),
   } as unknown as TileDirectory;
   applyEventPlans(dir, [p, other]);
-  assert.equal(r.match.resEvents.plan, null, "no room yet");
+  const planOf = () => r.match.resEvents.plan;
+  assert.equal(planOf(), null, "no room yet");
   rooms = [{ key: T3, cycle: CYCLE, room: r }];
   // The next poll comes after the skip line: the plan was first seen 10 min ahead, so it still runs.
   (dir as unknown as { current: () => WorldAssignment }).current = () => ({ serverTime: p.startsAt - 30_000 }) as WorldAssignment;
   applyEventPlans(dir, [p, other]);
-  assert.equal(r.match.resEvents.plan?.id, p.id);
+  assert.equal(planOf()?.id, p.id);
 });
 
 test("the post queue keeps the order (a summary never overtakes its mints), buffers while W is away, drops past the buffer", async () => {
