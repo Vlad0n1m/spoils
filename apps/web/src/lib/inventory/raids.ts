@@ -1147,9 +1147,15 @@ export async function applyEnd(db: Db, report: MatchEndReport, now = new Date())
       console.warn(`[raids/end] ${report.matchId}: live match reported ${report.minted.length} minted uniques (ignored)`);
     }
 
-    // WP-8: the hops committed into this room are locked before any entry — the order of an arrive (hop → entry), so an
-    // arrive racing this end waits or goes first, never deadlocks with it.
-    await tx.execute(sql`select hop_id from raid_hops where to_match = ${report.matchId} and state = 'committed' order by hop_id for update`);
+    // WP-8: every open hop of this room — committed into it, reserved or committed out of it — is locked before any entry,
+    // in one statement in hop_id order (rows are locked in the ORDER BY's order). An arrive (hop → entry) racing this end
+    // waits or goes first; and two rooms with crossing committed hops (A→B and B→A) ending at once lock the hops they share
+    // in the same order, instead of each taking «into me» first and «out of me» after it — that order could deadlock the
+    // two ends (plan §5 п. 571). settleHopsAtEnd and closeHopsInto then find their rows already held.
+    await tx.execute(sql`
+      select hop_id from raid_hops
+      where (to_match = ${report.matchId} and state = 'committed') or (from_match = ${report.matchId} and state in ('reserved', 'committed'))
+      order by hop_id for update`);
     // WP-8 (HW §7.6 «Конец комнаты с хопами в полёте»): the room never waits for its hops — W decides each one here.
     const hops = await settleHopsAtEnd(tx, report, now);
 
@@ -1650,6 +1656,12 @@ export async function voidOrphans(db: Db, boot: GameServerBoot, now = new Date()
 }
 
 async function voidRaidTx(tx: Tx, matchId: string, now: Date): Promise<void> {
+  // WP-8: the room's open hops first, in one statement in hop_id order — the lock order of applyEnd (room → hops →
+  // entries / items), so a void and an end of two rooms with crossing hops never deadlock (plan §5 п. 571).
+  await tx.execute(sql`
+    select hop_id from raid_hops
+    where (to_match = ${matchId} and state = 'committed') or (from_match = ${matchId} and state in ('reserved', 'committed'))
+    order by hop_id for update`);
   // Every item of the raid in one batch of moves (docs/DB_REVIEW.md), not two statements per item.
   const moves = (await lockMatchItems(tx, matchId)).map((it): PlannedMove =>
     it.loadoutId && it.ownerId

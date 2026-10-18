@@ -723,6 +723,33 @@ describe("a hop committed into a room that ends or is voided closes with it (pla
     const x = await db.execute<{ n: number }>(sql`select count(*)::int as n from raid_exits where entry_id = ${e}`);
     assert.equal(x.rows[0]!.n, 0, "no MIA exit");
   });
+
+  for (const how of ["end", "void", "corrupt"] as const) {
+    test(`a still-frozen A's late commit retry and abort of a hop closed by B's ${how} answer \`settled\` (plan §5 п. 570): never a ticket, nothing moves again`, async () => {
+      const { a, b } = await world();
+      const p = await player();
+      const e = await enter(p, a);
+      const h = await hop(p, e, a, b, 0, undefined, NOW, false);
+      const s = snap(p, { hopId: h.hopId, entryId: e, legNo: 0, from: a, fromSlot: slot(A, B) });
+      if (how === "end") await applyEnd(db, endOf(b, { entries: [] }));
+      else if (how === "void") {
+        await db.execute(sql`update raids set server_id = 'eu1-h6', instance_id = 'inst-1', started = true where match_id = ${b.matchId}`);
+        assert.deepEqual((await voidOrphans(db, { serverId: "eu1-h6", instanceId: "inst-2", bootedAt: NOW })).voided, [b.matchId]);
+      } else assert.equal((await corruptHop(db, { hopId: h.hopId, matchId: b.matchId, reason: "items_hash" }, NOW + 5_000)).status, "voided");
+      const reason = { end: "mia_unarrived", void: "room_void", corrupt: "corrupt" }[how];
+      const row = await hopRow(h.hopId);
+      assert.deepEqual({ state: row.state, reason: row.reason }, { state: "arrived", reason });
+      const c = await commitHop(db, { hopId: h.hopId, snapshot: s }, NOW + 6_000);
+      assert.deepEqual({ code: c.status, res: c.res }, { code: 200, res: { status: "settled", reason } });
+      assert.deepEqual(await abortHop(db, { hopId: h.hopId, entryId: e, fromMatch: a.matchId }, NOW + 7_000), { status: "settled", reason });
+      const ev = await db.execute<{ n: number }>(sql`select count(*)::int as n from item_events where ref_id = ${h.hopId} and reason = 'hop'`);
+      assert.equal(ev.rows[0]!.n, 3, "the gear moved once, at the commit");
+      assert.notEqual((await entryRow(e)).status, "active", "settled in B");
+      for (const id of [p.rifle, p.armor, p.bp]) assert.equal((await itemRow(id)).state, how === "end" ? "destroyed" : "in_stash", `${how}: ${id}`);
+      const endA = await applyEnd(db, endOf(a, { entries: [e] }));
+      assert.equal(endA.transit, undefined, "A's end hands out no ticket either");
+    });
+  }
 });
 
 describe("rejoin by the hop's state (HW §7.6 step 10)", () => {
@@ -1215,6 +1242,50 @@ describe("lock order (plan §5 decision 541)", () => {
       void b;
     }
   });
+
+  test("two rooms with crossing committed hops (A→B and B→A, neither arrived) end at the same moment: both ends apply, never a deadlock (plan §5 п. 571)", async () => {
+    for (let i = 0; i < 3; i++) {
+      await resetDb(db);
+      const { a, b } = await world();
+      const p = await player();
+      const q = await player();
+      const ep = await enter(p, a);
+      const eq = await enter(q, b);
+      const x = await hop(p, ep, a, b, 0, undefined, NOW, false);
+      const y = await hop(q, eq, b, a, 0, undefined, NOW, false);
+      // The worst interleaving, forced: a third session holds both hops while the two ends start, so each end is parked on
+      // its first hop lock; then both go at once. Locking «into me» first and «out of me» after it (the order before п. 571),
+      // each end then holds the hop the other one waits for — Postgres kills one with «deadlock detected».
+      const blocker = await pool.connect();
+      try {
+        await blocker.query("begin");
+        await blocker.query("select hop_id from raid_hops where hop_id = any($1::uuid[]) for update", [[x.hopId, y.hopId]]);
+        const ends = Promise.allSettled([applyEnd(db, endOf(a, { entries: [] })), applyEnd(db, endOf(b, { entries: [] }))]);
+        for (let k = 0; k < 500; k++) {
+          // Both ends parked on a lock the blocker holds (pg_locks: a waiting request of each backend).
+          const w = await blocker.query<{ n: number }>(`
+            select count(distinct l.pid)::int as n from pg_locks l join pg_stat_activity s on s.pid = l.pid
+            where not l.granted and l.locktype in ('transactionid', 'tuple') and s.datname = current_database() and l.pid <> pg_backend_pid()`);
+          if (Number(w.rows[0]!.n) >= 2) break;
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        await blocker.query("commit");
+        const [ra, rb] = await ends;
+        assert.equal(ra.status, "fulfilled", ra.status === "rejected" ? String(ra.reason) : "");
+        assert.equal(rb.status, "fulfilled", rb.status === "rejected" ? String(rb.reason) : "");
+        const endA = (ra as PromiseFulfilledResult<Awaited<ReturnType<typeof applyEnd>>>).value;
+        const endB = (rb as PromiseFulfilledResult<Awaited<ReturnType<typeof applyEnd>>>).value;
+        assert.deepEqual([endA.status, endB.status], ["applied", "applied"]);
+      } finally {
+        blocker.release();
+      }
+      // Each session was committed into the other room and never arrived: MIA there; both hops closed with it.
+      assert.equal((await entryRow(ep)).status, "exited");
+      assert.equal((await entryRow(eq)).status, "exited");
+      for (const h of [x, y]) assert.equal(await hopState(h.hopId), "arrived");
+      for (const id of [p.rifle, p.armor, p.bp, q.rifle, q.armor, q.bp]) assert.equal((await itemRow(id)).state, "destroyed");
+    }
+  });
 });
 
 describe("the world feed at the exit (HW §11.1)", () => {
@@ -1359,5 +1430,29 @@ describe("the snapshot's wire shape (report-schemas)", () => {
     assert.equal((ok.data as TransitSnapshot).dropId, s1.dropId);
     assert.equal(transitSnapshotSchema.safeParse({ ...s1, xp: { ...s1.xp, raidXp: -1 } }).success, false);
     assert.equal(transitSnapshotSchema.safeParse({ ...s1, xp: { ...s1.xp, extra: 1 } }).success, false);
+  });
+
+  test("a tile key's ref and the junk find marks cross as they are (plan WP-8 «От WP-7», HW §7.5); a malformed ref or foundQty above qty is refused", async () => {
+    const { a, b } = await world();
+    const p = await player();
+    const e = await enter(p, a);
+    const ref = `${B}@${b.cycle}#0`;
+    const items: TransitItem[] = [
+      ...gear(p),
+      { key: "p1", def: "key_t2", qty: 1, rarity: 1, dur: 0, origin: "store", ref },
+      { key: "p2", def: "junk_bolts", qty: 4, rarity: 0, dur: 0, origin: "store", foundQty: 3 },
+    ];
+    const { hopId } = await reserve(p, e, a, B);
+    const s = snap(p, { hopId, entryId: e, legNo: 0, from: a, fromSlot: slot(A, B), items });
+    assert.ok(transitSnapshotSchema.safeParse(s).success);
+    for (const bad of [{ ...items[4]!, ref: "1,0@x#0" }, { ...items[4]!, ref: "a".repeat(40) }, { ...items[5]!, foundQty: 5 }]) {
+      assert.equal(transitSnapshotSchema.safeParse({ ...s, items: [...gear(p), bad] }).success, false, JSON.stringify(bad));
+    }
+    assert.equal((await commitHop(db, { hopId, snapshot: s }, NOW + 3_000)).status, 200);
+    const got = await arriveHop(db, { hopId, matchId: b.matchId, by: "client" }, NOW + 4_000);
+    assert.equal(got.res.status, "arrived");
+    const back = got.res.status === "arrived" ? got.res.snapshot.items : [];
+    assert.equal(back.find((i) => i.def === "key_t2")?.ref, ref);
+    assert.equal(back.find((i) => i.def === "junk_bolts")?.foundQty, 3);
   });
 });

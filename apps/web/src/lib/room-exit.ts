@@ -129,6 +129,15 @@ export function describeRoomExit(code: number | undefined, reason?: string, opts
     };
   }
   if (code === CLOSE_CODES.NOT_IN_WORLD || r === "not_in_world") {
+    // Hex hop (WP-8, plan §5 п. 570): the map the raider was crossing into closed before the arrival; the raid settled there.
+    if (detail === "crossing_closed") {
+      return {
+        code: "crossing_closed",
+        title: "The crossing closed",
+        message: "The map you were crossing into closed before you got there. Your raid has been settled.",
+        action: "back",
+      };
+    }
     return {
       code: "not_in_world",
       title: "You're not on this map",

@@ -29,6 +29,7 @@ import {
   type TransitSnapshot,
   HOP,
   PARTY,
+  TILE_KEY_REF_RE,
 } from "@extract/shared";
 
 /**
@@ -368,8 +369,11 @@ const transitItemSchema = z
     foundTier: tier.optional(),
     foundAtMs: roomMs.optional(),
     foundQty: z.number().int().min(0).max(10_000).optional(),
+    // A tile key's `<tileKey>@<tileCycle>#<lockId>` (plan WP-8 «От WP-7»): W keeps it as is, B's lock checks it.
+    ref: z.string().max(32).regex(TILE_KEY_REF_RE).optional(),
   })
-  .strict();
+  .strict()
+  .refine((i) => i.foundQty === undefined || i.foundQty <= i.qty, { message: "foundQty above qty" });
 const transitResSchema = z
   .object({
     ev: z.string().min(1).max(64),

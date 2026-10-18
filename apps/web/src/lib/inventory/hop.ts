@@ -35,6 +35,7 @@ import {
   arriveVerdict,
   commitVerdict,
   gateKitCents,
+  hopClosedReason,
   hexLayout,
   itemDef,
   itemsHashOf,
@@ -56,6 +57,7 @@ import {
   type HopCommitResponse,
   type HopCommitted,
   type HopRefusal,
+  type HopSettled,
   type HopReserveRequest,
   type HopReserveResponse,
   type HopRoute,
@@ -488,8 +490,10 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
     const rooms = await lockRooms(tx, [p.from_match, ...(p.to_match ? [p.to_match] : [])]);
     const hop = await lockHop(tx, req.hopId);
     if (!hop || hop.from_match !== p.from_match || hop.to_match !== p.to_match) return refused("unknown_hop");
-    const v = commitVerdict({ state: hop.state, reservedAt: ms(hop.reserved_at) }, now);
+    const v = commitVerdict({ state: hop.state, reservedAt: ms(hop.reserved_at), reason: hop.reason ?? null }, now);
     if (v === "replay") return { res: withFreshTicket(hop.response!), status: 200 };
+    // Committed, then closed with B before the arrival (plan §5 п. 570): settled there — no ticket into a room that is gone.
+    if (v === "settled") return { res: settledOf(hop), status: 200 };
     if (v === "expire") {
       await expireHopTx(tx, hop, "ttl", now);
       return refused("expired");
@@ -730,16 +734,27 @@ export async function insertLegBossHits(
 // ============================================================================ abort
 
 /**
+ * The answer for a hop W committed and then closed before B placed the session (hopClosedReason: B's end or void, a
+ * corrupt snapshot; plan §5 п. 563, 568, 570): what the raider carried moved to B at the commit and was settled there, so
+ * A lets the runtime go without a ticket (a late commit retry or abort of a still-frozen A).
+ */
+function settledOf(hop: Pick<HopRow, "state" | "reason">): HopSettled {
+  return { status: "settled", reason: hopClosedReason({ state: hop.state, reason: hop.reason ?? null }) ?? "room_end" };
+}
+
+/**
  * POST /api/raids/hop/abort (HW §7.6 step 6) under the hop's lock: reserved → aborted (claims dropped); aborted /
  * expired → `aborted` again; committed / arrived → the commit's answer (A moves the raider to B instead of
- * unfreezing). An abort of a reserve W never saw leaves a tombstone, so that reserve is refused if it lands late.
+ * unfreezing) — or `settled` when the committed hop closed with B before the arrival (п. 570). An abort of a reserve W
+ * never saw leaves a tombstone, so that reserve is refused if it lands late.
  */
 export async function abortHop(db: Db, req: HopAbortRequest, now: number): Promise<HopAbortResponse> {
   if (!isUuid(req.hopId)) return { status: "aborted" };
   return db.transaction(async (tx) => {
     const hop = await lockHop(tx, req.hopId);
-    const v = abortVerdict(hop);
+    const v = abortVerdict(hop ? { state: hop.state, reason: hop.reason ?? null } : null);
     if (v === "replay") return withFreshTicket(hop!.response!);
+    if (v === "settled") return settledOf(hop!);
     if (v === "aborted") return { status: "aborted" } as const;
     if (v === "abort") {
       await tx.execute(sql`
@@ -761,7 +776,9 @@ export async function abortHop(db: Db, req: HopAbortRequest, now: number): Promi
       await tx.execute(sql`update raid_hops set state = 'aborted', closed_at = ${new Date(now)}, reason = 'abort' where hop_id = ${req.hopId}`);
       await dropHopClaims(tx, again);
     }
-    if (again && (again.state === "committed" || again.state === "arrived")) return withFreshTicket(again.response!);
+    const late = again ? abortVerdict({ state: again.state, reason: again.reason ?? null }) : "aborted";
+    if (late === "replay") return withFreshTicket(again!.response!);
+    if (late === "settled") return settledOf(again!);
     return { status: "aborted" } as const;
   });
 }

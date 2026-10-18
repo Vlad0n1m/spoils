@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CLOSE_CODES, WORLD_JOIN_ERR } from "@extract/shared";
+import { CLOSE_CODES, HOP_CROSSING_CLOSED, WORLD_JOIN_ERR } from "@extract/shared";
 import { describeJoinFailure, describeRoomExit, errorCodeAndReason, splitJoinError } from "./room-exit";
 import { ROOM_ATTACH_TIMEOUT } from "./room-join";
 
@@ -57,6 +57,11 @@ describe("describeRoomExit", () => {
 
   it("NOT_IN_WORLD replaces the old roster kick; JOINED_ELSEWHERE still explains the other tab", () => {
     assert.equal(describeRoomExit(CLOSE_CODES.NOT_IN_WORLD)?.code, "not_in_world");
+    // Hex hop (plan §5 п. 570): the hop W closed with room B before the arrival.
+    const crossing = describeRoomExit(CLOSE_CODES.NOT_IN_WORLD, HOP_CROSSING_CLOSED);
+    assert.equal(crossing?.code, "crossing_closed");
+    assert.equal(crossing?.action, "back");
+    assert.equal(describeRoomExit(CLOSE_CODES.NOT_IN_WORLD, "not_in_world")?.code, "not_in_world");
     assert.equal(describeRoomExit(CLOSE_CODES.NOT_IN_WORLD)?.action, "back");
     assert.equal(describeRoomExit(CLOSE_CODES.JOINED_ELSEWHERE)?.title, "You joined from another tab");
   });
