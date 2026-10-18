@@ -1,5 +1,7 @@
 // Boot check of the web container (apps/web/Dockerfile runs it before `node apps/web/server.js`).
-// Mirrors productionEnvProblems + the core schema of apps/web/src/lib/env.ts: keep them in sync.
+// Mirrors productionEnvProblems + the core schema of apps/web/src/lib/env.ts: keep them in sync. Also the
+// deploy's own contracts: the replay disk (WP-13), the chat's direct DSN (WP-14) and the game server base
+// URLs of the hex world (host paths, HW §5.4).
 // Prints variable names only, never values. Exit 1 makes the container refuse to start.
 // Tests: deploy/scripts/web-preflight.test.mjs.
 import { accessSync, constants, mkdirSync } from "node:fs";
@@ -54,10 +56,62 @@ if (replayDir) {
   warnings.push("REPLAY_DISK_BUDGET_GB is set but REPLAY_DIR is not: replay chunks stay in the database, the budget is not used");
 }
 
-// Direct DSN of the chat's LISTEN client (HW §11.2; docker-compose.yml). Nothing reads it yet (WP-14);
-// only its form is checked so a typo does not wait for the chat to surface.
-if (set("DATABASE_DIRECT_URL") && !/^postgres(ql)?:\/\/\S+$/.test(env.DATABASE_DIRECT_URL.trim())) {
-  problems.push("DATABASE_DIRECT_URL is not a postgres:// URL");
+// Direct DSN of the chat's LISTEN client (HW §11.2; lib/chat/bus.ts, WP-14): LISTEN does not work through
+// PgBouncer in transaction mode. docker-compose.yml always sets it; production requires it, so a deploy
+// without compose cannot silently LISTEN over a pooled DATABASE_URL (the chat would stop pushing lines).
+if (set("DATABASE_DIRECT_URL")) {
+  if (!/^postgres(ql)?:\/\/\S+$/.test(env.DATABASE_DIRECT_URL.trim())) problems.push("DATABASE_DIRECT_URL is not a postgres:// URL");
+} else if (production) {
+  problems.push("DATABASE_DIRECT_URL is required in production (the chat's LISTEN connection, never through PgBouncer; docker-compose.yml sets it)");
+}
+
+/**
+ * A Colyseus base URL of /api/game-server (lib/game-server-pick.ts): the client joins `${base}${hostPath}`
+ * (lib/colyseus.ts hostUrl; hostPath /h1 … /h4b from raids.host_path, HW §5.4), so the base is a bare
+ * ws(s):// origin. A path in it doubles (…/h1/h2) and reaches no host: deploy/nginx/spoils.conf serves
+ * the hosts at /hN/ of game.<domain>. Returns the problem, or null.
+ */
+function gameBaseProblem(name, raw) {
+  let u;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return `${name} is not a URL`;
+  }
+  if (u.protocol !== "ws:" && u.protocol !== "wss:") return `${name} must be a ws:// or wss:// URL`;
+  if (u.pathname !== "/" && u.pathname !== "") return `${name} must be the bare game server origin (wss://game.<domain>): the client adds the host path /h1…/h4b itself`;
+  if (u.search || u.hash || u.username || u.password) return `${name} must be the bare game server origin (no query, fragment or credentials)`;
+  return null;
+}
+const localHost = (raw) => /^wss?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(raw.trim());
+const gameBases = [];
+if (set("NEXT_PUBLIC_GAME_SERVER_URL")) gameBases.push(["NEXT_PUBLIC_GAME_SERVER_URL", env.NEXT_PUBLIC_GAME_SERVER_URL]);
+for (const name of ["GAME_SERVER_URL_BY_WORLD", "GAME_SERVER_URL_BY_COUNTRY"]) {
+  if (!set(name)) continue;
+  let map;
+  try {
+    map = JSON.parse(env[name]);
+  } catch {
+    map = null;
+  }
+  if (!map || typeof map !== "object" || Array.isArray(map)) {
+    // /api/game-server reads a broken map as empty: every player would get the default address.
+    (production ? problems : warnings).push(`${name} is not a JSON object {"<key>": "wss://…"}`);
+    continue;
+  }
+  for (const [k, v] of Object.entries(map)) {
+    if (typeof v === "string") gameBases.push([`${name}.${k}`, v]);
+  }
+}
+if (production && !set("NEXT_PUBLIC_GAME_SERVER_URL")) {
+  warnings.push("NEXT_PUBLIC_GAME_SERVER_URL is unset: unless the image was built with it, clients connect to ws://localhost:2567 (set wss://game.<domain> and rebuild)");
+}
+for (const [name, raw] of gameBases) {
+  const p = gameBaseProblem(name, raw);
+  if (p) (production ? problems : warnings).push(p);
+  else if (production && raw.trim().startsWith("ws://") && !localHost(raw)) {
+    warnings.push(`${name} is ws:// on a public host: a page served over https cannot open it (use wss://)`);
+  }
 }
 
 if (production) {
