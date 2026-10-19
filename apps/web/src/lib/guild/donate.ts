@@ -115,8 +115,12 @@ const UNIT_COLS = sql`u.event_id, u.seq, u.def, u.w, u.world_id, u.mint_guild, u
  * P-5: the kill of a corpse_kill unit passes the P-7 victim requirements — a pvp_kills row of that killer and the
  * victim's session (`kid`), ranked, the victim's session guild another guild ≥ 72 h old with ≥ LEGIT_MIN_POINTS non-PvP
  * points over the 7 days before the kill, and the victim's stake ≥ pvpVictimStakeMin of the tier.
+ * `pending` — no pvp_kills row yet while the killer is still in a session that began before the unit's extract: the row
+ * is written at the killer's own exit (raids.ts recordPvpKills), so a carrier who walked out first and donated must not
+ * lose the trophy for good — its points wait for that exit (scoreDonationEvent defers, the resource-score sweep retries).
  */
-async function killCounts(q: Q, tk: string | null, kid: string | null, tg: string | null): Promise<boolean> {
+type KillVerdict = boolean | "pending";
+async function killCounts(q: Q, tk: string | null, kid: string | null, tg: string | null, extractedAt: number | null): Promise<KillVerdict> {
   if (!tk || !kid || !/^[0-9a-f-]{36}$/i.test(kid) || !/^[0-9a-f-]{36}$/i.test(tk)) return false;
   const p = SEASON_RULES.PVP;
   const r = await q.execute<{ ranked: boolean; victim_guild_id: string | null; stake: number | null; tier: number | null; at: Date | string; created_at: Date | string | null }>(sql`
@@ -126,7 +130,13 @@ async function killCounts(q: Q, tk: string | null, kid: string | null, tg: strin
     where k.killer_id = ${tk}::uuid and k.victim_entry_id = ${kid}::uuid
     order by k.id limit 1`);
   const k = r.rows[0];
-  if (!k || !k.ranked || !k.victim_guild_id || k.victim_guild_id.toLowerCase() === tg || !k.created_at) return false;
+  if (!k) {
+    const live = await q.execute(sql`
+      select 1 from raid_entries where user_id = ${tk}::uuid and status = 'active'
+        ${extractedAt !== null ? sql`and created_at <= ${new Date(extractedAt)}` : sql``} limit 1`);
+    return live.rows.length > 0 ? "pending" : false;
+  }
+  if (!k.ranked || !k.victim_guild_id || k.victim_guild_id.toLowerCase() === tg || !k.created_at) return false;
   const at = new Date(k.at).getTime();
   if (!(at - new Date(k.created_at).getTime() >= p.VICTIM_GUILD_MIN_AGE_MS)) return false;
   const tier = (Number(k.tier) >= 1 && Number(k.tier) <= 4 ? Number(k.tier) : 2) as TileTier;
@@ -159,7 +169,15 @@ interface JudgedUnit {
   u: UnitRow;
   d: DonatedUnit;
   season: SeasonInfo;
+  /** Its corpse_kill's pvp_kills row is not written yet (killCounts `pending`): d.killCounts is false meanwhile. */
+  killPending: boolean;
 }
+
+/**
+ * What a unit is shown / ordered as before its facts are all in: an event not yet DONE counts as contested and a
+ * pending kill as counted (shown, not promised: the rows are written once both are known).
+ */
+const hopeful = (j: JudgedUnit): DonatedUnit => ({ ...j.d, contested: decided(j.u.eventState) ? j.d.contested : true, killCounts: j.killPending ? true : j.d.killCounts });
 
 /**
  * The units as unitPoints reads them. Each unit is judged against the season of its own extract (P-4 p. 4: «единица
@@ -169,16 +187,17 @@ interface JudgedUnit {
 async function donatedUnits(q: Q, units: readonly UnitRow[], guildId: string, fallbackAt: number): Promise<JudgedUnit[]> {
   const home = await homeServer(q, guildId);
   const contested = await contestedOf(q, [...new Set(units.map((u) => u.eventId))], guildId);
-  const kills = new Map<string, boolean>();
+  const kills = new Map<string, KillVerdict>();
   const seasons = new Map<number, SeasonInfo>();
   const out: JudgedUnit[] = [];
   for (const u of units) {
-    let kc = false;
+    let kv: KillVerdict = false;
     if (u.acq.includes("corpse_kill")) {
-      const k = `${u.tk}|${u.kid}|${u.tg}`;
-      if (!kills.has(k)) kills.set(k, await killCounts(q, u.tk, u.kid, u.tg));
-      kc = kills.get(k)!;
+      const k = `${u.tk}|${u.kid}|${u.tg}|${u.extractedAt}`;
+      if (!kills.has(k)) kills.set(k, await killCounts(q, u.tk, u.kid, u.tg, u.extractedAt));
+      kv = kills.get(k)!;
     }
+    const kc = kv === true;
     const at = u.extractedAt ?? fallbackAt;
     if (!seasons.has(at)) seasons.set(at, await seasonAt(q, at));
     const season = seasons.get(at)!;
@@ -187,6 +206,7 @@ async function donatedUnits(q: Q, units: readonly UnitRow[], guildId: string, fa
     out.push({
       u,
       season,
+      killPending: kv === "pending",
       d: {
         w: u.w,
         mg: u.mintGuild,
@@ -248,8 +268,9 @@ export async function donateState(db: Q, userId: string, guildId: string, now: n
     if (mine.length === 0) continue;
     let counted = 0;
     for (const j of mine) {
-      // Before DONE the contest is not known: the unit counts at its full value until then (shown, not promised).
-      const pts = unitPoints(decided(j.u.eventState) ? j.d : { ...j.d, contested: true }, { donorId: me, guildId, donorInGuild: true, donatedAt: now });
+      // Before DONE the contest is not known (nor a trophy's kill before the killer's exit): the unit counts at its full
+      // value until then (shown, not promised).
+      const pts = unitPoints(hopeful(j), { donorId: me, guildId, donorInGuild: true, donatedAt: now });
       if (pts.points > 0) {
         counted++;
         pending += pts.points;
@@ -314,6 +335,16 @@ export async function donate(db: Db, userId: string, body: { requestId: string; 
     const seen = await tx.execute<{ id: number; units: number; bp: string | number }>(sql`
       select id, units, bp from guild_donations where user_id = ${me}::uuid and request_id = ${body.requestId}`);
     if (seen.rows[0]) return { ok: true, ...(await donationResult(tx, Number(seen.rows[0].id))) } as const;
+    // P-4 p. 3 «D в G … при донате»: the membership read above, held now. A leave, a kick and a disband take the guild
+    // row FOR UPDATE before they delete the member (guild.ts lockGuild, members.ts): the KEY SHARE lock makes one of
+    // them wait for this donation, or this donation for it — and the membership is read again after the lock (a new
+    // statement sees what that one committed). Never a donation to a guild the donor has just left; the guild row
+    // first, then the store row, as the base upgrade and the disband take them.
+    const live = await tx.execute(sql`select 1 from guilds where id = ${guildId}::uuid and disbanded_at is null for key share`);
+    const held = live.rows.length > 0
+      ? await tx.execute(sql`select 1 from guild_members where user_id = ${me}::uuid and guild_id = ${guildId}::uuid`)
+      : { rows: [] };
+    if (held.rows.length === 0) return { ok: false, code: "no_guild" } as const;
     const r = await tx.execute<Record<string, unknown>>(sql`
       select ${UNIT_COLS} from resource_units u join world_events e on e.id = u.event_id
       where u.owner = ${me}::uuid and u.state = 'in_stash' and u.def = ${resDefId(body.resource)}
@@ -323,7 +354,7 @@ export async function donate(db: Db, userId: string, body: { requestId: string; 
     const judged = await donatedUnits(tx, r.rows.map(unitRow), guildId, now);
     // The scoring units with the nearest deadline first (P-4 «Порядок списания»), then the rest oldest first.
     const scored = (j: (typeof judged)[number]) =>
-      unitPoints(decided(j.u.eventState) ? j.d : { ...j.d, contested: true }, { donorId: me, guildId, donorInGuild: true, donatedAt: now }).points > 0;
+      unitPoints(hopeful(j), { donorId: me, guildId, donorInGuild: true, donatedAt: now }).points > 0;
     const order = judged
       .map((j) => ({ j, s: scored(j) }))
       .sort((a, b) => Number(b.s) - Number(a.s) || (a.s ? a.j.d.deadlineAt - b.j.d.deadlineAt : 0) || (a.j.u.extractedAt ?? 0) - (b.j.u.extractedAt ?? 0) || a.j.u.seq - b.j.u.seq);
@@ -374,7 +405,7 @@ async function donationResult(q: Q, donationId: number): Promise<DonateResult> {
   const at = new Date(row.at).getTime();
   const judged = await donatedUnits(q, units.rows.map(unitRow), row.guild_id.toLowerCase(), at);
   const scoredUnits = judged.filter((j) =>
-    unitPoints(decided(j.u.eventState) ? j.d : { ...j.d, contested: true }, { donorId: row.user_id.toLowerCase(), guildId: row.guild_id.toLowerCase(), donorInGuild: true, donatedAt: at }).points > 0,
+    unitPoints(hopeful(j), { donorId: row.user_id.toLowerCase(), guildId: row.guild_id.toLowerCase(), donorInGuild: true, donatedAt: at }).points > 0,
   ).length;
   return { units: Number(row.units), bp: Number(row.bp), scoredUnits, points: Number(p.rows[0]?.s ?? 0) };
 }
@@ -404,6 +435,9 @@ export async function scoreDonationEvent(tx: Tx, donationId: number, eventId: st
   const units = r.rows.map(unitRow);
   if (units.length === 0 || !decided(units[0]!.eventState)) return 0;
   const judged = await donatedUnits(tx, units, guildId, donatedAt);
+  // P-5: a trophy whose kill is not on record yet (the killer is still in his session) — the pair waits: nothing is
+  // written now (a row would fix 0 for good), the resource-score sweep scores it after the killer's exit.
+  if (judged.some((j) => j.killPending && unitPoints(hopeful(j), { donorId: donor, guildId, donorInGuild: true, donatedAt }).source === "trophy")) return 0;
   // P-4 p. 4: by the season and week of each unit's extract (a unit outside any season writes nothing).
   const weeks = new Map<string, { season: SeasonInfo; at: number; results: Array<{ u: UnitRow; p: UnitPoints }> }>();
   for (const j of judged) {

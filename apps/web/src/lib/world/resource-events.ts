@@ -112,13 +112,30 @@ async function roomWorld(q: Q, matchId: string): Promise<string | null> {
 // ---------------------------------------------------------------- mint
 
 /**
+ * The room of a mint, its key locked (FOR KEY SHARE: applyEnd and the crash void take the raids row FOR UPDATE, so a
+ * mint and the room's end never interleave — whichever comes second sees the other's rows). null — no such room.
+ */
+async function lockMintRoom(q: Q, matchId: string): Promise<{ worldId: string | null; status: string } | null> {
+  if (!uuidRe.test(matchId)) return null;
+  const r = await q.execute<{ world_id: string | null; status: string }>(sql`select world_id, status from raids where match_id = ${matchId}::uuid for key share`);
+  const x = r.rows[0];
+  return x ? { worldId: x.world_id ?? null, status: String(x.status) } : null;
+}
+
+/**
  * POST /api/world/resource-mint: the units a room granted, each by seq (idempotent: a repeat writes nothing). The event
  * must be this room's world's, not void, and the seq ≤ cap; the event takes the room as its match and leaves PLANNED.
+ * A mint that lands after its room ended (the host's mint lane and its end report travel separately, HW §9.12: W was
+ * away, the end report won the race) writes its units as the room's end would have left them — destroyed `mia` (a
+ * settled room) or `void` (a crashed one) — never in_raid in a room that no longer runs. Units the hop or the exit
+ * already carried out have their rows and are not touched (on conflict do nothing).
  */
 export async function mintResources(db: Db, req: ResourceMintRequest, now: number = Date.now()): Promise<ResourceMintResponse> {
   return db.transaction(async (tx) => {
+    // The room's lock first, then the event's (applyEnd / voidRaidTx: the room, then its events — one order, no deadlock).
+    const roomRow = await lockMintRoom(tx, req.matchId);
     const ev = await eventHead(tx, req.eventId, true);
-    const world = await roomWorld(tx, req.matchId);
+    const world = roomRow?.worldId ?? null;
     const res = ev ? eventResource(ev.kind) : null;
     if (!ev || !res || !world || world !== ev.worldId || ev.state === "VOID") return { status: "unknown_event", written: 0 };
     if (ev.matchId && ev.matchId !== req.matchId.toLowerCase()) return { status: "unknown_event", written: 0 };
@@ -140,10 +157,22 @@ export async function mintResources(db: Db, req: ResourceMintRequest, now: numbe
     for (const [userId, seqs] of byUser) {
       await journalUnits(tx, seqs.map((seq) => ({ eventId: ev.id, seq })), { reason: "mint", from: null, to: "in_raid", userId, matchId: req.matchId, ref: req.matchId.toLowerCase() }, new Date(now));
     }
+    if (roomRow && roomRow.status !== "running" && written > 0) {
+      // The room is over: these units stayed in it to its end (anything carried out has its row already).
+      const seqs = [...byUser.values()].flat();
+      const crash = roomRow.status === "voided";
+      const up = await tx.execute<{ event_id: string; seq: number }>(sql`
+        update resource_units set state = ${crash ? "void" : "destroyed"}, end_reason = ${crash ? "void" : "mia"}, match_id = null, updated_at = ${new Date(now)}
+        where event_id = ${ev.id}::uuid and seq = any(${intArr(seqs)}::int[]) and state = 'in_raid' and match_id = ${req.matchId}::uuid
+        returning event_id::text as event_id, seq`);
+      await journalUnits(tx, unitKeys(up.rows), { reason: crash ? "void" : "mia", from: "in_raid", to: crash ? "void" : "destroyed", matchId: req.matchId, ref: req.matchId.toLowerCase() }, new Date(now));
+    }
     await tx.execute(sql`
       update world_events set match_id = coalesce(match_id, ${req.matchId}::uuid),
         state = case when state in ('PLANNED', 'ANNOUNCED') then 'ACTIVE' else state end
       where id = ${ev.id}::uuid`);
+    // An event already DONE keeps minted = its book's rows (HW §9.9, the nightly resource_event_equation).
+    if (ev.state === "DONE" && written > 0) await tx.execute(sql`update world_events set ${MINTED_FROM_BOOK} where id = ${ev.id}::uuid`);
     return { status: "ok", written };
   });
 }
@@ -167,6 +196,9 @@ async function insertMissing(tx: Tx, s: ResStack, worldId: string, set: { state:
     if ((ins.rowCount ?? 0) > 0) out.push(q);
   }
   await journalUnits(tx, out.map((q) => ({ eventId: ev.id, seq: q })), { reason: "mint_late", from: null, to: set.state, userId: s.mu, matchId: set.matchId, ref: (set.ref ?? set.matchId ?? "stash").toLowerCase() }, now);
+  // A unit whose mint post was dropped (older than the host's buffer) reaches the book after the event's DONE: minted
+  // follows the book (HW §9.9 «minted = count(*)», the nightly resource_event_equation).
+  if (out.length > 0 && ev.state === "DONE") await tx.execute(sql`update world_events set ${MINTED_FROM_BOOK} where id = ${ev.id}::uuid`);
   return out;
 }
 
@@ -407,6 +439,8 @@ export async function eventState(db: Db, r: ResStateReport, now: number = Date.n
   const ev = await eventHead(db, r.eventId);
   const world = await roomWorld(db, r.matchId);
   if (!ev || !world || world !== ev.worldId) return { status: "unknown_event" };
+  // Only the event's own room speaks for it (as the mint and the summary): another room of the world never voids it.
+  if (ev.matchId && ev.matchId !== r.matchId.toLowerCase()) return { status: "unknown_event" };
   if (r.state === "skipped") {
     const v = await db.execute<VoidedRow>(sql`
       update world_events set state = 'VOID', end_state = 'skipped', done_at = ${new Date(now)}

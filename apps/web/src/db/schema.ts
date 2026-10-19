@@ -3487,7 +3487,8 @@ export const resourceUnits = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.eventId, t.seq] }),
     room: index("resource_units_room_idx").on(t.matchId).where(sql`state = 'in_raid'`),
-    owner: index("resource_units_owner_idx").on(t.owner, t.def).where(sql`state = 'in_stash'`),
+    // in_stash and listed: resource_stash_v (GET /api/stash) reads both, the donation and the lot's pick in_stash only.
+    holder: index("resource_units_holder_idx").on(t.owner, t.def).where(sql`state in ('in_stash', 'listed')`),
     eventState: index("resource_units_event_state_idx").on(t.eventId, t.state),
     donation: index("resource_units_donation_idx").on(t.donationId).where(sql`donation_id is not null`),
     extracted: index("resource_units_extracted_idx").on(t.extractedBy, t.extractedAt).where(sql`extracted_by is not null`),

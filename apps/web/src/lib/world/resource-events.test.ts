@@ -1124,3 +1124,153 @@ describe("P-4 p. 1 through the market, the book's journal (HW §9.11), resource_
     assert.equal((await stashResources(db, owner))[0]!.donateBy, Math.min(...want.keys()));
   });
 });
+
+// ---------------------------------------------------------------- the adversarial review of WP-10 (19.10)
+
+describe("review: late mints, a leave racing a donation, a trophy before the killer's exit, the stash's index", () => {
+  const endOf = (matchId: string, key: string, entries: string[] = []) =>
+    ({ matchId, mapId: L.byKey.get(key)!.mapId as never, matchSeed: 7, startedAt: NOW - HOUR, endedAt: NOW, participants: [], leftOnMap: [], minted: [], entries });
+
+  test("a mint that lands after its room's end report (W was away, the end won the race) writes its units mia — never in_raid in a settled room", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const a = await user();
+    const g = await guild("LATE", [a]);
+    const ea = await entry(a, m, g, T3.key);
+    await mint(ev, m, { id: a, entry: ea, guild: g }, 1, 3);
+    // a walks out with 1, 2 and 4 (seq 4's mint still on its way: the exit writes its row).
+    const ex = await applyExit(db, exitReport(m, a, ea, { resources: [stack(ev, [1, 2, 4], a, g)] }), new Date(NOW));
+    assert.equal(ex.status, "applied");
+    await applyEnd(db, endOf(m, T3.key, [ea]), new Date(NOW + MIN));
+    // The host's mint lane catches up: 4 is the exit's already, 5 and 6 stayed in the room to its end.
+    const r = await mintResources(db, { eventId: ev, matchId: m, atMs: 0, units: [4, 5, 6].map((seq) => ({ seq, userId: a, entryId: ea, guildId: g })) }, NOW + 2 * MIN);
+    assert.deepEqual(r, { status: "ok", written: 2 });
+    assert.deepEqual(await units(ev), { in_stash: 3, destroyed: 3 });
+    const why = await db.execute<{ seq: number; end_reason: string }>(sql`select seq, end_reason from resource_units where event_id = ${ev}::uuid and state = 'destroyed' order by seq`);
+    assert.deepEqual(why.rows.map((x) => [Number(x.seq), x.end_reason]), [[3, "mia"], [5, "mia"], [6, "mia"]]);
+    assert.deepEqual((await unitHistory(db, ev, 5)).map((x) => `${x.reason}:${x.to}`), ["mint:in_raid", "mia:destroyed"]);
+    for (const c of resourceChecks) assert.equal((await db.transaction((tx) => c.run(tx))).count, 0, c.key);
+  });
+
+  test("a unit whose mint post was dropped reaches the book through the exit after DONE: minted follows the book (resource_event_equation)", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const a = await user();
+    const g = await guild("DROP", [a]);
+    const ea = await entry(a, m, g, T3.key);
+    await mint(ev, m, { id: a, entry: ea, guild: g }, 1, 5);
+    assert.equal((await finishEvent(db, summaryOf(ev, m, [side(g, 7, [a])]), NOW)).status, "done");
+    const ex = await applyExit(db, exitReport(m, a, ea, { resources: [stack(ev, [1, 2, 6, 7], a, g)] }), new Date(NOW + MIN));
+    assert.equal(ex.status, "applied");
+    const e = await db.execute<{ minted: number }>(sql`select minted from world_events where id = ${ev}::uuid`);
+    assert.equal(Number(e.rows[0]!.minted), 7);
+    const eq = resourceChecks.find((x) => x.key === "resource_event_equation")!;
+    assert.equal((await db.transaction((tx) => eq.run(tx))).count, 0);
+  });
+
+  test("a donation racing a leave: the member who left (committed) while his donation waited gives nothing to the guild", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const c = await crew("RACE", 3, m, T3.key);
+    await carry(ev, m, c, 0, 1, 6);
+    await finishEvent(db, summaryOf(ev, m, [side(c.g, 6)]), NOW);
+    const a = c.members[0]!;
+    // The donation passes its first membership read, then waits for the member's donation lock (held here) …
+    const hold = await pool.connect();
+    try {
+      await hold.query("begin");
+      await hold.query("select pg_advisory_xact_lock(727111, hashtext($1))", [a]);
+      const p = donate(db, a, { requestId: rid(), resource: "oil", units: 6 }, NOW + MIN);
+      for (let k = 0; k < 100; k++) {
+        const w = await db.execute<{ n: number }>(sql`select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted`);
+        if (Number(w.rows[0]!.n) > 0) break;
+        await new Promise((res) => setTimeout(res, 20));
+      }
+      // … the member leaves meanwhile (committed), then the lock goes.
+      await db.execute(sql`delete from guild_members where user_id = ${a}::uuid`);
+      await hold.query("commit");
+      const r = await p;
+      assert.deepEqual(r, { ok: false, code: "no_guild" });
+    } finally {
+      hold.release();
+    }
+    assert.deepEqual(await units(ev), { in_stash: 6 });
+    const d = await db.execute<{ n: number }>(sql`select count(*)::int as n from guild_donations`);
+    assert.equal(Number(d.rows[0]!.n), 0);
+  });
+
+  test("P-5: a trophy donated before the killer's exit waits for the kill's row (no 0 for good); a killer whose session ended without one — 0", async () => {
+    await world();
+    await season();
+    const m = await room(T3.key);
+    const ev = await eventRow(T3.key);
+    const vic = await crew("VICT", 3, m, T3.key);
+    const kil = await crew("KILR", 3, m, T3.key);
+    await db.execute(sql`
+      insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
+      values ('ts1', ${vic.g}::uuid, ${vic.members[0]!}::uuid, 'extract', 'legit3', 1500, 1500, ${new Date(Math.floor(NOW / DAY) * DAY - 3 * WEEK).toISOString().slice(0, 10)}::date, ${new Date(NOW - DAY)})`);
+    // kil 0 shot vic 0 and vic 1; kil 1 carried both bodies' oil out at once — kil 0 fights on.
+    const b0 = await mint(ev, m, { id: vic.members[0]!, entry: vic.entries[0]!, guild: vic.g }, 1, 10);
+    const b1 = await mint(ev, m, { id: vic.members[1]!, entry: vic.entries[1]!, guild: vic.g }, 11, 10);
+    const trophy = (seqs: number[], k: number) =>
+      stack(ev, seqs, vic.members[k]!, vic.g, { acq: ["mint", "corpse_kill"], tk: kil.members[0]!, tv: vic.members[k]!, tg: kil.g, kid: vic.entries[k]! });
+    const ex = await applyExit(db, exitReport(m, kil.members[1]!, kil.entries[1]!, { resources: [trophy(b0, 0)] }), new Date(NOW));
+    assert.equal(ex.status, "applied");
+    await finishEvent(db, summaryOf(ev, m, [side(vic.g, 20), side(kil.g, 0)]), NOW);
+    const carrier = kil.members[1]!;
+    const w = (await donateWindow(db, carrier, NOW + MIN))!;
+    assert.deepEqual(w.rows.map((r) => [r.units, r.counted]), [[10, 10]], "shown as counting until the kill is known");
+    const d = await donate(db, carrier, { requestId: rid(), resource: "oil", units: 10 }, NOW + MIN);
+    assert.ok(d.ok);
+    assert.deepEqual([d.units, d.points], [10, 0]);
+    assert.deepEqual(await points(carrier), [], "nothing written while the killer is still in his session");
+    assert.equal((await resourceScore(db, NOW + 5 * MIN)).points, 0, "the sweep waits too");
+    // The killer's exit writes the kill (raids.ts recordPvpKills): the next sweep scores the trophy, half of P-4.
+    await db.execute(sql`update raid_entries set status = 'exited' where entry_id = ${kil.entries[0]!}::uuid`);
+    await db.execute(sql`
+      insert into pvp_kills (killer_id, victim_id, match_id, entry_id, ranked, at, killer_guild_id, victim_guild_id, victim_entry_id, victim_stake_cents, tier, killed_at)
+      values (${kil.members[0]!}::uuid, ${vic.members[0]!}::uuid, ${m}::uuid, ${kil.entries[0]!}::uuid, true, ${new Date(NOW + 2 * MIN)}, ${kil.g}::uuid, ${vic.g}::uuid,
+        ${vic.entries[0]!}::uuid, 5000, 3, ${new Date(NOW - 10 * MIN)})`);
+    await resourceScore(db, NOW + 10 * MIN);
+    assert.deepEqual((await points(carrier)).map((r) => [r.source, r.raw, r.points, r.reason]), [["trophy", 15, 15, null]]);
+    // The second body: the killer's session is over (exited above) and no kill row names vic 1 — 0 at once.
+    const ex2 = await applyExit(db, exitReport(m, kil.members[2]!, kil.entries[2]!, { resources: [trophy(b1, 1)] }), new Date(NOW + 3 * MIN));
+    assert.equal(ex2.status, "applied");
+    const d2 = await donate(db, kil.members[2]!, { requestId: rid(), resource: "oil", units: 10 }, NOW + 11 * MIN);
+    assert.ok(d2.ok);
+    assert.deepEqual((await points(kil.members[2]!)).map((r) => [r.source, r.points, r.reason]), [["donate", 0, "foreign_resource"]]);
+  });
+
+  test("an event's state report from another room of the world is refused; its own room's skip voids it", async () => {
+    await world();
+    const t3 = L.tiles.filter((x) => x.tier === 3);
+    const a = await room(t3[0]!.key);
+    const b = await room(t3[1]!.key);
+    const ev = await eventRow(t3[0]!.key);
+    await db.execute(sql`update world_events set match_id = ${a}::uuid where id = ${ev}::uuid`);
+    assert.deepEqual(await eventState(db, { kind: "res_state", eventId: ev, matchId: b, state: "skipped" }, NOW), { status: "unknown_event" });
+    assert.deepEqual(await eventState(db, { kind: "res_state", eventId: ev, matchId: b, state: "active" }, NOW), { status: "unknown_event" });
+    const s0 = await db.execute<{ state: string }>(sql`select state from world_events where id = ${ev}::uuid`);
+    assert.equal(s0.rows[0]!.state, "PLANNED");
+    assert.deepEqual(await eventState(db, { kind: "res_state", eventId: ev, matchId: a, state: "skipped" }, NOW), { status: "ok" });
+    const s1 = await db.execute<{ state: string }>(sql`select state from world_events where id = ${ev}::uuid`);
+    assert.equal(s1.rows[0]!.state, "VOID");
+  });
+
+  test("GET /api/stash reads the book by index (resource_stash_v: in_stash and listed), not by a scan of every unit", async () => {
+    const owner = await user();
+    const plan = await db.transaction(async (tx) => {
+      await tx.execute(sql`set local enable_seqscan = off`);
+      const r = await tx.execute<{ "QUERY PLAN": string }>(sql`explain select def, state, own, units, bp, deadline_at from resource_stash_v where owner = ${owner}::uuid`);
+      return r.rows.map((x) => x["QUERY PLAN"]).join("\n");
+    });
+    assert.match(plan, /resource_units_holder_idx/);
+    assert.doesNotMatch(plan, /Seq Scan on resource_units/);
+  });
+});

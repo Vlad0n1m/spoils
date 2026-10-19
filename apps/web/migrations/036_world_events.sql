@@ -126,7 +126,11 @@ create table if not exists resource_units (
   constraint resource_units_end_reason check (end_reason is null or end_reason in ('break', 'mia', 'expire', 'void', 'fuel', 'hop_dropped'))
 );
 create index if not exists resource_units_room_idx on resource_units (match_id) where state = 'in_raid';
-create index if not exists resource_units_owner_idx on resource_units (owner, def) where state = 'in_stash';
+-- A stash's units, in_stash and on the market: the donation, the lot's pick and GET /api/stash (resource_stash_v reads
+-- both states — a partial index of in_stash alone left that view a sequential scan of the whole book on every stash
+-- read). The earlier in_stash-only index of this migration (never shipped) goes.
+drop index if exists resource_units_owner_idx;
+create index if not exists resource_units_holder_idx on resource_units (owner, def) where state in ('in_stash', 'listed');
 create index if not exists resource_units_event_state_idx on resource_units (event_id, state);
 create index if not exists resource_units_donation_idx on resource_units (donation_id) where donation_id is not null;
 create index if not exists resource_units_extracted_idx on resource_units (extracted_by, extracted_at) where extracted_by is not null;
