@@ -29,9 +29,17 @@ import {
   type TransitSnapshot,
   HOP,
   PARTY,
+  RES_ACQ,
   TILE_KEY_REF_RE,
   TRANSIT_FIRED_MAX,
+  type EventSummaryRequest,
+  type ResAcq,
+  type ResStateReport,
+  type ResourceMintRequest,
 } from "@extract/shared";
+
+/** Seqs one stack may carry (a stack is ≤ RES_EVENTS stack units; the snapshot and the exit merge by provenance). */
+const RES_STACK_SEQS_MAX = 500;
 
 /**
  * Zod mirrors of the shared game-server → web payloads (types.ts). The bodies are HMAC-signed,
@@ -115,6 +123,26 @@ export const exitTelemetrySchema = z
   })
   .strict() satisfies z.ZodType<ExitTelemetry>;
 
+// ---------------------------------------------------------------- WP-10: resources (HW §9.8–§9.9)
+
+/** A resource stack: units of one event by seq with their provenance (ResStack; strict). */
+export const resStackSchema = z
+  .object({
+    ev: uuid,
+    seqs: z.array(z.number().int().min(1).max(10_000)).min(1).max(RES_STACK_SEQS_MAX),
+    def: z.string().regex(/^res_[a-z]{2,16}$/),
+    mu: uuid,
+    mg: uuid.nullable(),
+    acq: z.array(z.enum(RES_ACQ as unknown as [ResAcq, ...ResAcq[]])).min(1).max(64),
+    ground: z.boolean().optional(),
+    tk: uuid.optional(),
+    tv: uuid.optional(),
+    tg: uuid.nullable().optional(),
+    kid: uuid.optional(),
+  })
+  .strict();
+const resSeqsSchema = z.object({ ev: uuid, seqs: z.array(z.number().int().min(1).max(10_000)).min(1).max(RES_STACK_SEQS_MAX) }).strict();
+
 export const playerExitReportSchema = z.object({
   matchId: uuid,
   /** Registered users and guests both have uuid ids; NPCs are never reported. */
@@ -175,6 +203,9 @@ export const playerExitReportSchema = z.object({
   tierMs: z.lazy(() => tierMsSchema).optional(),
   bossHits: z.array(z.lazy(() => legBossHitSchema)).max(64).optional(),
   firstCrossing: z.number().int().min(0).max(3).optional(),
+  // ---- WP-10 (HW §9.9): resource stacks carried out (extract) and the units that broke (death).
+  resources: z.array(resStackSchema).max(64).optional(),
+  resBroken: z.array(resSeqsSchema).max(64).optional(),
 }) as unknown as z.ZodType<PlayerExitReport>;
 
 export const matchEndReportSchema = z.object({
@@ -241,6 +272,8 @@ export const matchEndReportSchema = z.object({
     )
     .max(256)
     .optional(),
+  /** WP-10 (HW §9.9): resource units that expired on the ground or with a body (destroyed `expire`; the rest `mia`). */
+  resExpired: z.array(resSeqsSchema).max(2048).optional(),
 }) as unknown as z.ZodType<MatchEndReport>;
 
 // ---------------------------------------------------------------- WORLD v6 (strict: unknown keys are refused)
@@ -312,6 +345,97 @@ export const worldEventReportSchema = z
   })
   .strict() satisfies z.ZodType<WorldEventReport>;
 
+// ---------------------------------------------------------------- WP-10: resource events, host → W (HW §9; strict)
+
+export const resourceMintRequestSchema = z
+  .object({
+    eventId: uuid,
+    matchId: uuid,
+    atMs: z.number().finite().min(0).max(8.64e7),
+    units: z
+      .array(z.object({ seq: z.number().int().min(1).max(10_000), userId: uuid, entryId: uuid, guildId: uuid.nullable() }).strict())
+      .min(1)
+      .max(1_000),
+  })
+  .strict() satisfies z.ZodType<ResourceMintRequest>;
+
+const sideKeySchema = z.string().min(1).max(80);
+export const eventSummaryRequestSchema = z
+  .object({
+    eventId: uuid,
+    matchId: uuid,
+    end: z.enum(["DEPLETED", "EXPIRED"]),
+    startedAtMs: z.number().finite().min(0).max(8.64e7),
+    endedAtMs: z.number().finite().min(0).max(8.64e7),
+    minted: z.number().int().min(0).max(10_000),
+    sides: z
+      .array(
+        z
+          .object({
+            side: sideKeySchema,
+            guildId: uuid.nullable(),
+            units: z.number().int().min(0).max(10_000),
+            holders: z.array(uuid).max(256),
+            quotaAtMs: z.number().finite().min(0).max(8.64e7).nullable(),
+            firstUnitAtMs: z.number().finite().min(0).max(8.64e7).nullable(),
+            lastInZoneAtMs: z.number().finite().min(0).max(8.64e7).nullable(),
+          })
+          .strict(),
+      )
+      .max(512),
+    hits: z
+      .array(z.object({ from: sideKeySchema.nullable(), to: sideKeySchema.nullable(), dmg: z.number().finite().min(0).max(1e9), fromCanContest: z.boolean() }).strict())
+      .max(4_096),
+    pairs: z
+      .array(
+        z
+          .object({
+            a: sideKeySchema,
+            b: sideKeySchema,
+            togetherMs: z.number().finite().min(0).max(8.64e7),
+            dmgBetween: z.number().finite().min(0).max(1e9),
+            firstHitAtMs: z.number().finite().min(0).max(8.64e7).nullable(),
+            lastHitAtMs: z.number().finite().min(0).max(8.64e7).nullable(),
+            deathsBetween: z.number().int().min(0).max(10_000),
+            mixedSquadHeld: z.boolean(),
+          })
+          .strict(),
+      )
+      .max(4_096),
+    rounds: z
+      .array(
+        z
+          .object({
+            n: z.number().int().min(0).max(100_000),
+            atMs: z.number().finite().min(0).max(8.64e7),
+            ctl: z.number().int().min(0).max(3),
+            side: sideKeySchema.nullable(),
+            granted: z.number().int().min(0).max(10_000),
+            holders: z
+              .array(
+                z
+                  .object({
+                    u: uuid,
+                    side: sideKeySchema,
+                    presenceMs: z.number().finite().min(0).max(8.64e7),
+                    shots: z.number().int().min(0).max(100_000),
+                    movedPx: z.number().finite().min(0).max(1e7),
+                  })
+                  .strict(),
+              )
+              .max(256),
+          })
+          .strict(),
+      )
+      .max(1_000),
+    bossDmg: z.array(z.object({ u: uuid, side: sideKeySchema, bps: z.number().int().min(0).max(10_000) }).strict()).max(256).optional(),
+  })
+  .strict() satisfies z.ZodType<EventSummaryRequest>;
+
+export const resStateReportSchema = z
+  .object({ kind: z.literal("res_state"), eventId: uuid, matchId: uuid, state: z.enum(["skipped", "active"]) })
+  .strict() satisfies z.ZodType<ResStateReport>;
+
 // ---------------------------------------------------------------- WP-8: the hop (HW §7.6; strict)
 
 const tier = z.number().int().min(1).max(4);
@@ -375,20 +499,8 @@ const transitItemSchema = z
   })
   .strict()
   .refine((i) => i.foundQty === undefined || i.foundQty <= i.qty, { message: "foundQty above qty" });
-const transitResSchema = z
-  .object({
-    ev: z.string().min(1).max(64),
-    seqs: z.array(z.number().int().min(0)).max(1000),
-    def: z.string().min(1).max(32),
-    mu: z.number().finite(),
-    mg: z.number().finite(),
-    acq: z.string().max(64),
-    tk: z.string().max(64).optional(),
-    tv: z.string().max(64).optional(),
-    tg: z.string().max(64).optional(),
-    kid: z.string().max(64).optional(),
-  })
-  .strict();
+// WP-10 (HW §9.9): a resource stack rides the snapshot as the exit report carries it (ResStack: ev, seqs, def, mu, mg, acq…).
+const transitResSchema = resStackSchema;
 export const transitSnapshotSchema = z
   .object({
     v: z.literal(HOP.SNAPSHOT_V),

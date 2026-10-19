@@ -22,6 +22,7 @@ import {
   ACT,
   GRENADE_SOUND,
   MATCH,
+  OIL,
   SERVER_TICK_MS,
   SoundKind,
   WEAPONS,
@@ -176,7 +177,8 @@ export function layersForSound(kind: number, variant: number, wetness = 0): Soun
     case SoundKind.search:
       return [{ id: "search", db: 0 }];
     case SoundKind.extract:
-      return [{ id: "siren", db: 0 }];
+      // WP-10: the running oil pump is an extract-class world sound with its own variant (OIL.PUMP_SOUND_VARIANT).
+      return [{ id: variant === OIL.PUMP_SOUND_VARIANT ? "pump" : "siren", db: 0 }];
     case SoundKind.hurt:
       return [{ id: "hit_flesh", db: -3 }];
     case SoundKind.death:

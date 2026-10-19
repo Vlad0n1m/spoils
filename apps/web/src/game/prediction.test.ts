@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   INPUT_DT_MS,
+  LOAD,
   PLAYER,
   ROLL,
   ROLL_IDLE,
@@ -19,6 +20,7 @@ import {
   circleIsFree,
   getCollisionIndex,
   healSpeedMult,
+  loadSpeedMult,
   mulberry32,
   readRoll,
   sanitizeInput,
@@ -86,6 +88,8 @@ class Server {
   walking = false;
   clockMs = 1000;
   healUntil = 0;
+  /** SelfState.load (WP-10): the carried resources' load the server steps the player with. */
+  load = 0;
   private queue: unknown[] = [];
   constructor(x: number, y: number, readonly map: MapData = MAP, readonly idx = IDX) {
     this.x = x;
@@ -108,7 +112,7 @@ class Server {
       if (!s || s.seq <= this.lastSeq) continue;
       this.clockMs += INPUT_DT_MS;
       if (this.healUntil > 0 && this.clockMs >= this.healUntil) this.healUntil = 0;
-      const r = stepMovement(this.idx, this.x, this.y, this.roll, s, healSpeedMult(this.healUntil, this.clockMs), terrainSpeedMult(terrainAt(this.map, this.x, this.y)));
+      const r = stepMovement(this.idx, this.x, this.y, this.roll, s, healSpeedMult(this.healUntil, this.clockMs), terrainSpeedMult(terrainAt(this.map, this.x, this.y)), true, this.load);
       if (r.started) this.healUntil = 0;
       this.x = r.x;
       this.y = r.y;
@@ -759,6 +763,53 @@ describe("ViewClock", () => {
     c.push(150, 250);
     assert.equal(c.at(60), 200);
     assert.equal(c.at(125), 225);
+  });
+});
+
+describe("Predictor: carried load (WP-10, HW §9.8)", () => {
+  it("the speed of a load and its no-roll line match the server exactly: every correction is zero", () => {
+    for (const load of [0, 12, LOAD.NO_ROLL_ABOVE, LOAD.NO_ROLL_ABOVE + 2, LOAD.MAX]) {
+      for (let seed = 1; seed <= 8; seed++) {
+        const rng = mulberry32(seed * 31 + load);
+        const server = new Server(200 + rng() * 1600, 200 + rng() * 1100);
+        server.load = load;
+        const pred = new Predictor(moveFnFor(MAP, IDX, () => load));
+        pred.reconcile(server.state());
+        const client = new Client(pred);
+        let mx = 0, my = 0, walk = false;
+        let rolls = 0;
+        for (let t = 0; t < 400; t++) {
+          if (rng() < 0.08) [mx, my] = [Math.floor(rng() * 3) - 1, Math.floor(rng() * 3) - 1];
+          if (rng() < 0.03) walk = !walk;
+          if (rng() < 0.03) client.press();
+          const sample = client.sample(mx, my, rng() * 6, walk);
+          if (pred.apply(sample).started) rolls++;
+          server.receive(sample);
+          if (t % 3 === 0) {
+            server.tick(3);
+            const c = pred.reconcile(server.state());
+            assert.ok(c.dx === 0 && c.dy === 0, `load ${load} seed ${seed} t ${t}: ${c.dx},${c.dy}`);
+          }
+        }
+        if (load > LOAD.NO_ROLL_ABOVE) assert.equal(rolls, 0, `load ${load}: no roll above the line`);
+        else assert.ok(rolls > 0, `load ${load} seed ${seed}: rolls start under the line`);
+      }
+    }
+  });
+
+  it("a walk of n inputs covers loadSpeedMult(load) of the empty-handed distance", () => {
+    const load = 36;
+    const free = new Predictor(moveFnFor(MAP, IDX));
+    const laden = new Predictor(moveFnFor(MAP, IDX, () => load));
+    const s0 = { x: 400, y: 400, lastSeq: 0, roll: { ...ROLL_IDLE }, walking: false, clockMs: 1000, healUntil: 0 };
+    free.reconcile(s0);
+    laden.reconcile(s0);
+    for (let i = 1; i <= 20; i++) {
+      free.apply({ seq: free.nextSeq(), mx: 1, my: 0, aim: 0, fire: false, roll: false, walk: false });
+      laden.apply({ seq: laden.nextSeq(), mx: 1, my: 0, aim: 0, fire: false, roll: false, walk: false });
+    }
+    assert.ok(Math.abs((laden.x - 400) - (free.x - 400) * loadSpeedMult(load)) < 1e-6, `${laden.x} vs ${free.x}`);
+    assert.ok(laden.x < free.x);
   });
 });
 

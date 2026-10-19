@@ -22,6 +22,11 @@ export interface DetectorContext {
   seasonEndsAt: number | null;
   /** The roster lock T−21 (season-clock.ts), null in the preseason or without an end date. */
   rosterLockAt: number | null;
+  /**
+   * WP-10: the event rules' run at an event's DONE (lib/integrity/event-done.ts) — the event loaders read only the events
+   * (and trophies) of these guilds, the sides of that event; absent — everything (the nightly run).
+   */
+  guilds?: readonly string[];
 }
 
 /** How a detector's run went (the cron summary; `loader_missing` and `schema_mismatch` alert the admin). */

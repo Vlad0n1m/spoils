@@ -4,10 +4,11 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Container } from "pixi.js";
-import { CONTAINER_KINDS, RARITY_COLORS, type EventsMsg } from "@extract/shared";
+import { Container, Texture, type Sprite } from "pixi.js";
+import { CONTAINER_KINDS, EVENT_OBJECT, NPC_ROLE, RARITY_COLORS, eventObjectOfNick, type EventsMsg } from "@extract/shared";
 import { SPRITE_NAMES } from "./sprite-cache";
-import { DAMAGE_ARC, DamageArcSystem, ROLL_ANIM_MS, arcAngle, containerSprite, damageArcAlpha, rollSpin } from "./entities";
+import { DAMAGE_ARC, DamageArcSystem, PlayerView, ROLL_ANIM_MS, arcAngle, containerSprite, damageArcAlpha, rollSpin, type IconCache } from "./entities";
+import type { Textures } from "./assets";
 import type { GameContext } from "./systems";
 
 describe("rollSpin", () => {
@@ -92,5 +93,55 @@ describe("damage arc direction", () => {
     assert.ok(Math.abs(arcAngle(1.2, { x: 100, y: 300, at: 1000 }, self, 1000) - Math.PI / 2) < 1e-9);
     // A stale sighting (the shooter left view) must not steer the arc.
     assert.equal(arcAngle(1.2, { x: 100, y: 300, at: 0 }, self, 1000), 1.2);
+  });
+});
+
+describe("WP-10 event objects (HW §9.6): the convoy truck and the vault drill draw as their own sprite", () => {
+  const fakeTex = new Proxy({}, { get: () => Texture.WHITE }) as unknown as Textures;
+  const loaded = new Map<string, Texture>([
+    ["evt_truck", new Texture({ source: Texture.WHITE.source, frame: Texture.WHITE.frame })],
+    ["evt_drill", new Texture({ source: Texture.WHITE.source, frame: Texture.WHITE.frame })],
+  ]);
+  const icons = (ready: boolean) => ({ get: (n: string) => (ready ? (loaded.get(n) ?? null) : null) }) as unknown as IconCache;
+  const inner = (v: PlayerView) => v as unknown as { sprite: Sprite; ring: Container; legs: Container; weapon: Sprite; backpack: Sprite; body: Container; name: { text: string } };
+
+  it("an NPC named as an event object takes its sprite, its width and turns to its heading; no legs, gun, pack or ring", () => {
+    const v = new PlayerView(fakeTex, icons(true), "npc1", false, "Supply truck");
+    v.setRole(NPC_ROLE.MARAUDER, EVENT_OBJECT.truck.nick);
+    assert.equal(v.eventObject, "truck");
+    const p = inner(v);
+    assert.equal(p.sprite.texture, loaded.get("evt_truck"));
+    assert.equal(Math.round(p.sprite.width), EVENT_OBJECT.truck.px);
+    assert.equal(p.ring.visible, false);
+    assert.equal(p.name.text, "Supply truck");
+    v.setWeapon("rifle");
+    v.setBackpack(3);
+    assert.equal(p.weapon.visible, false);
+    assert.equal(p.backpack.visible, false);
+    v.place(100, 200, 1.25, 1_000);
+    assert.equal(p.body.rotation, 1.25, "turned to Player.aim, nothing bobs");
+    assert.equal(p.legs.visible, false);
+    // The drill too.
+    const d = new PlayerView(fakeTex, icons(true), "npc2", false, "Drill");
+    d.setRole(NPC_ROLE.MARAUDER, EVENT_OBJECT.drill.nick);
+    assert.equal(d.eventObject, "drill");
+    assert.equal(Math.round(inner(d).sprite.width), EVENT_OBJECT.drill.px);
+  });
+
+  it("until its picture loads it is a marauder body, then switches; a pooled view goes back to a body; a human is never one", () => {
+    let ready = false;
+    const cache = { get: (n: string) => (ready ? (loaded.get(n) ?? null) : null) } as unknown as IconCache;
+    const v = new PlayerView(fakeTex, cache, "npc3", false, "Supply truck");
+    v.setRole(NPC_ROLE.MARAUDER, "Supply truck");
+    assert.equal(inner(v).sprite.texture, fakeTex.player, "the body until the sprite is there");
+    ready = true;
+    v.setRole(NPC_ROLE.MARAUDER, "Supply truck");
+    assert.equal(inner(v).sprite.texture, loaded.get("evt_truck"));
+    v.reset("p9", "Drill");
+    assert.equal(v.eventObject, null, "a human called Drill is a human");
+    assert.equal(inner(v).ring.visible, true);
+    // Any other NPC name is a body (its badge needs a canvas to measure: the shared check is enough here).
+    assert.equal(eventObjectOfNick("Marauder"), null);
+    assert.equal(eventObjectOfNick(EVENT_OBJECT.drill.nick), "drill");
   });
 });

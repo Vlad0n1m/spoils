@@ -3,13 +3,14 @@
  * and the economy steps (lib/economy/changes.ts):
  * - `tileOpenLog` — the open level of the hex world per server (`world_tile_open`, HW §4: the daily recalculation,
  *   the rush raise, Vlad's override), newest first;
- * - `eventStatsByServer` — the resource events of the season per server (HW §9.2 «Прозрачность»: planned,
- *   contested, the share of the minted units carried out).
+ * - `eventStatsByServer` — the resource events of the season per server (HW §9.2 «Прозрачность»: planned — resource
+ *   events not VOID, event bosses aside; contested; the units minted by the book and the share of them carried out).
  * Both tables belong to other packages: 034 (WP-7) is in hex-world, 036 (WP-10) is not yet — until a table exists its
  * block is empty and the page says so, never an error. Servers stay ids here (`eu1`); the page prints worldServerName.
  * Nothing here is per player.
  */
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
+import { RES_EVENT_KINDS } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import type { SeasonInfo } from "./config";
 
@@ -87,16 +88,20 @@ export async function eventStatsByServer(db: Pick<Db, "execute">, season: Pick<S
   const from = new Date(season.startsAt ?? 0);
   const to = season.endsAt === null ? null : new Date(season.endsAt);
   const atCol = sql.raw(`e.${at}`);
-  const out = withUnits
-    ? sql`(select count(*) from resource_units u join world_events e2 on e2.id = u.event_id
-          where e2.world_id = e.world_id and u.state in ('in_stash', 'listed', 'guild_store', 'donated')
-            and e2.${sql.raw(at)} >= ${from} ${to ? sql`and e2.${sql.raw(at)} < ${to}` : sql``})`
-    : sql`null`;
+  // WP-10: event bosses share the table (kind warden / foreman / commander) — they are no resource events.
+  const resKind = (alias: string) => (ev.has("kind") ? sql`and ${sql.raw(`${alias}.kind`)} in (${sql.join(RES_EVENT_KINDS.map((k) => sql`${k}`), sql`, `)})` : sql``);
+  const inSeason = (alias: string) => sql`${sql.raw(`${alias}.${at}`)} >= ${from} ${to ? sql`and ${sql.raw(`${alias}.${at}`)} < ${to}` : sql``}`;
+  // The book is the truth (HW §9.9 «minted = count(*) строк»): world_events.minted is written at DONE only, so a running
+  // or a VOID event (its carried-out units still count) would read 0 there.
+  const book = (states: SQL | null) => sql`(select count(*) from resource_units u join world_events e2 on e2.id = u.event_id
+      where e2.world_id = e.world_id ${states ?? sql``} and ${inSeason("e2")} ${resKind("e2")})`;
+  const out = withUnits ? book(sql`and u.state in ('in_stash', 'listed', 'guild_store', 'donated')`) : sql`null`;
+  const minted = withUnits ? book(null) : sql`coalesce(sum(e.minted), 0)`;
   const r = await db.execute<{ world_id: string; planned: number; contested: number; minted: number; out: number | null }>(sql`
     select e.world_id, count(*) filter (where e.state <> 'VOID')::int as planned,
-      count(*) filter (where e.contested)::int as contested, coalesce(sum(e.minted), 0)::int as minted, ${out}::int as out
+      count(*) filter (where e.contested)::int as contested, ${minted}::int as minted, ${out}::int as out
     from world_events e
-    where ${atCol} >= ${from} ${to ? sql`and ${atCol} < ${to}` : sql``}
+    where ${atCol} >= ${from} ${to ? sql`and ${atCol} < ${to}` : sql``} ${resKind("e")}
     group by e.world_id order by e.world_id`);
   return {
     available: true,

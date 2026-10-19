@@ -262,9 +262,17 @@ export function buildBatches(
         // WP-8: a gate refusal, personal (sim/gates.ts).
         if (recipients.includes(ev.to)) (batchOf(out, ev.to).gate ??= []).push(ev.msg);
         break;
+      case "res":
+        // WP-10: a personal resource notice (sim/resource-events.ts chose the recipient).
+        if (recipients.includes(ev.to)) (batchOf(out, ev.to).res ??= []).push(ev.msg);
+        break;
       case "gatewatch":
         // WP-8: Gate watch dots, to the shielded newcomer only (the latest set).
         if (recipients.includes(ev.to)) batchOf(out, ev.to).gw = ev.pts;
+        break;
+      case "spotlight":
+        // WP-10: the contested pump's holders, to a recipient in the zone + OIL.SPOTLIGHT.RADIUS_PX (the latest set).
+        if (recipients.includes(ev.to)) batchOf(out, ev.to).spot = ev.pts;
         break;
       case "ping":
         if (recipients.includes(ev.src)) (batchOf(out, ev.src).pings ??= []).push(ev.msg);

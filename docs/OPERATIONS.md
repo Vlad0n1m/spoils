@@ -51,6 +51,7 @@ pnpm dev                        # shared в watch, сайт на :3001, игро
 |---|---|---|
 | `GAME_SERVER_ID` | игровой сервер | Обязательна в production (без неё сервер не стартует). Стабильный id деплоя: после перезапуска сайт сразу возвращает вещи из карт старого процесса |
 | `WORLD_SEED_SECRET` | игровой сервер | Необязательна, 32+ байта hex. Ключ расписания боссов; без неё выводится из `GAME_SERVER_HMAC_SECRET` |
+| `WORLD_PLAN_SECRET` | сайт | Необязательна. Ключ честной случайности планов ивентов мира из гексов (WP-10, HW §9.2): r = HMAC-SHA256(ключ, `сервер:тайл:цикл`), с планом публикуется sha256(r), r — после DONE. Без неё выводится из `GAME_SERVER_HMAC_SECRET`; в production без обеих планировщик не работает (ивентов нет). Смена ключа меняет r ещё не раскрытых планов — менять между циклами, не во время |
 | `WORLD_DEV_CLOCK_OFFSET_MS` | оба приложения | Только вне production: сдвиг часов мира, чтобы прыгнуть к закрытию входа или вайпу |
 
 `GAME_SERVER_URL_BY_COUNTRY` должна оставаться пустой: мир один на один игровой сервер.
@@ -251,7 +252,12 @@ docker compose logs -f web web2 cron
   | `GET /api/world/hex?server=`, `GET /api/world/servers`, `GET /api/world/levels?server=`, `GET /api/client-config` | public, cached (WP-7; `/api/world/hex` also through the nginx `proxy_cache world_hex`) |
   | `GET /api/world/hex/me`, `GET /api/world/servers/me`, `POST /api/world/server`, `GET /api/party/where` | players (WP-7) |
   | `POST /api/guild/home-server`, `GET`/`POST /api/trader/flare` | registered players (WP-7) |
-  | `GET /api/cron/world-event-plan` | cron (Bearer `CRON_SECRET`), every minute (WP-7) |
+  | `GET /api/cron/world-event-plan` | cron (Bearer `CRON_SECRET`), every minute (WP-7; the event planner — WP-10) |
+  | `POST /api/world/{resource-mint,event-summary}`, `POST /api/world/event` (`res_state`) | hex world hosts (HMAC; resource units and an event's summary, WP-10) |
+  | `GET /api/world/events/:id` | public (an event's plan, its result and, after DONE or VOID, the seed r; WP-10) |
+  | `GET`/`POST /api/guild/base/donate` | guild members: the Donate window's state / a donation (`requestId`, resource, units; WP-10) |
+  | `GET /api/cron/resource-score` | cron (Bearer `CRON_SECRET`), every 5 min (WP-10: resource donation points, stuck events → VOID, the empty plan queue alert) |
+  | `GET /api/p2p/res/listings`, `POST /api/p2p/res/{list,cancel,buy,release}` | the market's resource lots (5–100 units of one resource, the same SPOILS rails, reason `p2p_res`; WP-10) |
   | `GET`/`POST /api/admin/world/level` | admins read; writes only `WORLD_LEVEL_WRITERS` (the open level by hand, HW §4.2: Vlad's account; WP-7) |
 - Order: migrations (`deploy/scripts/migrate.sh`), then the web (`deploy/scripts/bluegreen.sh web`: `web`, then `web2`),
   then the game hosts (`bluegreen.sh release <colour>` or, for a breaking release, the maintenance window). **Never
@@ -739,6 +745,34 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   смены>`. Затем `hex-live.mts phase-a` (входы по тайлу, выход, смерть, DTO карты, минута мира), `kill -9` хоста и его
   рестарт, `after-crash` (void-orphans, PLAY в пустой reopen), `phase-b` (платный выход на T2; приход на T2 —
   имитация до ворот WP-8).
+- **Нефть T3 на живом мире (WP-10, «Готово, когда»):** свежая база (`createdb`, `db:push --force`, `036_world_events.sql`
+  — представление `resource_stash_v` есть только в SQL), `scripts/load/oil-live.mts oil-plan` даёт сдвиг часов (до цикла
+  T3 `3,-1` — 8 мин, тайлы маршрута `1,-1` → `2,-1` открыты) и `WORLD_PLAN_SECRET`, при котором планировщик ставит туда
+  нефть; `next dev` с этими переменными, затем `oil-live.mts phase-oil` (хост в процессе, `LIVE_DB` = база web, ~35 мин):
+  план кроном, строка ленты, `ANNOUNCED` и строка тайла, четверо через ворота в T3, `GUARDED` → гарнизон снят → `RUNNING`,
+  спор с `[DUST]` (`CONTESTED`, spotlight, урон в обе стороны), вынос бочек T3 → T2 → T1 и эвакуация, донат до `DONE`,
+  `EXPIRED` → `DONE` (оспорено обеими), очки одной строкой, r раскрыт, инварианты чистые. Регистрации идут с
+  `x-real-ip` 10.10.x.y (лимит регистраций по адресу). Ход, гарнизон и удары — функциями симуляции (тест не ходит и не
+  целится), как в `phase-hop`. От `oil-plan` до запуска планировщика в `phase-oil` — не больше ~3 мин (окно
+  `RES_PLAN.LATE_MS` … 8 мин; больше 8 мин не выйдет — фазы тайлов `2,-1` и `3,-1`, `OIL_LEAD_MS` можно только уменьшить):
+  поэтому маршруты web компилируют заранее отдельным `next dev` (запрос к каждому — и стоп), а `next dev` с планом и
+  `phase-oil` запускают сразу после `oil-plan`. На машине в свопе хост в процессе замирает на десятки секунд: ворота
+  отвечают `busy` / `failed` (комната не тикает, резерв истекает по `HOP.RESERVE_TTL_MS`) — скрипт жмёт ворота снова,
+  но прогон надёжен только без своппинга (19.10 прошла шестая попытка из шести: первую уронил сброс keep-alive соединения
+  — скрипт теперь повторяет запрос, остальные сорвали компиляция маршрутов во время окна и замирания хоста при свопе
+  11,6 из 13,3 ГБ).
+- **Фазы 2–3 на живом мире (WP-10, 19.10):** та же база и `next dev` с `SPOILS_HEX=1 WORLD_HOSTS_PER_SERVER=1`,
+  `CRON_SECRET`, `WORLD_PLAN_SECRET` и `WORLD_DEV_CLOCK_OFFSET_MS` из `scripts/load/kinds-live.mts kinds-offset` (за 5 мин
+  до цикла тайлов фазы 0); затем `kinds-live.mts phase-kinds` (хост в процессе: `WORLD_SERVER_ID=eu1 GAME_SERVER_ID=eu1-h1
+  GAME_HOST_PATH= GAME_SERVER_PORT=<порт> WEB_API_BASE_URL=<web> GAME_TEST_HOOKS=1`, `LIVE_DB` = база web, ~40 мин):
+  уровень 2, все семь ресурсов выпущены, четыре плана прямо в `world_events` (лаборатория T4 `-2,-1`, хранилище `3,-3`,
+  металлолом `1,-2`, крушение `3,-1`), набор двора и план в комнате, рейдеры [IW] / [DUST] приходят как через ворота
+  (`arriveHuman`), разбор остовов, взлом терминалов, бур и ящик хранилища, Chemist — функциями симуляции; выдачи на W
+  (книга и журнал), `EXPIRED` → `DONE`, стороны, r, инварианты ресурсов.
+- **UI ивентов и ресурсов глазами (WP-10):** dev-страницы `/dev/hex-events?scene=oil|oil-soon|oil-contested|water|convoy|
+  scrap|crash|crash-far|vault|lab` (`?z=` — зум, `?dx=&dy=` — камера; тайл, система ивентов клиента, PlayerView, миникарта,
+  HUD с пилюлями — без сервера) и `/dev/hex-resources` (тайник, окно доната, лоты рынка, строка итога — на ответах реальных
+  чтений). Снимки и находки — `docs/screens/wp-10-ui/`.
 - **Живой маршрут через ворота (WP-8, 15.10):** свежая база, `next dev` с `WORLD_DEV_CLOCK_OFFSET_MS` из
   `hex-live.mts hop-offset` (у всех тайлов маршрута ≥ 12 мин до вайпа), затем `hex-live.mts phase-hop` (хост в процессе,
   `LIVE_DB` = база web): PLAY на T1, ворота T1 → T2 → T3 → T2 → T1, эвакуация; проверяет `raid_hops`, `raid_legs`,

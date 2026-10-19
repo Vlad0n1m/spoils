@@ -8,6 +8,7 @@ import { guildBaseCheck } from "./invariants/guild-base";
 import { linksCheck } from "./invariants/links";
 import { mintConservation } from "./invariants/mint-conservation";
 import { transitCheck } from "./invariants/transit";
+import { resourceChecks } from "./invariants/resources";
 import { loadoutMatchCheck } from "./invariants/loadout-match";
 import { staffCheck } from "./invariants/staff";
 import { SEASON_CHECKS } from "./invariants/season";
@@ -40,6 +41,7 @@ const inList = (xs: readonly string[]) => sql.join(xs.map((x) => sql`${x}`), sql
 export const CHECKS: readonly CheckDef[] = [
   ...SEASON_CHECKS, // WP-11 (GS §8.10)
   ...PAYOUT_CHECKS, // WP-16 (GS §7.5)
+  ...resourceChecks, // WP-10 (HW §9.9): the resource book
   {
     key: "item_placement",
     title: "Каждая вещь ровно в одном месте: колонки совпадают с состоянием",

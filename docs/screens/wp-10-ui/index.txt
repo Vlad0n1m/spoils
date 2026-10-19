@@ -1,0 +1,32 @@
+WP-10, проверка UI глазами (20.10). Стенды — dev-страницы с принудительным состоянием (правило Влада), никакого сервера:
+  /dev/hex-resources — настоящие компоненты лобби; JSON — то, что настоящие чтения (stashResources, donateWindow,
+    browseResourceLots, myResourceLots) вернули на своей базе стенда extract_wp10_live для участника [IW];
+  /dev/hex-events?scene=… — настоящий тайл T2/T3/T4, система ивентов клиента, PlayerView, миникарта, DOM-HUD с пилюлями;
+    камера с зумом рейда √(w·h / 1600·900); ?z= и ?dx=&dy= — посмотреть двор целиком.
+Десктоп 1280×720, телефон в ландшафте 740×360 (touch) и 812×375.
+
+lobby-01-stash-base-board.jpg     тайник: секция Resources, «24 yours to donate by Oct 26» (срок из resource_stash_v);
+                                   Base: Pending + Donate resources; рынок: фишки ресурсов, лот [DUST] и свой лот
+lobby-02-donate-window.jpg        окно доната: Counts for points / Base only по ресурсам, Pending, Units, All
+lobby-03-market-sell-mylots-outcome.jpg  Sell resources, Resource lots (Cancel, Sold), строка итога рейда
+lobby-04-sell-dialog.jpg          диалог продажи (5–100 единиц, цена лота, комиссия)
+lobby-05-phone-landscape-donate.jpg  окно доната на телефоне: тело прокручивается, кнопки внизу всегда видны
+raid-01-oil-yard-overview.jpg     двор нефти целиком (z=0.22): земля yard-oil, площадка, насос, силосы, кольцо зоны
+raid-02-oil-running-grain.jpg     RUNNING: «Oil pump: running · next barrel», «Held by [IW]», «Load 24/60 · −12% speed»;
+                                   земля двора с зерном (YARD_GRAIN) на зуме рейда
+raid-03-oil-contested.jpg         CONTESTED: красное кольцо, «Contested — pump stopped», «Pump quota reached for [DUST]»
+raid-04-oil-spotlight.jpg         spotlight: оранжевые кольца над держателями [IW] (поверх тумана), тост ивента
+raid-05-oil-announced.jpg         ANNOUNCED: «OIL PUMP · 0:47»
+raid-06-convoy-truck.jpg          грузовик конвоя — свой спрайт сверху по курсу, HP-бар, кольцо, «Convoy · truck 64%»
+raid-07-vault-drill.jpg           бур у двери хранилища — свой спрайт, HP-бар, «Drill 42% · HP 65% · 0/5 open»
+raid-08-crash-smoke-signal.jpg    дым крушения над точкой, «Signal 3/5»
+raid-09-crash-smoke-edge.jpg      крушение за экраном: столб дыма и стрелка у края экрана в его сторону, ниже верхней строки HUD
+raid-10-phone-landscape-contested.jpg  телефон 740×360: пилюли под верхней строкой, миникарта с кольцом и точками spotlight
+
+Найдено и исправлено по ходу:
+  - строки окна доната и «Resource lots» налезали друг на друга: глобальный text-box-trim обрезал вложенные span —
+    им добавлен font-body (сброс trim), как у остального текста;
+  - на телефоне в ландшафте кнопка Donate уходила под край окна — тело окна прокручивается, кнопки закреплены внизу;
+  - земля двора нефти мягкая на зуме рейда (≈3,9 мировых px на тексель, п. 706) — поверх неё тайл dirt_rough
+    1 px на тексель, умножением (YARD_GRAIN), картинка двора читается как песок и бетон с зерном, а не как размытие;
+  - дым крушения у края экрана прятался под пилюлей вайпа — край для него теперь ниже верхней строки HUD и выше нижней панели.

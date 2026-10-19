@@ -14,6 +14,7 @@ import type { HopArriveRequest, HopCorruptRequest, HopCorruptResponse } from "@e
 import type { Db } from "./db";
 import { arriveHop, lockEntry, lockHop, type ArriveOutcome } from "./hop";
 import { voidEntryTx } from "./raids";
+import { voidUnits } from "../world/resource-events";
 import { isUuid } from "./transition";
 import { raiseFlags, weekKey } from "../integrity/flags";
 import { sendAlert } from "../integrity/alert";
@@ -45,6 +46,8 @@ export async function corruptHop(db: Db, req: HopCorruptRequest, now: number, by
     if (entry && entry.status === "active" && entry.match_id.toLowerCase() === hop.to_match.toLowerCase() && Number(entry.leg_no) === Number(hop.leg_no) + 1) {
       await voidEntryTx(tx, hop.to_match, { entry_id: entry.entry_id, user_id: entry.user_id, loadout_id: entry.loadout_id, leg_no: Number(entry.leg_no) }, new Date(now));
       await tx.execute(sql`update raid_legs set left_at = coalesce(left_at, ${new Date(now)}) where entry_id = ${entry.entry_id} and leg_no = ${Number(entry.leg_no)}`);
+      // WP-10 (HW §9.9): the resource units the commit moved into B with this session are void (never placed in B).
+      await voidUnits(tx, hop.to_match, hop.snapshot?.res ?? [], new Date(now));
       voided = true;
     }
     const [flag] = await raiseFlags(

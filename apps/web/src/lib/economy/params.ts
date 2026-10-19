@@ -31,6 +31,12 @@ export const PARAM = {
    * public line per changed resource (`release_<resource>` in economy_param_log).
    */
   RELEASED_RESOURCES: "released_resources",
+  /**
+   * Resource events (WP-10, HW §9.2 RES_PLAN.DENSITY): × the event chance and × the hour budget, 0…2 (1 by default).
+   * The planner reads the value in force at the start of the hour (an edit acts from the next planning hour);
+   * every edit is public (economy_param_log).
+   */
+  EVENT_DENSITY: "event_density",
 } as const;
 
 /**
@@ -46,6 +52,7 @@ const DEFAULTS: Record<string, number> = {
   [PARAM.MARKET_PAUSED]: 0,
   [PARAM.INTENT_JUMP_CAP_CENTS]: 0,
   [PARAM.BASE_COST_SCALE]: 1,
+  [PARAM.EVENT_DENSITY]: 1,
   [mintMultParam(1)]: 1,
   [mintMultParam(2)]: 1,
   [mintMultParam(3)]: 1,

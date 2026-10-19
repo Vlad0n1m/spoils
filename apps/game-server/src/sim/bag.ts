@@ -20,6 +20,7 @@ import {
   bagKeys,
   bpLevelOf,
   canRemoveBackpack,
+  carriedLoad,
   consumeKey,
   countOf,
   isBagKey,
@@ -214,6 +215,11 @@ export function syncPublic(rt: PlayerRuntime): void {
   if (p.armorDur !== armorDur) p.armorDur = armorDur;
   if (p.bp !== bp) p.bp = bp;
   if (p.act !== act) p.act = act;
+  // WP-10 (HW §9.8): the carried resources' load (SelfState.load: the client predicts the slow-down from it).
+  if (!rt.isNpc) {
+    const load = Math.min(255, carriedLoad(s.values()));
+    if (rt.self.load !== load) rt.self.load = load;
+  }
 }
 
 /** INV_* token bucket (SEARCH.OPS_PER_SEC, burst OPS_BURST) on the match clock. */

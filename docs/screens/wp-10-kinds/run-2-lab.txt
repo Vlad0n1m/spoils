@@ -1,0 +1,25 @@
+OK   WORLD_PLAN_SECRET is set (the plans' commitment, as the web's planner makes it)
+OK   four seeded members of [IW] and [DUST] for the raiders ([IW] BenchIW, [IW] iw16dba, [DUST] dust12df5, [DUST] dust29806)
+[kinds 00:40:08] plan: Serum Lab on -2,-1 (T4) cycle 663841: starts 1191 s from now, cap 400
+OK   1 plan(s) written: Serum Lab T4 cap 400 (caps in units)
+OK   index.ts runs a hex host in this process
+OK   lab: the room of -2,-1 cycle 663841 opens and registers
+OK   lab: the host applied the plan (cap 400, yard set lab)
+OK   lab: the room's yard set is lab
+OK   lab: ACTIVE at 15:00 of the cycle
+[kinds 01:00:00] lab: 14 guards cleared around the yard
+OK   lab: the Chemist stands at 15:00
+OK   lab: the Chemist is down (both sides hit it)
+OK   lab: the cases by side damage within the quota — [IW] 200, [DUST] 200 (quota 200, minted 400)
+FAIL lab: W has the 400 units (in_raid 400), 400 mint rows in the journal, the event DONE
+[kinds 01:00:11] lab: waiting for the end (1068 s)
+FAIL lab: EXPIRED → DONE on W, minted 400
+OK   lab: the sides at DONE — DUST 200, IW 200
+OK   lab: r revealed, sha256(r) = the plan's seed_hash
+OK   lab: GET /api/world/events/<id> — DONE, r shown
+OK   the run's events: the book's equation holds and every unit's journal is whole (0 event(s), 0 unit(s) off)
+OK   cron invariants: the resource checks are clean, the journal included (200; failed elsewhere: item_journal, state_counts, guild_base)
+[kinds 01:00:13] 2 failed check(s)
+# 20.10, разбор двух FAIL второго прогона: оба — ожидание скрипта, не поведение. Chemist погиб, 400 кейсов из 400 выданы →
+# ивент сразу DEPLETED → итог → DONE (строка БД: lab | DONE | DEPLETED | cap 400 | minted 400), а скрипт ждал ACTIVE на
+# проверке книги и EXPIRED в конце. Проверки исправлены (DEPLETED, когда выдан весь кап); прогон не повторялся.

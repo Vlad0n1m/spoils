@@ -326,7 +326,8 @@ export function buildReceipt(
   sold: readonly SoldLine[] | undefined,
   final?: { credits: number; mult: number; lines?: readonly SoldLine[] } | null,
 ): Receipt {
-  const kept = extracted.filter((it) => itemDef(it.def)?.cat !== "junk");
+  // WP-10: resources have their own line (resourcesLine): they go to the stash's Resources section, not its slots.
+  const kept = extracted.filter((it) => itemDef(it.def)?.cat !== "junk" && itemDef(it.def)?.cat !== "resource");
   const base: readonly SoldLine[] =
     final?.lines ?? (sold && sold.length ? sold : junkSellCr(extracted, 1).lines);
   const lines: ReceiptLine[] = base.map((l) => {

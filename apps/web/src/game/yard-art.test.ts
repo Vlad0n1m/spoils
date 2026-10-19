@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SITE_KINDS, generateTile, hexLayout, tileDefOfMapId } from "@extract/shared";
 import { webpSize } from "../lib/webp-size";
-import { PUMPJACK, YARD_FENCE_INSET_PX, YARD_GROUND, YARD_GROUND_PX, yardArt } from "./yard-art";
+import { PUMPJACK, YARD_FENCE_INSET_PX, YARD_GRAIN, YARD_GROUND, YARD_GROUND_PX, yardArt } from "./yard-art";
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "../../public");
 
@@ -25,9 +25,15 @@ test("yard art: the oil yard on a generated T2 tile — ground inside the fence,
   const site = map.site!;
   assert.ok(site, "a T2 tile has a yard");
   const art = yardArt(site, "oilfield");
-  assert.equal(art.length, 2);
-  const [ground, prop] = art as [(typeof art)[number], (typeof art)[number]];
+  assert.equal(art.length, 3);
+  const [ground, grain, prop] = art as [(typeof art)[number], (typeof art)[number], (typeof art)[number]];
   assert.equal(ground.layer, "ground");
+  // WP-10 (p. 706): the grit over the stretched ground — the same rect, one terrain tile a YARD_GRAIN.tilePx world px.
+  assert.equal(grain.layer, "grain");
+  assert.deepEqual([grain.x, grain.y, grain.w, grain.h], [ground.x, ground.y, ground.w, ground.h]);
+  assert.equal(grain.tilePx, YARD_GRAIN.oilfield!.tilePx);
+  assert.ok(grain.alpha! > 0 && grain.alpha! < 1);
+  assert.ok(existsSync(join(PUBLIC, grain.src)), grain.src);
   assert.deepEqual(
     [ground.x, ground.y, ground.w, ground.h],
     [site.rect.x + YARD_FENCE_INSET_PX, site.rect.y + YARD_FENCE_INSET_PX, site.rect.w - 2 * YARD_FENCE_INSET_PX, site.rect.h - 2 * YARD_FENCE_INSET_PX],

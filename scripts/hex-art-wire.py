@@ -77,6 +77,11 @@ ASSETS: list[Asset] = [
     # The oil event yard (raid; the renderer is WP-10's): the ground inside the fence and the pumpjack from above.
     A(RAW / "yard-oil.png", "hex/yard-oil.webp", "crop", 1024, quality=80),
     A(RAW / "prop-pumpjack-top.png", "hex/prop-pumpjack-top.webp", "key", 512, aspect=True, hole_max=0.01),
+    # Event objects in a raid (WP-10, HW §9.6): the convoy's truck and the vault's drill, seen from above, drawn instead of
+    # a body (entities.ts PlayerView, EVENT_OBJECT in shared resource-events.ts). PNG: the raid's IconCache reads
+    # /sprites/<name>.png on demand, never in the warm-up.
+    A(RAW / "prop-truck-top.png", "evt_truck.png", "key", 384, aspect=True, hole_max=0.01),
+    A(RAW / "prop-drill-top.png", "evt_drill.png", "key", 256, aspect=True, hole_max=0.01),
 ]
 
 CORE = 26  # max channel above this = the art, not the background

@@ -9,11 +9,45 @@
  * - feeds worldEventsView (world-events-marks.ts) for the minimap / full map markers, including
  *   the per-listener fight signals (EventsMsg.fight) and the full-map heat (BattleState.heat).
  * Reads BattleState.wev / .heat and EventsMsg.fight only: every position drawn here is a public
- * world fact or a quantized server signal.
+ * world fact or a quantized server signal — and, WP-10, the contested pump's holders the server chose to show this
+ * client (EventsMsg.spot, OIL.SPOTLIGHT: rings drawn above the fog), the crash scanner's Signal (a personal notice),
+ * the terminals only within RES_MECH.CRASH.SHOW_PX (the scanner finds them) and the crash's smoke column (above the
+ * fog, at the screen edge when the crash is off-screen: seen from the whole tile, HW §9.6).
  */
 
-import { Assets, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
-import { WEV_KIND, WEV_STATE, decodeFight, type EventsMsg, type MapData, type WorldEvent } from "@extract/shared";
+import { Assets, Container, Graphics, Sprite, Text, Texture, TilingSprite } from "pixi.js";
+import {
+  HOT,
+  KOTH_CTL,
+  OIL,
+  RES_EVENTS,
+  RES_MECH,
+  RES_WEV_KEY,
+  SITE_KINDS,
+  WEV_KIND,
+  WEV_STATE,
+  decodeEventAux,
+  decodeFight,
+  eventObjectHint,
+  eventPillLabel,
+  getCollisionIndex,
+  quotaReachedLabel,
+  resEventOfWevKind,
+  resFullLabel,
+  resourceOfDef,
+  setSiteKind,
+  resActiveToastLabel,
+  unitsToastLabel,
+  eventOfResource,
+  type EventsMsg,
+  type MapData,
+  type ResEventKind,
+  type SiteKind,
+  type WorldEvent,
+} from "@extract/shared";
+import { drawWallSet } from "./ground-chunks";
+import { eventPills, eventPillsOf } from "./event-pills";
+import { yardArt } from "./yard-art";
 import { AudioEngine } from "./audio/engine";
 import { EXTRACT_PILL_BOTTOM_TOUCH, MINIMAP_MARGIN, minimapSize } from "./hud-layout";
 import { safeInsets } from "./safe-area";
@@ -23,9 +57,11 @@ import {
   DROP_COLOR,
   FIGHT_MARK_MS,
   HOT_COLOR,
+  SPOT_COLOR,
   mmss,
   resetWorldEventsView,
   setHeat,
+  spotMarks,
   worldEventsView,
   type WevDropView,
   type WevHotView,
@@ -52,11 +88,38 @@ export function wevToast(kind: number, state: number, zone: string, at: number, 
     return null;
   }
   if (kind === WEV_KIND.HOT) {
-    if (state === WEV_STATE.ANNOUNCED) return { title: "HOT ZONE SOON", sub: `${where} · in ${mmss(at - clock)} · loot refill · ×1.5 container XP`, color: HOT_COLOR };
-    if (state === WEV_STATE.ACTIVE) return { title: "HOT ZONE ACTIVE", sub: `${where} · containers refilled · ×1.5 XP · ${mmss(until - clock)}`, color: HOT_COLOR };
+    if (state === WEV_STATE.ANNOUNCED) return { title: "HOT ZONE SOON", sub: `${where} · in ${mmss(at - clock)} · loot refill · ×${HOT.XP_MULT} container XP`, color: HOT_COLOR };
+    if (state === WEV_STATE.ACTIVE) return { title: "HOT ZONE ACTIVE", sub: `${where} · containers refilled · ×${HOT.XP_MULT} XP · ${mmss(until - clock)}`, color: HOT_COLOR };
     if (state === WEV_STATE.DONE && wasActive) return { title: "HOT ZONE OVER", sub: where, color: 0xc9ced6 };
   }
+  // WP-10 (HW §9.5): a resource event of the tile — announced (the countdown), running, over.
+  const res = resEventOfWevKind(kind);
+  if (res) {
+    const name = RES_EVENTS.KINDS[res].name.toUpperCase();
+    if (state === WEV_STATE.ANNOUNCED) return { title: name, sub: eventPillLabel(res, at - clock), color: RES_COLOR };
+    if (state === WEV_STATE.ACTIVE) return { title: name, sub: resActiveToastLabel(res, zone), color: RES_COLOR };
+    if (state === WEV_STATE.DONE && wasActive) return { title: name, sub: "Over", color: 0xc9ced6 };
+  }
   return null;
+}
+
+/** Resource events' colour (pills, rings, toasts). */
+export const RES_COLOR = 0xf2b84b;
+
+/** The toast of a personal resource notice (EventsMsg.res); null = nothing to say. Pure (tests). */
+export function resToast(msg: NonNullable<EventsMsg["res"]>[number]): ToastMsg | null {
+  switch (msg.t) {
+    case "res": {
+      const r = resourceOfDef(msg.def);
+      return r ? { title: unitsToastLabel(eventOfResource(r), msg.qty), sub: "", color: RES_COLOR } : null;
+    }
+    case "res_full":
+      return { title: resFullLabel(msg.kind, msg.why), sub: "", color: 0xff8a6a };
+    case "res_quota":
+      return { title: quotaReachedLabel(msg.kind, msg.tag), sub: "", color: 0xff8a6a };
+    default:
+      return null;
+  }
 }
 
 /** Status line of one event under the minimap (null = not listed). Pure (tests). */
@@ -66,6 +129,125 @@ export function wevStatusLine(kind: number, state: number, zoneName: string, at:
   if (kind === WEV_KIND.DROP) return state === WEV_STATE.ANNOUNCED ? `Supply drop · ${zone} · ${mmss(at - clock)}` : `Supply drop · ${zone} · landed`;
   if (kind === WEV_KIND.HOT) return state === WEV_STATE.ANNOUNCED ? `Hot zone · ${zone} · in ${mmss(at - clock)}` : `Hot zone · ${zone} · ${mmss(until - clock)}`;
   return null;
+}
+
+/**
+ * The Satellite Crash's smoke column (HW §9.6 «дым виден со всего тайла»): puffs a column keeps, its rise, and where the
+ * edge column may stand — inside the screen, clear of the HUD's top row (wipe, XP, the extract chip) and its bottom bar.
+ */
+export const CRASH_SMOKE = { PUFFS: 11, RISE_PX: 230, PERIOD_MS: 3_600, PUFF_R: 20, EDGE: { TOP: 110, BOTTOM: 150, SIDE: 48 } } as const;
+
+/**
+ * One frame of the crash column in screen px around its foot (pure, for the tests): PUFFS puffs, each rising RISE_PX
+ * over PERIOD_MS with a phase of its own, growing and fading as it climbs, drifting a little with the wind.
+ */
+export function crashSmokePuffs(nowMs: number, scale = 1): Array<{ dx: number; dy: number; r: number; a: number }> {
+  const c = CRASH_SMOKE;
+  const out: Array<{ dx: number; dy: number; r: number; a: number }> = [];
+  for (let i = 0; i < c.PUFFS; i++) {
+    const u = (((nowMs / c.PERIOD_MS + i / c.PUFFS) % 1) + 1) % 1;
+    out.push({
+      dx: (Math.sin(i * 2.4 + u * 3) * 7 + u * 26) * scale,
+      dy: -u * c.RISE_PX * scale,
+      r: (c.PUFF_R + u * 22) * scale,
+      a: (u < 0.15 ? u / 0.15 : 1 - (u - 0.15) / 0.85) * 0.75,
+    });
+  }
+  return out;
+}
+
+/**
+ * Where the column stands on the screen: at its point when that is inside the screen (margin kept for the plume), else
+ * at the screen edge toward it (`edge`, with the direction `angle` for the pip) — so it is seen from the whole tile.
+ */
+export function crashSmokeAnchor(
+  p: { x: number; y: number },
+  w: number,
+  h: number,
+  m: { TOP: number; BOTTOM: number; SIDE: number } = CRASH_SMOKE.EDGE,
+): { x: number; y: number; edge: boolean; angle: number } {
+  const inside = p.x >= 0 && p.y >= 0 && p.x <= w && p.y <= h;
+  const cx = w / 2;
+  const cy = h / 2;
+  const angle = Math.atan2(p.y - cy, p.x - cx);
+  if (inside) return { x: p.x, y: p.y, edge: false, angle };
+  // Along the ray from the screen's centre, to the first side of the inner box (the HUD's rows kept clear).
+  const dx = p.x - cx;
+  const dy = p.y - cy;
+  const left = Math.min(cx, m.SIDE);
+  const top = Math.min(cy, m.TOP);
+  const bottom = Math.min(cy, m.BOTTOM);
+  const kx = dx === 0 ? Infinity : (cx - left) / Math.abs(dx);
+  const ky = dy === 0 ? Infinity : (dy < 0 ? cy - top : cy - bottom) / Math.abs(dy);
+  const k = Math.min(kx, ky);
+  return { x: cx + dx * k, y: cy + dy * k, edge: true, angle };
+}
+
+/**
+ * The event yard of a hex tile (WP-10, HW §6.6): when BattleState.siteKind switches a building set on, its solids join
+ * the client's collision index (setSiteKind: the prediction meets the walls the server's match has), its solids are
+ * drawn (cartoon walls, silo discs) and the kind's art (yard-art.ts: the oil ground and the pumpjack) is laid under them.
+ */
+class YardLayer {
+  readonly root = new Container();
+  private readonly ground = new Container();
+  private readonly solids = new Graphics();
+  private readonly props = new Container();
+  private kind = -1;
+  private map: MapData | null = null;
+  private disposed = false;
+
+  constructor() {
+    this.root.addChild(this.ground, this.solids, this.props);
+    this.root.eventMode = "none";
+  }
+
+  update(map: MapData, kind: number): void {
+    if (this.map === map && this.kind === kind) return;
+    this.map = map;
+    this.kind = kind;
+    this.solids.clear();
+    for (const c of [...this.ground.children, ...this.props.children]) c.destroy();
+    const site = map.site;
+    if (!site) return;
+    setSiteKind(getCollisionIndex(map), map, Math.max(0, kind));
+    if (kind <= 0) return;
+    const set = site.sets[kind];
+    if (!set) return;
+    drawWallSet(this.solids, set.rects, 0x6b5a44, 0xb9a37f);
+    for (const c of set.circles) {
+      this.solids.circle(c.x + 5, c.y + 7, c.r).fill({ color: 0x000000, alpha: 0.25 });
+      this.solids.circle(c.x, c.y, c.r + 4).fill({ color: 0x1b1712 });
+      this.solids.circle(c.x, c.y, c.r).fill({ color: 0x8a8378 });
+      this.solids.circle(c.x - c.r * 0.25, c.y - c.r * 0.25, c.r * 0.45).fill({ color: 0xb8b0a2, alpha: 0.7 });
+    }
+    for (const a of yardArt(site, (SITE_KINDS[kind] ?? "idle") as SiteKind)) {
+      void Assets.load<Texture>(a.src).then((t) => {
+        if (this.disposed || this.kind !== kind || this.map !== map) return;
+        if (a.layer === "grain") {
+          // The grit over the stretched ground (yard-art.ts YARD_GRAIN): one tile a tilePx world px, multiplied in.
+          const g = new TilingSprite({ texture: t, width: a.w, height: a.h });
+          g.position.set(a.x, a.y);
+          const k = (a.tilePx ?? t.width) / (t.width || 1);
+          g.tileScale.set(k, k);
+          g.alpha = a.alpha ?? 0.3;
+          g.blendMode = "multiply";
+          this.ground.addChild(g);
+          return;
+        }
+        const s = new Sprite(t);
+        s.position.set(a.x, a.y);
+        s.width = a.w;
+        s.height = a.h;
+        (a.layer === "ground" ? this.ground : this.props).addChildAt(s, a.layer === "ground" ? 0 : this.props.children.length);
+      }).catch(() => undefined);
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.root.destroy({ children: true });
+  }
 }
 
 /** Toast top (screen px): under the zone toast. */
@@ -164,6 +346,16 @@ class WorldEventsSystem implements GameSystem {
   private readonly flare = new Graphics();
   private readonly puffLayer = new Container();
   private readonly toast = new EventToast();
+  private readonly yard = new YardLayer();
+  private readonly resRings = new Graphics();
+  /** OIL.SPOTLIGHT rings on the screen layer (above the fog). */
+  private readonly spotRings = new Graphics();
+  /** The Satellite Crash's smoke on the screen layer (above the fog; at the screen edge when the crash is off-screen). */
+  private readonly crashSmoke = new Graphics();
+  private resKind: ResEventKind | null = null;
+  private resAnchors: Array<{ x: number; y: number }> = [];
+  /** The crash scanner's last Signal (EventsMsg.res `res_sig`), −1 out of range. */
+  private signal = -1;
   private readonly status = new Container();
   private readonly statusLines: Text[] = [];
   private smoke: Texture | null = null;
@@ -181,7 +373,11 @@ class WorldEventsSystem implements GameSystem {
   private readonly touch = shouldUseTouch();
   private disposed = false;
 
+  private ctxRef: GameContext | null = null;
+
   init(ctx: GameContext) {
+    this.ctxRef = ctx;
+    eventPills.reset();
     resetWorldEventsView();
     try {
       this.eng = AudioEngine.get();
@@ -193,9 +389,12 @@ class WorldEventsSystem implements GameSystem {
     }).catch(() => undefined);
     this.top.addChild(this.flare, this.puffLayer);
     this.status.eventMode = "none";
+    ctx.layers.ground.addChild(this.yard.root, this.resRings);
     ctx.layers.ground.addChild(this.ground);
     ctx.layers.worldTop.addChild(this.top);
-    ctx.layers.screen.addChild(this.status, this.toast.root);
+    this.spotRings.eventMode = "none";
+    this.crashSmoke.eventMode = "none";
+    ctx.layers.screen.addChild(this.crashSmoke, this.spotRings, this.status, this.toast.root);
     const cam = ctx.camera();
     this.resize(cam.width, cam.height);
     this.built = true;
@@ -207,6 +406,18 @@ class WorldEventsSystem implements GameSystem {
   }
 
   onEvents(ev: EventsMsg, ctx: GameContext) {
+    // WP-10: personal resource notices (a grant, no room, the side's quota, the scanner's Signal).
+    for (const r of ev.res ?? []) {
+      if (r.t === "res_sig") {
+        this.signal = r.s;
+        continue;
+      }
+      const t = resToast(r);
+      if (t) this.toast.push(t);
+    }
+    // WP-10 (OIL.SPOTLIGHT): the contested pump's holders through the fog, the latest set.
+    const spot = spotMarks(ev.spot, performance.now() + OIL.SPOTLIGHT.MARK_MS, OIL.SPOTLIGHT.MAX_PTS);
+    if (spot) worldEventsView.spot = spot;
     if (!ev.fight?.length) return;
     const now = performance.now();
     const at = ctx.selfPos();
@@ -235,6 +446,16 @@ class WorldEventsSystem implements GameSystem {
     const drops: WevDropView[] = [];
     const hots: WevHotView[] = [];
     const lines: string[] = [];
+    // WP-10: the tile's yard set (collisions + art), its resource event (rings, pills, map marks).
+    const siteKind = typeof state.siteKind === "number" ? state.siteKind : 0;
+    if (map.site) this.yard.update(map, siteKind);
+    const res = state.wev?.get(RES_WEV_KEY);
+    const self = ctx.self();
+    if (!res || resEventOfWevKind(res.kind) !== "crash" || res.state !== WEV_STATE.ACTIVE) this.signal = -1;
+    eventPills.set(eventPillsOf(res, clock, self ? Number((self as unknown as { load?: number }).load ?? 0) : 0, this.signal));
+    this.drawRes(res, map, now, ctx.selfPos());
+    this.drawCrashSmoke(res, now, ctx);
+    this.drawSpot(now, ctx);
     state.wev?.forEach((e: WorldEvent, key: string) => {
       this.transition(key, e, clock, now);
       if (e.kind === WEV_KIND.DROP) drops.push({ key, state: e.state, x: e.x, y: e.y, r: e.r, at: e.at, until: e.until, zone: e.zone });
@@ -242,6 +463,7 @@ class WorldEventsSystem implements GameSystem {
         const z = map.zones.find((q) => q.id === e.zoneId);
         hots.push({ key, state: e.state, rect: z?.rect ?? null, x: e.x, y: e.y, at: e.at, until: e.until, zone: e.zone });
       }
+      if (key === RES_WEV_KEY) return;
       const line = wevStatusLine(e.kind, e.state, e.zone, e.at, e.until, clock);
       if (line) lines.push(line);
     });
@@ -266,6 +488,111 @@ class WorldEventsSystem implements GameSystem {
     if (!msg) return;
     this.toast.push(msg);
     this.eng?.play("boss_sting", { priority: 3, db: -10 });
+  }
+
+  /**
+   * HW §9.6 «Падение в 7:00, дым виден со всего тайла»: while the Satellite Crash is ACTIVE a grey column rises over its
+   * centre — drawn on the screen layer, so the fog never hides it, and at the screen edge toward it when the crash is
+   * off-screen (a small column and a pip pointing at it). A handful of circles a frame: nothing on a phone's budget.
+   */
+  private drawCrashSmoke(e: WorldEvent | undefined, now: number, ctx: GameContext) {
+    const g = this.crashSmoke;
+    g.clear();
+    if (!e || resEventOfWevKind(e.kind) !== "crash" || e.state !== WEV_STATE.ACTIVE) return;
+    const cam = ctx.camera();
+    const at = crashSmokeAnchor(ctx.toScreen(e.x, e.y), cam.width, cam.height);
+    const scale = at.edge ? 0.55 : Math.max(0.7, Math.min(1.4, cam.zoom * 1.6));
+    for (const p of crashSmokePuffs(now, scale)) {
+      g.circle(at.x + p.dx + 3, at.y + p.dy + 4, p.r).fill({ color: 0x000000, alpha: p.a * 0.18 });
+      g.circle(at.x + p.dx, at.y + p.dy, p.r).fill({ color: 0x8f949b, alpha: p.a * 0.6 });
+      g.circle(at.x + p.dx - p.r * 0.3, at.y + p.dy - p.r * 0.3, p.r * 0.5).fill({ color: 0xd6dadf, alpha: p.a * 0.45 });
+    }
+    if (at.edge) {
+      const a = at.angle;
+      const tip = { x: at.x + Math.cos(a) * 18, y: at.y + Math.sin(a) * 18 };
+      const l = { x: at.x + Math.cos(a + 2.5) * 9, y: at.y + Math.sin(a + 2.5) * 9 };
+      const r = { x: at.x + Math.cos(a - 2.5) * 9, y: at.y + Math.sin(a - 2.5) * 9 };
+      g.poly([tip.x, tip.y, l.x, l.y, r.x, r.y]).fill({ color: RES_COLOR, alpha: 0.95 }).stroke({ width: 1.5, color: 0x111111, alpha: 0.8 });
+    }
+  }
+
+  /** OIL.SPOTLIGHT: a pulsing ring over each holder the server showed (screen space: the fog never hides it). */
+  private drawSpot(now: number, ctx: GameContext) {
+    const g = this.spotRings;
+    g.clear();
+    const marks = worldEventsView.spot.filter((m) => m.until > now);
+    if (marks.length === 0) return;
+    const cam = ctx.camera();
+    const pulse = 0.5 + 0.5 * Math.sin(now / 160);
+    for (const m of marks) {
+      const p = ctx.toScreen(m.x, m.y);
+      if (p.x < -40 || p.y < -40 || p.x > cam.width + 40 || p.y > cam.height + 40) continue;
+      const fade = Math.min(1, (m.until - now) / 600);
+      const r = (26 + 6 * pulse) * Math.max(0.6, cam.zoom);
+      g.circle(p.x, p.y, r).stroke({ width: 4, color: 0x111111, alpha: 0.55 * fade }).circle(p.x, p.y, r).stroke({ width: 2.5, color: SPOT_COLOR, alpha: 0.95 * fade });
+      g.circle(p.x, p.y, 4).fill({ color: SPOT_COLOR, alpha: 0.9 * fade });
+    }
+  }
+
+  /** The resource event's rings on the ground: the pump zone, the valves (their holder's colour), the convoy truck. */
+  private drawRes(e: WorldEvent | undefined, map: MapData, now: number, me: { x: number; y: number }) {
+    const g = this.resRings;
+    g.clear();
+    const kind = e ? resEventOfWevKind(e.kind) : null;
+    worldEventsView.res = null;
+    if (!e || !kind || e.state === WEV_STATE.DONE) return;
+    if (kind !== this.resKind) {
+      this.resKind = kind;
+      const set = map.site?.sets.find((s) => s.kind === RES_EVENTS.KINDS[kind].site);
+      const k = kind === "water" ? "valve" : kind === "scrap" ? "wreck" : kind === "crash" ? "terminal" : kind === "vault" ? "drill" : "";
+      this.resAnchors = k ? (set?.anchors ?? []).filter((a) => a.k === k).map((a) => ({ x: a.x, y: a.y })) : [];
+    }
+    const pulse = 0.5 + 0.5 * Math.sin(now / 300);
+    const aux = decodeEventAux(e.aux);
+    const active = e.state === WEV_STATE.ACTIVE;
+    const warn = e.ctl === KOTH_CTL.CONTESTED || e.ctl === KOTH_CTL.GUARDED;
+    const color = warn ? 0xff5a4a : RES_COLOR;
+    if (kind === "oil") {
+      g.circle(e.x, e.y, OIL.ZONE_R).fill({ color, alpha: active ? 0.06 + 0.04 * pulse : 0.04 });
+      g.circle(e.x, e.y, OIL.ZONE_R).stroke({ width: 10, color, alpha: active ? 0.7 : 0.4 });
+    } else if (kind === "water") {
+      this.resAnchors.forEach((v, i) => {
+        const owned = (aux.v?.[i] ?? "") !== "";
+        g.circle(v.x, v.y, RES_MECH.WATER.VALVE_R).fill({ color: owned ? 0x6ec6ff : RES_COLOR, alpha: 0.08 }).stroke({ width: 8, color: owned ? 0x6ec6ff : RES_COLOR, alpha: 0.75 });
+      });
+    } else if (kind === "convoy") {
+      if (!aux.s) g.circle(e.x, e.y, 220).stroke({ width: 8, color: RES_COLOR, alpha: 0.5 + 0.3 * pulse });
+    } else if (kind === "vault") {
+      // The vault door (the drill's spot): the drill itself is an event object the server draws as a body.
+      const drilling = aux.d !== undefined;
+      for (const p of this.resAnchors) g.circle(p.x, p.y, RES_MECH.OBJECT.REACH_PX).stroke({ width: 6, color: drilling ? 0xff5a4a : RES_COLOR, alpha: 0.5 + (drilling ? 0.3 * pulse : 0.2) });
+    } else {
+      this.resAnchors.forEach((p, i) => {
+        const left = aux.o?.[i] ?? -1;
+        if (left === 0 || !this.anchorShown(kind, p, me)) return;
+        g.circle(p.x, p.y, RES_MECH.OBJECT.REACH_PX).stroke({ width: 6, color: left < 0 ? 0x8a8a8a : RES_COLOR, alpha: left < 0 ? 0.3 : 0.7 });
+      });
+    }
+    const anchors = kind === "crash" ? this.resAnchors.filter((p) => this.anchorShown(kind, p, me)) : this.resAnchors;
+    worldEventsView.res = { kind, state: e.state, x: e.x, y: e.y, r: kind === "oil" ? OIL.ZONE_R : 0, at: e.at, until: e.until, holder: e.holder, warn, anchors };
+  }
+
+  /** The Satellite Crash's terminals are found with the scanner (HW §9.6): drawn only within RES_MECH.CRASH.SHOW_PX. */
+  private anchorShown(kind: ResEventKind, p: { x: number; y: number }, me: { x: number; y: number }): boolean {
+    if (kind !== "crash") return true;
+    const r = RES_MECH.CRASH.SHOW_PX;
+    return (p.x - me.x) ** 2 + (p.y - me.y) ** 2 <= r * r;
+  }
+
+  /** F at an open event object (the server's Match.interact takes it first): the hint of the nearest one in reach. */
+  interactHint(): string | null {
+    const v = worldEventsView.res;
+    if (!v || v.state !== WEV_STATE.ACTIVE || !this.ctxRef) return null;
+    const hint = eventObjectHint(v.kind);
+    if (!hint) return null;
+    const me = this.ctxRef.selfPos();
+    const r2 = RES_MECH.OBJECT.REACH_PX * RES_MECH.OBJECT.REACH_PX;
+    return v.anchors.some((a) => (a.x - me.x) ** 2 + (a.y - me.y) ** 2 <= r2) ? hint : null;
   }
 
   private drawGround(drops: readonly WevDropView[], hots: readonly WevHotView[], now: number) {
@@ -387,6 +714,11 @@ class WorldEventsSystem implements GameSystem {
     for (const s of this.free) s.destroy();
     this.status.destroy({ children: true });
     this.toast.root.destroy({ children: true });
+    this.yard.dispose();
+    this.resRings.destroy();
+    this.spotRings.destroy();
+    this.crashSmoke.destroy();
+    eventPills.reset();
     resetWorldEventsView();
   }
 }

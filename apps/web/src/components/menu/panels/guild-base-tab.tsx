@@ -12,6 +12,7 @@ import type { GuildBaseDto, GuildBasePollDto, GuildDesignDto, GuildErrorBody, Gu
 import type { IntentDto } from "@/lib/spoils-pay/ledger";
 import { GuildEmblem, GuildStrip, GuildTag } from "../guild-look";
 import type { ActResult } from "../party-context";
+import { GuildDonate } from "./guild-donate-dialog";
 
 /**
  * Guild · Base (WP-12; docs/GUILD_SEASON_RULES.md §4, §6.4): the base level and its store (BP by resource),
@@ -230,6 +231,7 @@ export function GuildBaseView({ base, reload, run, say }: { base: GuildBaseDto; 
           ))}
         </ul>
         <p className={NOTE}>Store total: {base.totalLabel}. Building takes BP but never points: points come with the donation.</p>
+        <GuildDonate run={run} reload={load} say={say} />
       </section>
 
       {base.next && (

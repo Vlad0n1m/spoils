@@ -15,6 +15,7 @@ import { onEnterKey } from "@/lib/enter-key";
 import { useSpoilsPayer } from "@/components/spoils-pay/use-spoils-payer";
 import { Paged, PagedTiles, Segmented } from "@/components/paged";
 import { ItemCard } from "./item-card";
+import { MyResourceLots, ResourceLotsBoard, ResourceSell } from "./p2p-resource-lots";
 import { api, timeLeft, useResource, type Resource } from "./use-lobby";
 
 interface P2pResponse {
@@ -94,6 +95,8 @@ export function P2pMarketTab({ stash, registered }: { stash: Resource<StashRespo
               <Segmented options={SIDE} value={side} onChange={setSide} label="Your market" />
               <p className="font-body text-sm text-white/70">{r ? `${pct(r.rules.feeBps)} fee on sales` : ""}</p>
             </div>
+            {side === "sell" && <ResourceSell resources={s?.resources} feeBps={r?.rules.feeBps ?? 0} onListed={() => { setSide("mine"); bump(); }} />}
+            {side === "mine" && <MyResourceLots refreshKey={refreshKey} onChanged={bump} />}
             {side === "sell" ? (
               <section className="toon-panel flex min-h-0 flex-1 flex-col bg-[#161b28]/95 p-4 short:p-3">
                 <h2 className="sr-only">Sell</h2>
@@ -148,8 +151,10 @@ export function P2pMarketTab({ stash, registered }: { stash: Resource<StashRespo
 
 function P2pBoard({ canBuy, refreshKey, onBought, payer }: { canBuy: boolean; refreshKey: number; onBought: () => void; payer: ReturnType<typeof useSpoilsPayer> }) {
   const [cat, setCat] = useState<MarketCat>("all");
+  // WP-10: the Resources chip shows the resource lots (p2p-resource-lots.tsx) in place of the gear.
+  const [resources, setResources] = useState(false);
   const [sort, setSort] = useState<(typeof SORTS)[number]["id"]>("price_asc");
-  const res = useResource<P2pResponse>(`/api/p2p/listings?cat=${cat}&sort=${sort}`);
+  const res = useResource<P2pResponse>(resources ? null : `/api/p2p/listings?cat=${cat}&sort=${sort}`);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState<{ id: string; stage: string } | null>(null);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
@@ -202,20 +207,35 @@ function P2pBoard({ canBuy, refreshKey, onBought, payer }: { canBuy: boolean; re
             <button
               key={c}
               type="button"
-              onClick={() => setCat(c)}
-              aria-pressed={cat === c}
+              onClick={() => {
+                setCat(c);
+                setResources(false);
+              }}
+              aria-pressed={!resources && cat === c}
               className={clsx(
                 "rounded-full border-2 border-black px-3 py-1.5 text-xs tracking-wide transition lg:text-[0.8125rem] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-4",
-                cat === c ? "bg-zooa-lime text-black shadow-[0_2px_0_#000]" : "bg-black/30 text-white/75 hover:text-white",
+                !resources && cat === c ? "bg-zooa-lime text-black shadow-[0_2px_0_#000]" : "bg-black/30 text-white/75 hover:text-white",
               )}
             >
               {CAT_LABEL[c]}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setResources(true)}
+            aria-pressed={resources}
+            className={clsx(
+              "rounded-full border-2 border-black px-3 py-1.5 text-xs tracking-wide transition lg:text-[0.8125rem] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-4",
+              resources ? "bg-amber-300 text-black shadow-[0_2px_0_#000]" : "bg-black/30 text-white/75 hover:text-white",
+            )}
+          >
+            Resources
+          </button>
           <label className="sr-only" htmlFor="p2p-sort">
             Sort
           </label>
           <select
+            hidden={resources}
             id="p2p-sort"
             value={sort}
             onChange={(e) => setSort(e.target.value as typeof sort)}
@@ -229,7 +249,8 @@ function P2pBoard({ canBuy, refreshKey, onBought, payer }: { canBuy: boolean; re
           </select>
         </div>
       </header>
-      {(busy || msg || cannot) && (
+      {resources && <ResourceLotsBoard canBuy={canBuy} refreshKey={refreshKey} onBought={onBought} payer={payer} />}
+      {!resources && (busy || msg || cannot) && (
         <p
           role="status"
           className={clsx(
@@ -247,12 +268,13 @@ function P2pBoard({ canBuy, refreshKey, onBought, payer }: { canBuy: boolean; re
           )}
         </p>
       )}
-      {res.error && <p className="font-body mt-4 shrink-0 text-sm text-rose-300">{res.error}</p>}
-      {!res.error && rows.length === 0 && (
+      {!resources && res.error && <p className="font-body mt-4 shrink-0 text-sm text-rose-300">{res.error}</p>}
+      {!resources && !res.error && rows.length === 0 && (
         <p className="font-body mt-6 shrink-0 rounded-2xl border-2 border-dashed border-white/15 p-6 text-center text-sm text-white/70">
           {res.loading ? "Loading listings…" : "Nothing for sale in this category yet."}
         </p>
       )}
+      {!resources && (
       <Paged as="ul" className="mt-4 short:mt-2" gap={8} minCol={360} maxCols={2} resetKey={`${cat}:${sort}`} label="Market pages">
         {rows.map((l) => {
           const d = describeItem({ def: l.item.def, rarity: l.item.rarity });
@@ -309,6 +331,7 @@ function P2pBoard({ canBuy, refreshKey, onBought, payer }: { canBuy: boolean; re
           );
         })}
       </Paged>
+      )}
     </section>
   );
 }

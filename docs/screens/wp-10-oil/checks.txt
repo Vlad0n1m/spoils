@@ -1,0 +1,56 @@
+OK   the plan's tile 3,-1, cycle 663852 (from oil-plan)
+[oil 08:56:48] T3 3,-1 cycle 663852 starts in 491 s
+OK   index.ts runs a hex host in this process
+OK   the route's rooms are open: 1,-1, 2,-1
+OK   the T3 cycle is in the planner's window: 482 s ahead
+OK   cron world-event-plan answers (200 {"ok":true,"world":{"samples":1,"raised":[],"opened":null,"draining":[],"claimsExpired":0,"hopsExpired":0},"plans":2})
+OK   the plan: oil on 3,-1 cycle 663852, cap 300, PLANNED
+OK   seed_hash committed with the plan, its inputs kept (density 2, H 0)
+OK   the world feed announces it: Oil pump on Ashfall (T3) in 13:02
+[oil 08:57:00] guilds [IW] 88e39366 and [DUST] 89c1f924, three level-10 members each
+OK   four raiders PLAY on 1,-1 with T3 gear over WebSocket
+OK   iw1260d: 1,-1 → 2,-1 through the gate
+OK   iw22912: 1,-1 → 2,-1 through the gate
+OK   dust1a0e0: 1,-1 → 2,-1 through the gate
+OK   dust227ec: 1,-1 → 2,-1 through the gate
+OK   the room of 3,-1 cycle 663852 opens (prewarm)
+OK   the host applied the plan to the room (assignment.plans)
+OK   ANNOUNCED from the cycle start: the pill counts down to 300 s, cap 300
+OK   iw1260d: 2,-1 → 3,-1 (the event room)
+OK   iw22912: 2,-1 → 3,-1 (the event room)
+OK   dust1a0e0: 2,-1 → 3,-1 (the event room)
+OK   dust227ec: 2,-1 → 3,-1 (the event room)
+OK   the tile's ticker says `Oil pump starts in 1:00` a minute before the start
+OK   ACTIVE at 5:00 (res_state active to W)
+OK   GUARDED while the garrison stands
+[oil 09:10:00] the garrison cleared: 10 NPCs
+OK   RUNNING, Held by [IW]
+OK   rounds every 30 s: 8 barrels to [IW]
+OK   the holder's toast: +2 Oil barrels
+OK   W's book holds every barrel in the room (8 of 8 in_raid)
+OK   [DUST] in the zone: Contested — pump stopped
+OK   PvP in the zone: [IW] dealt 180, took 180 (≥ CONTEST_DMG 200 together)
+OK   OIL.SPOTLIGHT: after 20 s of contest the holders show through the fog (EventsMsg.spot)
+OK   contested: the pump stands, no barrel
+OK   [DUST] gone: RUNNING again
+OK   two more rounds: 12 barrels
+OK   iw1260d carries 6 barrels (load 12)
+OK   iw1260d: 3,-1 → 2,-1 with the barrels
+OK   W moved them with the hop: 6 in the 2,-1 room
+OK   iw1260d: 2,-1 → 1,-1
+OK   extracted on 1,-1: the raid result's resources line — 6 Oil barrels
+OK   in the stash: 6, extracted by him for [IW]
+OK   GET /api/stash Resources: [{"resource":"oil","def":"res_oil","units":6,"bp":6,"own":6,"listed":0,"donateBy":1792486608852}]
+OK   donated 6 · 6 BP · points 0 (Donated 6 · 6 BP to the base · points when the event ends)
+OK   a double click (the same requestId) donates once
+OK   [IW]'s base: +6 BP of oil
+[oil 09:12:40] waiting for the event's end (1040 s)
+OK   EXPIRED at 25:00 → the summary → DONE on W
+OK   DONE: EXPIRED, minted 36, contested true
+OK   participants: IW 36 units, 360 dmg, contested; DUST 0 units, 360 dmg, contested
+OK   r revealed after DONE: sha256(r) = the seed_hash published with the plan
+OK   GET /api/world/events/<id> shows r (200)
+OK   the points, once, after DONE: donate 18/18  ref 1:e9f8e6c8-9305-4985-ba39-a6059ac4ef8b (= 6 × 1 × 3 × 1.0)
+OK   cron resource-score finds nothing left ({"ok":true,"pairs":0,"points":0,"voided":0,"quietServers":[]})
+OK   cron invariants: the resource checks are clean (200; failed elsewhere: item_journal, state_counts)
+[oil 09:30:09] the room's book at the end: minted 36, quota per side 150, 0 failed check(s)

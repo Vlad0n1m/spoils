@@ -15,7 +15,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CHAT, feedText, slowModeLabel, tileTickerText } from "./chat.js";
 import { disbandScheduledLabel, gateReplacedLabel, membersLabel } from "./guild-base.js";
-import { KOTH_CTL, eventPillLabel, loadLabel, pumpLabel, unitsToastLabel } from "./resource-events.js";
+import { KOTH_CTL, eventPillLabel, loadLabel, pumpLabel, signalLabel, unitsToastLabel, vaultLabel } from "./resource-events.js";
 import {
   ZERO_REASON_LABEL, leaveGuildLabel, leftMembersPointsLabel, preseasonBannerLabel, prizeCheckLabel, prizeEligible, prizePoolLabel,
   prizeShareLabel, seasonSchedule, seasonScoreColumnLabel, weekCountedLabel, weeklyAccountLimitLabel,
@@ -96,6 +96,10 @@ export const BUILT: Readonly<Record<string, () => string>> = {
   "WIPE IN 1:00 — EVERYTHING ON YOU WILL BE LOST": () => wipeWarnLabels(60_000).message!,
   "OIL PUMP · 2:10": () => eventPillLabel("oil", 130_000),
   "Oil pump: running · next barrel 0:12": () => pumpLabel({ ctl: KOTH_CTL.RUNNING, minted: 10, cap: 300, nextRoundMs: 12_000 }),
+  // WP-10 second pass (HW §9.13): the crash scanner and the vault pill.
+  "Signal 3/5": () => signalLabel(3),
+  "Drill 42% · HP 80% · 2/5 open": () => vaultLabel({ openings: 2, drilling: true, progressPct: 42, hpPct: 80 }),
+  "Vault 2/5 open · plant the drill": () => vaultLabel({ openings: 2, drilling: false, progressPct: 0, hpPct: 0 }),
   "Pump 142/300": () => pumpLabel({ ctl: KOTH_CTL.IDLE, minted: 142, cap: 300 }),
   "+2 Oil barrels": () => unitsToastLabel("oil", 2),
   "Load 36/60 · −18% speed": () => loadLabel(36),

@@ -13,10 +13,12 @@ import { Container, Graphics, GraphicsContext, ImageSource, Sprite, Text, Textur
 import {
   ACT,
   CONTAINER_STATE,
+  EVENT_OBJECT,
   PLAYER,
   RARITY_COLORS,
   WEAPONS,
   WORLD,
+  eventObjectOfNick,
   isSupplyDropId,
   isCacheId,
   firstRaidCrateSlot,
@@ -25,6 +27,7 @@ import {
   type BossSpot,
   type ContainerKind,
   type ContainerSpot,
+  type EventObjectKind,
   type EventsMsg,
   type WeaponId,
 } from "@extract/shared";
@@ -246,6 +249,12 @@ export class PlayerView {
   private roleSet = false;
   private roleNick = "";
   private bossTexReady = false;
+  /**
+   * WP-10 (HW §9.6): an event object — the convoy's truck, the vault's drill (EVENT_OBJECT, by the NPC's nickname) —
+   * drawn as its own sprite from above, turned to Player.aim, without legs, gun, pack or ring; null for everyone else.
+   */
+  private object: EventObjectKind | null = null;
+  private objectTexReady = false;
   /** Player.skin applied (-1 = re-apply). */
   private skinCode = -1;
   /** Sprite size multiplier for the role (boss 1.4, guard 1.08). */
@@ -415,14 +424,22 @@ export class PlayerView {
   setRole(role: number, nickname: string, bosses?: readonly BossSpot[], x = 0, y = 0) {
     const r = npcRole(role);
     // Per-frame fast path: no allocation when nothing changed.
-    if (this.roleSet && r === this.role && nickname === this.roleNick && (r !== "boss" || this.bossTexReady)) return;
+    if (this.roleSet && r === this.role && nickname === this.roleNick && (r !== "boss" || this.bossTexReady) && (!this.object || this.objectTexReady)) return;
+    const obj = r ? eventObjectOfNick(nickname) : null;
+    if (obj) {
+      this.setObjectLook(obj, nickname);
+      return;
+    }
     const bossTex = r === "boss" ? this.icons.get("boss") : null;
     const ready = !!bossTex && bossTex !== Texture.EMPTY;
-    if (this.roleSet && r === this.role && nickname === this.roleNick && ready === this.bossTexReady) return;
+    if (this.roleSet && r === this.role && nickname === this.roleNick && ready === this.bossTexReady && !this.object) return;
     this.roleSet = true;
     this.roleNick = nickname;
     this.bossTexReady = ready;
     this.role = r;
+    this.object = null;
+    this.objectTexReady = false;
+    this.ring.visible = true;
     this.scaleK = r === "boss" ? BOSS_SCALE : r === "guard" ? GUARD_SCALE : 1;
     this.sprite.texture = r === "boss" && ready ? bossTex! : this.tex.player;
     // Until boss.png decoded, a red tint keeps the boss readable.
@@ -459,6 +476,52 @@ export class PlayerView {
     this.status.position.set(0, this.statusY);
   }
 
+  /**
+   * The event object's look (WP-10): its sprite from above (EVENT_OBJECT[obj].px wide, loaded on first sight — until
+   * then a marauder body), its name over it, the HP bar; no legs, gun, pack, badge or ring. Retries until loaded.
+   */
+  private setObjectLook(obj: EventObjectKind, nickname: string) {
+    const def = EVENT_OBJECT[obj];
+    const tex = this.icons.get(def.sprite);
+    const ready = !!tex && tex !== Texture.EMPTY;
+    if (this.roleSet && this.object === obj && this.roleNick === nickname && ready === this.objectTexReady) return;
+    this.roleSet = true;
+    this.roleNick = nickname;
+    this.role = "marauder";
+    this.object = obj;
+    this.objectTexReady = ready;
+    this.scaleK = 1;
+    this.sprite.texture = ready ? tex! : this.tex.player;
+    this.setTint(ready ? 0xffffff : MARAUDER_TINT);
+    if (ready) fitWidth(this.sprite, def.px);
+    else {
+      this.sprite.width = PLAYER_SPRITE_SIZE;
+      this.sprite.height = PLAYER_SPRITE_SIZE;
+    }
+    this.backpack.visible = false;
+    this.bpLevel = -1;
+    this.weaponId = "";
+    this.weapon.visible = false;
+    this.legs.visible = false;
+    this.ring.visible = false;
+    this.badge.visible = false;
+    this.name.text = nickname;
+    this.name.style.fontSize = 13;
+    this.name.style.letterSpacing = 0;
+    const head = -Math.max(PLAYER.RADIUS, (this.sprite.height || PLAYER_SPRITE_SIZE) / 2);
+    this.name.position.set(0, head - 16);
+    this.colorKey = "";
+    this.barsKey = "";
+    this.skinCode = -1;
+    this.statusY = head - 44;
+    this.status.position.set(0, this.statusY);
+  }
+
+  /** The event object this view draws (WP-10), null for a body. */
+  get eventObject(): EventObjectKind | null {
+    return this.object;
+  }
+
   /** NPC role of this view (null = a human player). */
   get npc(): NpcRole {
     return this.role;
@@ -466,6 +529,10 @@ export class PlayerView {
 
   /** `nowMs`: a change from one real weapon to another plays the draw (char-anim swap). */
   setWeapon(weapon: string, nowMs = Number.NaN) {
+    if (this.object) {
+      this.weapon.visible = false;
+      return;
+    }
     if (weapon === this.weaponId) return;
     if (Number.isFinite(nowMs) && isWeaponId(this.weaponId) && isWeaponId(weapon)) this.anim.swap(nowMs);
     this.weaponId = weapon;
@@ -521,7 +588,7 @@ export class PlayerView {
 
   /** Backpack level 0..3 (Player.bp); the icon loads lazily, so this retries until it has one. */
   setBackpack(level: number) {
-    if (this.role === "boss") return;
+    if (this.role === "boss" || this.object) return;
     const lvl = Math.max(0, Math.min(3, Math.floor(level)));
     if (lvl === this.bpLevel && (lvl === 0 || this.backpack.texture !== Texture.EMPTY)) return;
     if (lvl === 0) {
@@ -681,6 +748,20 @@ export class PlayerView {
       walking: (act & ACT.WALK) !== 0,
       reduced: reducedMotion(),
     });
+    if (this.object) {
+      // An event object: a machine, not a walker — it turns to its heading (Player.aim) and nothing bobs.
+      this.body.rotation = aim;
+      this.body.scale.set(1, 1);
+      this.body.position.set(0, 0);
+      this.legs.visible = false;
+      this.mag.visible = false;
+      if (this.flash) {
+        const fa = hitFlashAlpha(nowMs - this.hitAt);
+        this.flash.visible = fa > 0;
+        if (fa > 0) this.flash.alpha = fa;
+      }
+      return;
+    }
     this.body.rotation = aim + pose.rot;
     this.body.scale.set(pose.sx, pose.sy);
     // Recoil: the gun slides back in the hands, the body rocks back a little less.

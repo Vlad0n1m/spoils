@@ -36,6 +36,7 @@ import { itemDef } from "./item-defs.js";
 import { mulberry32, pickWeighted, type Rng } from "./rng.js";
 import { CR_FLOW, LOOT_SOURCES } from "./tile-loot.js";
 import type { TileTier } from "./world-rules.js";
+import { RES_MECH } from "./resource-events.js";
 
 export const DROP = {
   COUNT_MIN: 2,
@@ -91,7 +92,18 @@ export const HOT = {
    */
   CENTRE_SCALE_PX: 6_400,
   BETWEEN_SCALE_PX: 5_000,
+  /** The map side the two scales were tuned on (the 20-block Steppe); another map scales them by its side (hotScales). */
+  REF_MAP_PX: 20_480,
 } as const;
+
+/**
+ * HOT.CENTRE_SCALE_PX / BETWEEN_SCALE_PX for a map `mapW` px wide (WP-10): the same pull relative to the map — a hex
+ * tile (16 384 px) gets × 0.8 (5 120 / 4 000 px), the Steppe keeps its numbers.
+ */
+export function hotScales(mapW: number): { centre: number; between: number } {
+  const k = Number.isFinite(mapW) && mapW > 0 ? mapW / HOT.REF_MAP_PX : 1;
+  return { centre: HOT.CENTRE_SCALE_PX * k, between: HOT.BETWEEN_SCALE_PX * k };
+}
 
 export const FIGHT = {
   /** A listener hears of fights this far away (well past a gunshot's hearing radius). */
@@ -332,6 +344,43 @@ export function planTileAirdrops(lootSeed: number, tier: TileTier, cycleMs: numb
   const [lo, hi] = a.count;
   const count = lo + Math.floor(rng() * (hi - lo + 1));
   return hit && count > 0 ? spreadDrops(rng, count, cycleMs) : [];
+}
+
+/**
+ * The airdrops of a tile cycle with a resource event (HW §9.10, WP-10): at most RES_MECH.EVENT_TILE_AIRDROP.MAX (the
+ * first), never landing in [start − QUIET_BEFORE_MS; start + QUIET_AFTER_MS] of the event — a landing inside moves
+ * just past the window, or just before it when past would run into the last DROP.NO_LAND_LAST_MS of the cycle (the
+ * announcement moves with it). `eventStartMs` null — no event: the plans as they are.
+ */
+export function eventTileDrops(plans: readonly DropPlan[], eventStartMs: number | null, cycleMs: number): DropPlan[] {
+  if (eventStartMs === null) return [...plans];
+  const q = RES_MECH.EVENT_TILE_AIRDROP;
+  const out = plans.slice(0, q.MAX).map((p) => ({ ...p }));
+  const lo = eventStartMs - q.QUIET_BEFORE_MS;
+  const hi = eventStartMs + q.QUIET_AFTER_MS;
+  for (const p of out) {
+    if (p.landAt < lo || p.landAt > hi) continue;
+    const after = hi + 1;
+    const before = lo - 1;
+    const landAt = after <= cycleMs - DROP.NO_LAND_LAST_MS ? after : before;
+    p.landAt = landAt;
+    p.announceAt = landAt - DROP.WARN_MS;
+  }
+  return out.filter((p) => p.announceAt >= 0);
+}
+
+/** A landing point keeps RES_MECH.EVENT_TILE_AIRDROP.SITE_CLEAR_PX from the yard rect of a tile with an event (HW §9.10). */
+export function clearOfYard(x: number, y: number, yard: { x: number; y: number; w: number; h: number } | null | undefined): boolean {
+  if (!yard) return true;
+  const dx = Math.max(yard.x - x, 0, x - (yard.x + yard.w));
+  const dy = Math.max(yard.y - y, 0, y - (yard.y + yard.h));
+  const c = RES_MECH.EVENT_TILE_AIRDROP.SITE_CLEAR_PX;
+  return dx * dx + dy * dy >= c * c;
+}
+
+/** Inside the yard rect (hot zones never pick a POI there, HW §9.10). */
+export function inYard(x: number, y: number, yard: { x: number; y: number; w: number; h: number } | null | undefined): boolean {
+  return !!yard && x >= yard.x && x <= yard.x + yard.w && y >= yard.y && y <= yard.y + yard.h;
 }
 
 /** `count` landings over [FIRST_ANNOUNCE_MS + WARN_MS, cycleMs − NO_LAND_LAST_MS] in equal segments. */

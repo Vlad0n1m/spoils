@@ -914,9 +914,18 @@ interface TakeResult {
  * that the displaced item is auto-placed into storage, or dropped at the player's feet when there
  * is no room (FREE items just vanish).
  */
-function takeSlot(m: Match, rt: PlayerRuntime, t: SearchTarget, key: string, qty: number, to?: SlotKey): TakeResult {
+function takeSlot(m: Match, rt: PlayerRuntime, t: SearchTarget, key: string, qtyIn: number, to?: SlotKey): TakeResult {
   const src = t.loot.slots.get(key)!;
-  const item = toPlain(src);
+  let item = toPlain(src);
+  let qty = qtyIn;
+  // WP-10 (HW §9.9): a resource stack lands in the taker's own lot (pass / corpse_kill / corpse_free), within the load;
+  // a convoy crate's units are minted to the taker within its side's quota.
+  const res = m.resEvents.prepareTake(rt, item, { target: t });
+  if (res) {
+    if (res.max <= 0) return { code: "full", placed: 0 };
+    item = res.item;
+    qty = Math.min(qty, res.max);
+  }
   const s = rt.self.slots;
   const active = rt.self.active;
   let placed = 0;
@@ -927,7 +936,7 @@ function takeSlot(m: Match, rt: PlayerRuntime, t: SearchTarget, key: string, qty
     applyPlan(rt, item, plan);
     placed = plan.placed;
     touched = plan.steps.some((st) => st.key === active);
-  } else if (plan.code === "full" && to && qty === item.qty && s.get(to)) {
+  } else if (!res && plan.code === "full" && to && qty === item.qty && s.get(to)) {
     const d = itemDef(item.def)!;
     if (!accepts(to, d)) return { code: "bad_slot", placed: 0 };
     if (to === "bp" && !bagFitsLevel(s, d.bpLevel ?? 0)) return { code: "bp_not_empty", placed: 0 };
@@ -947,6 +956,7 @@ function takeSlot(m: Match, rt: PlayerRuntime, t: SearchTarget, key: string, qty
   } else {
     return { code: plan.code, placed: 0 };
   }
+  res?.commit(placed);
   if (placed >= src.qty) t.loot.slots.delete(key);
   else src.qty -= placed;
   // Loot v2: the first human to take a created unique fixes its class and find record (sim/mint.ts).

@@ -69,6 +69,7 @@ import {
 } from "@extract/shared";
 import { itemEvents, items } from "../../db/schema";
 import type { Db, Tx } from "./db";
+import { hopResources } from "../world/resource-events";
 import { applyMoves, isUuid, lockItems, type PlannedMove } from "./transition";
 import { destroyInRaid } from "./destroy";
 import { signJoinTicket } from "../join-ticket";
@@ -362,7 +363,8 @@ export async function reserveHop(db: Db, req: HopReserveRequest, now: number): P
     if (Number(arrivals.rows[0]?.n ?? 0) >= GATE.MAX_ARRIVALS) return { res: deny("arrivals_limit") };
 
     // Seats: the party's hold on B, else W's seat rule on B's row (FOR NO KEY UPDATE).
-    const side = entry.response?.side ?? `u:${entry.user_id}`;
+    // WP-10 (HW §9.4): a player who left the session's guild is a solo side for the rest of the session.
+    const side = (await soloAfterGuildLeft(tx, entry.entry_id)) ? `u:${entry.user_id}` : (entry.response?.side ?? `u:${entry.user_id}`);
     const partyId = req.partyId && isUuid(req.partyId) ? req.partyId.toLowerCase() : entry.party_id;
     let held = false;
     if (partyId) {
@@ -539,7 +541,7 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
     const s = req.snapshot;
     if (
       s.v !== HOP.SNAPSHOT_V || s.hopId.toLowerCase() !== hop.hop_id || s.entryId.toLowerCase() !== hop.entry_id ||
-      s.userId.toLowerCase() !== hop.user_id || Number(s.legNo) !== Number(hop.leg_no) || (s.res ?? []).length > 0
+      s.userId.toLowerCase() !== hop.user_id || Number(s.legNo) !== Number(hop.leg_no)
     ) {
       return close("bad_snapshot");
     }
@@ -654,6 +656,13 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       await destroyInRaid(tx, a.match_id, worn.map((i) => ({ id: i.uid!, reportedPct: 0, reason: itemDef(i.def)?.cat === "weapon" ? "wear_zero" : "armor_zero", refId: hop.hop_id })));
     }
     if (dropped.length) alerts.push(`hop ${hop.hop_id}: dropped ${dropped.length} uid(s) that did not check out (${dropped.slice(0, 4).join(", ")})`);
+    // WP-10 (HW §9.9): the resource units move A → B with the session; a seq that is not in A is dropped from the hop
+    // (`hop_dropped`, alerted by hopResources) and leaves the stored snapshot, so B's itemsHash check sees what moved.
+    const resMove = await hopResources(tx, { fromMatch: a.match_id, toMatch: b.match_id, worldId: a.world_id ?? "", hopId: hop.hop_id }, s.res ?? [], new Date(now));
+    const lost = new Set(resMove.dropped.map((d) => `${d.ev.toLowerCase()}:${d.seq}`));
+    const keptRes = (s.res ?? [])
+      .map((r) => ({ ...r, seqs: r.seqs.filter((q) => !lost.has(`${r.ev.toLowerCase()}:${q}`)) }))
+      .filter((r) => r.seqs.length > 0);
 
     if (entry.loadout_id) {
       await tx.execute(sql`update loadouts set match_id = ${b.match_id} where id = ${entry.loadout_id} and status = 'in_raid'`);
@@ -677,7 +686,7 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       update raid_entries set match_id = ${b.match_id}, tile_key = ${b.tile_key}, world_id = ${b.world_id}, leg_no = ${legNo + 1}
       where entry_id = ${entry.entry_id}`);
 
-    const stored: TransitSnapshot = { ...s, items: kept, itemsHash: itemsHashOf(kept, s.res ?? []) };
+    const stored: TransitSnapshot = { ...s, items: kept, res: keptRes, itemsHash: itemsHashOf(kept, keptRes) };
     const nick = await tx.execute<{ nickname: string }>(sql`select nickname from users where id = ${entry.user_id}`);
     const ticket = signJoinTicket({
       userId: entry.user_id,
@@ -735,8 +744,8 @@ const LEG_BOSS_HITS_MAX = 16;
 
 /**
  * raid_boss_hits of one leg (HW §7.5, GS P-6): the bosses the leg's room says the session hit (LegBossHit), one row per
- * boss life. A room that reports kills but no hits (an older host; WP-10 fills real damage shares) gets the Steppe
- * adapter's reading: each boss kill of the leg is one hit of share 1 on a boss of the leg's tier, `boss_id`
+ * boss life. A room that reports kills but no hits (an older host; current hosts send damage shares, death.ts) gets
+ * the Steppe adapter's reading: each boss kill of the leg is one hit of share 1 on a boss of the leg's tier, `boss_id`
  * `<matchId>#kill<n>` (deterministic, so a repeat writes nothing new). Idempotent (primary key).
  */
 export async function insertLegBossHits(
@@ -915,3 +924,13 @@ export async function expireStaleHops(db: Db, now: number): Promise<number> {
 
 export { randomUUID as newHopId, expireHopTx, dropHopClaims, lockHop, lockEntry };
 export type { HopRow };
+
+/** WP-10 (HW §9.4): the session's guild snapshot is set and its player is no longer in that guild (as guildLeftEntries). */
+async function soloAfterGuildLeft(tx: Pick<Tx, "execute">, entryId: string): Promise<boolean> {
+  const r = await tx.execute<{ left: boolean }>(sql`
+    select (e.guild_id is not null and not exists (
+      select 1 from guild_members m join guilds g on g.id = m.guild_id and g.disbanded_at is null
+      where m.user_id = e.user_id and m.guild_id = e.guild_id)) as left
+    from raid_entries e where e.entry_id = ${entryId}::uuid`);
+  return r.rows[0]?.left === true;
+}

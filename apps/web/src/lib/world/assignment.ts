@@ -36,6 +36,7 @@ import { maintenancePhaseAt, readMaintenance } from "./flags";
 import { levelSource } from "./open-level";
 import { ensureWorld, heartbeatFresh, heldSeats, tileLiveStates, type TileLive } from "./world-state";
 import { hopsInto } from "../inventory/hop";
+import { guildLeftEntries } from "./resource-events";
 
 export interface AssignmentQuery {
   host: string;
@@ -138,6 +139,8 @@ export async function hostAssignment(db: Db, q: AssignmentQuery, now: number): P
       hops: await hopsInto(db, server.id, keys),
       plans: await plansForHost(db, server.id, q.host, now),
       feed: await feedLinesSince(db, server.id, q.feedAfter, now),
+      // WP-10 (HW §9.4): sessions whose player left the session's guild — solo sides from now on.
+      guildLeft: await guildLeftEntries(db, server.id),
     },
   };
 }
