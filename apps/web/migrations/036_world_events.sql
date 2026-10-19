@@ -134,6 +134,9 @@ create index if not exists resource_units_holder_idx on resource_units (owner, d
 create index if not exists resource_units_event_state_idx on resource_units (event_id, state);
 create index if not exists resource_units_donation_idx on resource_units (donation_id) where donation_id is not null;
 create index if not exists resource_units_extracted_idx on resource_units (extracted_by, extracted_at) where extracted_by is not null;
+-- The trophies (P-5: units taken from a body, tg = the killer's guild): the A-5 feeder loader reads them by guild and
+-- week at every event's DONE (lib/integrity/event-done.ts) — without it each DONE scanned the whole book.
+create index if not exists resource_units_trophy_idx on resource_units (tg, extracted_at) where tg is not null;
 
 create table if not exists resource_listings (
   id uuid primary key,

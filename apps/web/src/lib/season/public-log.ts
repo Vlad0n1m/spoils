@@ -118,8 +118,25 @@ export async function eventStatsByServer(db: Pick<Db, "execute">, season: Pick<S
   };
 }
 
+/**
+ * How long one web instance reuses the changelog (as the route's s-maxage). The event stats count the season's whole
+ * resource book (every unit of every event, twice per server): /season is force-dynamic, so without this every view of
+ * the public page would run that count.
+ */
+export const CHANGELOG_MEMO_MS = 60_000;
+const changelogMemo = new Map<string, { at: number; dto: Promise<SeasonChangelogDto> }>();
+
 /** GET /api/season/changelog: the world's open level steps and the season's event stats per server. */
 export async function seasonChangelog(db: Pick<Db, "execute">, season: Pick<SeasonInfo, "startsAt" | "endsAt">, now: number = Date.now()): Promise<SeasonChangelogDto> {
-  const [tiles, events] = await Promise.all([tileOpenLog(db, now), eventStatsByServer(db, season)]);
-  return { tiles, events };
+  const key = `${season.startsAt}|${season.endsAt}`;
+  const hit = changelogMemo.get(key);
+  if (hit && now >= hit.at && now - hit.at < CHANGELOG_MEMO_MS) return hit.dto;
+  const dto = Promise.all([tileOpenLog(db, now), eventStatsByServer(db, season)]).then(([tiles, events]) => ({ tiles, events }));
+  if (changelogMemo.size > 8) changelogMemo.clear();
+  changelogMemo.set(key, { at: now, dto });
+  // A failed read is not kept: the next view tries again.
+  dto.catch(() => {
+    if (changelogMemo.get(key)?.dto === dto) changelogMemo.delete(key);
+  });
+  return dto;
 }

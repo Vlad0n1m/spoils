@@ -1274,3 +1274,32 @@ describe("review: late mints, a leave racing a donation, a trophy before the kil
     assert.doesNotMatch(plan, /Seq Scan on resource_units/);
   });
 });
+
+describe("review: the reads that run often stay off a scan of the whole book", () => {
+  test("A-5 at every DONE reads the trophies by the killer's guild (resource_units_trophy_idx), not the whole book", async () => {
+    const g = randomUUID();
+    const plan = await db.transaction(async (tx) => {
+      await tx.execute(sql`set local enable_seqscan = off`);
+      const r = await tx.execute<{ "QUERY PLAN": string }>(sql`
+        explain select u.tg, u.tv, min(u.extracted_at) from resource_units u
+        where 'corpse_kill' = any(u.acq) and u.tg is not null and u.tv is not null and u.extracted_at >= ${new Date(NOW - WEEK)} and u.extracted_at <= ${new Date(NOW)}
+          and u.tg in (${g}::uuid) group by u.tg, u.tv, u.kid`);
+      return r.rows.map((x) => x["QUERY PLAN"]).join("\n");
+    });
+    assert.match(plan, /resource_units_trophy_idx/);
+    assert.doesNotMatch(plan, /Seq Scan on resource_units/);
+  });
+
+  test("/season's changelog is read once a minute per instance (its event stats count the season's whole book)", async () => {
+    await world();
+    const { seasonChangelog, CHANGELOG_MEMO_MS } = await import("../season/public-log");
+    const s = { startsAt: NOW - DAY - Math.floor(Math.random() * 1_000), endsAt: null };
+    const t2 = L.tiles.filter((x) => x.tier === 2);
+    await eventRow(t2[0]!.key);
+    const first = await seasonChangelog(db, s, NOW);
+    assert.equal(first.events.servers[0]!.planned, 1);
+    await eventRow(t2[1]!.key);
+    assert.equal((await seasonChangelog(db, s, NOW + 1_000)).events.servers[0]!.planned, 1, "the same minute: the memo");
+    assert.equal((await seasonChangelog(db, s, NOW + CHANGELOG_MEMO_MS + 1)).events.servers[0]!.planned, 2, "a minute later: read again");
+  });
+});

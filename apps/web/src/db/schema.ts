@@ -3492,6 +3492,8 @@ export const resourceUnits = pgTable(
     eventState: index("resource_units_event_state_idx").on(t.eventId, t.state),
     donation: index("resource_units_donation_idx").on(t.donationId).where(sql`donation_id is not null`),
     extracted: index("resource_units_extracted_idx").on(t.extractedBy, t.extractedAt).where(sql`extracted_by is not null`),
+    // P-5 trophies by the killer's guild and week: the A-5 feeder loader at every event's DONE (integrity/event-done.ts).
+    trophy: index("resource_units_trophy_idx").on(t.tg, t.extractedAt).where(sql`tg is not null`),
     state: check("resource_units_state", sql`${t.state} in ('in_raid', 'in_stash', 'listed', 'guild_store', 'donated', 'destroyed', 'void')`),
     seq: check("resource_units_seq", sql`${t.seq} >= 1`),
     endReason: check("resource_units_end_reason", sql`${t.endReason} is null or ${t.endReason} in ('break', 'mia', 'expire', 'void', 'fuel', 'hop_dropped')`),
