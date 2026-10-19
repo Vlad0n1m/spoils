@@ -3,6 +3,9 @@
 Авторитетная симуляция, 20 Hz. **В БД не ходит** — всё через подписанные вызовы в [[Web (Next.js)]].
 
 - Порт :2567 (`game.spoils.gg`), :2667 (`game-idos.spoils.gg`)
+- **Прод с 19.10.2026 20:18 UTC:** работают 4 хоста blue `eu1-h1…h4` (образ `spoils-game:blue`, heap 1 ГБ через
+  `GAME_NODE_OPTIONS`). Steppe `world-1` остановлен, его образ сохранён как `spoils-game:steppe` и `spoils-rollback:game-0a63b18`
+  для `rollback-steppe`. Журнал деплоя: `docs/deploys/2026-10-19-hex-world.md`.
 - Одна комната `ROOMS.BATTLE` = шард мира. Клиенту разрешён только `joinById`. Матчмейкинга нет.
 - `world/directory.ts` (шарды), `world/clock.ts`, `world/boss-schedule.ts` (`WORLD_SEED_SECRET`), `world/replay-upload.ts`
 - `sim/*`: бой, NPC, боссы, лут пула, экстракт, гранаты, vision/AOI, пати, XP, события, реплеи

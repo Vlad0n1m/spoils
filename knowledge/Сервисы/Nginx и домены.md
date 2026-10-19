@@ -27,3 +27,7 @@ timeout`): нарочные 503 веба (экономика, `idos_unavailable`
 `nginx -t` всех трёх файлов на версии VPS (nginx 1.28) — `deploy/scripts/nginx-conf.e2e.test.mjs`, без предупреждений.
 
 Конфиги: `spoils.conf`, `spoils-idos-redirect.conf` (вместо `spoils-idos.conf`, тот — для отката), `catch-all.conf`. HTTPS через certbot (`/var/www/certbot`). Всё на одном VPS.
+
+**Прод с 19.10.2026** (`docs/deploys/2026-10-19-hex-world.md`): новые `spoils.conf` и `spoils-zz-idos-redirect.conf`
+стоят на VPS. Папку `/var/cache/nginx` (родителя кэша `world_hex`) пришлось создать руками: без неё `nginx -t` падает,
+а CI это не ловит. После переключения `game.spoils.gg/` и `game-idos.spoils.gg` отдают 502, пока не выйдет оболочка #1.
