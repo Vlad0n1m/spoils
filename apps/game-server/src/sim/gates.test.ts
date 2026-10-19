@@ -1,9 +1,10 @@
 /**
  * Gates of a tile room in the sim (WP-8; docs/HEX_WORLD.md §7.1–§7.3, §8.5): BattleState.gates from the neighbour
- * data (every state of the HW §7.2 table, stale data), the channel's local refusals with their numbers, what breaks
- * it (leaving the half-circle, a shot, a heal, a reload) and what resets it (damage from a human), the frozen
- * inventory, the extract channel excluded, the arrival (items, HP, extracts armed by the session's time, the shield:
- * the first action ends it, an attack lands GATE.REVEAL_MS late, READY), Gate watch, `First crossing`.
+ * data (every state of the HW §7.2 table, stale data; the maintenance drain of HW §15 step 3 on a T2, the rim and a
+ * T1), the channel's local refusals with their numbers, what breaks it (leaving the half-circle, a shot, a heal, a
+ * reload) and what resets it (damage from a human), the frozen inventory, the extract channel excluded, the arrival
+ * (items, HP, extracts armed by the session's time, the shield: the first action ends it, an attack lands
+ * GATE.REVEAL_MS late, READY), Gate watch, `First crossing`.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -130,17 +131,50 @@ test("BattleState.gates: every state of HW §7.2 from the neighbours, stamped wi
   if (k5) assert.equal(st(k5), GATE_STATE.OPENING);
   const e = g.gates[0]!;
   assert.equal(e.destWipeS, Math.floor((byKey.get(m.gates.views.find((v) => v.slot === e.slot)!.to)!.wipeAt - m.state.startedAt) / 1000), "the destination's wipe on this room's clock");
-  // Maintenance `closing`: only toward T1.
+  // Maintenance `closing` (HW §15 step 3): open only one ring inward (2,-1 is a T2 of ring 2: its T1s) — never along
+  // ring 2 or out to the rim.
   m.gates.setNeighbours(base, wall.t, "closing");
   step(GATE.PUBLISH_MS);
   const drain = parseGates(m.state.gates, m.state.clockMs);
   for (const x of drain.gates) {
     const v = m.gates.views.find((y) => y.slot === x.slot)!;
-    assert.equal(x.st === GATE_STATE.DRAIN, v.tier !== 1, `${v.to} T${v.tier}`);
+    assert.equal(x.st === GATE_STATE.DRAIN, L.byKey.get(v.to)!.ring >= 2, `${v.to} T${v.tier} ring ${v.ring}`);
   }
+  assert.ok(drain.gates.some((x) => x.st === GATE_STATE.DRAIN) && drain.gates.some((x) => x.st !== GATE_STATE.DRAIN));
+  // The rim (a T4 of ring 3 borders no T1): its gates into ring 2 stay open, those along the rim drain.
+  const rim = room("3,-2");
+  rim.m.gates.setNeighbours(neighbours(rim.m.gates.views.map((v) => v.to)), rim.wall.t, "closing");
+  rim.step(GATE.PUBLISH_MS);
+  const rimSt = new Map(parseGates(rim.m.state.gates, rim.m.state.clockMs).gates.map((x) => [rim.m.gates.views.find((v) => v.slot === x.slot)!.to, x.st]));
+  assert.deepEqual([...rimSt.entries()].filter(([, st]) => st !== GATE_STATE.DRAIN).map(([k]) => k).sort(), ["2,-1", "2,-2"]);
   // No new data: the clients see it stale after GATE.STALE_MS.
   step(GATE.STALE_MS + 2 * GATE.PUBLISH_MS);
   assert.equal(parseGates(m.state.gates, m.state.clockMs).stale, true);
+});
+
+test("the drain on a T1 (HW §15 step 3): in `closing` T1 ↔ T1 stays open and T1 → T2/T3 is `drain`; `announced` and `deploying` leave every gate open", () => {
+  const { m, wall, step } = room("1,0");
+  const base = neighbours(m.gates.views.map((v) => v.to));
+  const states = () => new Map(parseGates(m.state.gates, m.state.clockMs).gates.map((x) => [m.gates.views.find((v) => v.slot === x.slot)!.to, x.st]));
+  const byPhase = (phase: "announced" | "closing" | "deploying") => {
+    m.gates.setNeighbours(base, wall.t, phase);
+    step(GATE.PUBLISH_MS);
+    return states();
+  };
+  // 1,0 borders two T1s (1,-1 and 0,1, ring 1), two T2s (2,-1 and 2,0) and a T3 (1,1) of ring 2; its sixth edge faces the lobby.
+  const closing = byPhase("closing");
+  assert.deepEqual([...closing.keys()].sort(), ["0,1", "1,-1", "1,1", "2,-1", "2,0"]);
+  for (const [k, st] of closing) {
+    const to = L.byKey.get(k)!;
+    assert.equal(st === GATE_STATE.DRAIN, to.tier !== 1, `${k} T${to.tier}: ${st}`);
+  }
+  assert.equal(closing.get("1,-1"), GATE_STATE.OPEN);
+  assert.equal(closing.get("0,1"), GATE_STATE.OPEN);
+  // Before the drain (the banner only) and after it (the hosts are switching, rejoins pass): no gate is `drain`.
+  for (const phase of ["announced", "deploying"] as const) {
+    const s = byPhase(phase);
+    assert.deepEqual([...s.values()], [...s.values()].map(() => GATE_STATE.OPEN), `${phase}: ${[...s.entries()].join(" ")}`);
+  }
 });
 
 test("the channel's local refusals carry their numbers: kit_light have/need, cooldown waitMs, newbie, first raid, in combat, too late, update", () => {

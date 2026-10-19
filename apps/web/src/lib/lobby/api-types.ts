@@ -107,4 +107,6 @@ export interface WorldJoinErrorBody {
   retryInMs?: number;
   settlesAt?: number;
   key?: string;
+  /** 503 `maintenance`: the window's switch (epoch ms, lib/maintenance/window.ts) — the same body on Steppe and hex. */
+  maintenanceAt?: number;
 }

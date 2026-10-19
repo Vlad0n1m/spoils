@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import {
   gateWorldJoin,
   lobbyClosed,
+  bannerClock,
   maintenanceBannerText,
   maintenanceDto,
   maintenancePhase,
@@ -71,6 +72,20 @@ describe("phases", () => {
     assert.equal(maintenanceBannerText(d, W.bannerFrom - 1, fmt), null);
     assert.equal(maintenanceBannerText(maintenanceDto(null, AT), AT, fmt), null);
     assert.equal(maintenanceBannerText(null, AT, fmt), null);
+  });
+  test("banner clock: the time alone on the viewer's day, with the weekday on another (the banner shows 24 h ahead)", () => {
+    // Local wall times (the viewer's zone, whatever the test machine's is): Mon 19 Oct 2026 07:00 looking at Tue 06:00.
+    const now = new Date(2026, 9, 19, 7, 0).getTime();
+    assert.equal(bannerClock(new Date(2026, 9, 19, 23, 5).getTime(), now, "en-GB"), "23:05");
+    assert.equal(bannerClock(new Date(2026, 9, 20, 6, 0).getTime(), now, "en-GB"), "Tue 06:00");
+    assert.equal(bannerClock(new Date(2026, 9, 20, 5, 5).getTime(), now, "en-GB"), "Tue 05:05");
+    const d = maintenanceDto(W, W.bannerFrom);
+    const text = maintenanceBannerText(
+      { ...d, at: new Date(2026, 9, 20, 6, 0).getTime(), lobbyCloseAt: new Date(2026, 9, 20, 5, 5).getTime(), bannerFrom: now },
+      now,
+      (ms) => bannerClock(ms, now, "en-GB"),
+    );
+    assert.equal(text, "Update at Tue 06:00: new drops close at Tue 05:05, raids on the map play out.");
   });
 });
 

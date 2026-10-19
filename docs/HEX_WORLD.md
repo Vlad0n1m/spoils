@@ -20,7 +20,7 @@
 
 | Модуль (`packages/shared/src/`) | Объекты | Функции | Разделы |
 |---|---|---|---|
-| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`; блок, клетка рельефа и цикл — из `WORLD` движка), `OPEN_LEVEL`, `SERVER`, `GEN` (вкл. `RECIPES` по зонам, `SITE_BASE`), `NPC_TILE`, `GATE`, `GATE_STATE`/`GATE_STATE_LABEL`, `GATE_DENY_LABEL`/`GATE_DENY_FALLBACK`, `GATE_FLAG`/`GATE_FLAG_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW`, `MAINTENANCE` | `parseGates`/`encodeGates`, `gateLabel`, `gateDenyLabel`, `gateReadyLabel`, `fmtCountdown`, `fmtThousands`, `fmtPct`, `fmtMonthDay`, `fmtOrdinal`, `tierName`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState`; подписи `wipeWarnLabels`, `firstCrossingSteps`, `noFreeExtractHint`, `freeKitLimitLabel`, `paidEvacLeftLabel`, `maintenanceLabel`, `newServerLabel`, `serverPickErrorLabel` | §2–§8, §12, §15 |
+| `world-rules.ts` | `TILE` (вкл. `HEX`, `EDGES`; блок, клетка рельефа и цикл — из `WORLD` движка), `OPEN_LEVEL`, `SERVER`, `GEN` (вкл. `RECIPES` по зонам, `SITE_BASE`), `NPC_TILE`, `GATE`, `GATE_STATE`/`GATE_STATE_LABEL`, `GATE_DENY_LABEL`/`GATE_DENY_FALLBACK`, `GATE_FLAG`/`GATE_FLAG_LABEL`, `HOP`, `SEAT`, `EVAC`, `NEWBIE`, `ENTRY`, `WORLD_MAP`, `WIPE_ARROW`, `MAINTENANCE` | `parseGates`/`encodeGates`, `gateLabel`, `gateDenyLabel`, `gateReadyLabel`, `fmtCountdown`, `fmtThousands`, `fmtPct`, `fmtMonthDay`, `fmtUtcClock`, `fmtOrdinal`, `tierName`, `openLevelForP75`, `tileSeatCap`, `sideSeatCap`, `gateKitCents`, `loadBucket`, `capLeftBucket`, `wipeWarnState`, `drainGateOpen` (ворота в фазе `closing`, §15 шаг 3); подписи `wipeWarnLabels`, `firstCrossingSteps`, `noFreeExtractHint`, `freeKitLimitLabel`, `paidEvacLeftLabel`, `maintenanceLabel`, `maintenanceFeedFields` (поля строки ленты `maintenance`, §11.1), `newServerLabel`, `serverPickErrorLabel` | §2–§8, §12, §15 |
 | `resource-events.ts` | `RES_EVENTS`, `RES_PLAN`, `LOAD`, `OIL`, `KOTH_CTL`, `RES_MECH` (вода, конвой, свалка, спутник, банк, лаборатория), `RES_MARKET`, `RESOURCE_NAME` | `eventCapUnits`, `sideQuotaUnits`, `kothCtl`/`kothRound`/`kothAdvance`, `loadSpeedMult`, `unitsForLoad`, `maxLiveEvents`, `hourBudgetBp`, `kindWeight`, `eventObjectUnits`, `splitByWeight`, `scheduledResources`/`resEventEnabled`; подписи `pumpLabel`, `loadLabel`, `unitsToastLabel`, `eventPillLabel`, `quotaReachedLabel` | §9 |
 | `tile-loot.ts` | `RV`, `STAKE`, `TILE_SPOTS`, `BUDGET`, `MINT_TABLES`, `LOOT_SOURCES`, `CR_FLOW`, `ITEM_SINKS`, `REGULATOR`, `INCOME_TARGETS`, `SHOP_GUARD` | `rvCents`, `stakeCentsOf`, `stakeItemsOf`, `tileBudget`, `slotPrice`, `expectedMintRv`, `flarePriceCr`, `regulatorStep` | §6, §10 |
 | `chat.ts` | `CHAT` (вкл. `FEED` с `allServers`, `TILE_TICKER`, очередь ленты `FEED_QUEUE`, `AUTO`, `UI`) | `chatChannelKey`, `parseChatChannel`, `chatSlowMs`, `feedText`, `feedChannels`, `tileTickerText`, подписи `slowModeLabel`, `chatBadgeText` | §11 |
@@ -426,7 +426,9 @@
   (ивент получает `VOID`); гарнизон стоит, ворота работают. На карте мира — `Restarted · looted`; игрокам —
   `Server restarted — your gear is back in your stash`. Полный лут — со следующего вайпа. Тест: перезапуск → 0 созданных
   предметов. Стенд WP-17 (`pnpm stand:hosts`, настоящие web и два хоста): `kill -9` хоста и запуск с тем же
-  id void-ят только его комнаты, только его тайлы открываются пустыми (7–16 с), второй хост и его игрок не тронуты. Правило `OPERATIONS.md`: никогда не перезапускать все хосты разом. В коде (WP-7): строки — shared
+  id void-ят только его комнаты, только его тайлы открываются пустыми (5–16 с по всем прогонам, разбивка —
+  `OPERATIONS.md` «Стенд хостов»), второй хост и его игрок не тронуты. Правило `OPERATIONS.md`: никогда не
+  перезапускать все хосты разом. В коде (WP-7): строки — shared
   `TILE_RESTARTED_LABEL`, `SERVER_RESTARTED_LABEL` (`world-api.ts`; плашка тайла — `hexTilePlate` по `reopenEmpty`);
   «последняя сессия кончилась крахом» (её вход void вместе с комнатой тайла: void-orphans или протухший heartbeat) —
   `lib/world/restart.ts`, лобби получает `MeWorldDto.restarted`, попытка rejoin — `not_on_map` с этой фразой.
@@ -841,7 +843,7 @@ x, y, r, 16 точек прибытия, укрытия коридора),
 | 4 | sealed | `Sealed` |
 | 5 | opening | `Opening…` |
 | 6 | offline (heartbeat цели старше `SERVER.OFFLINE_AFTER_MS`; **никогда** не из-за версии) | `Offline` |
-| 7 | drain (окно обслуживания, §15) | `Maintenance — only toward T1` |
+| 7 | drain (окно обслуживания, §15: в `closing` открыты только ворота в тайл кольцом ниже и T1↔T1 — `drainGateOpen`) | `Maintenance — only toward T1` |
 
 Имя и тир цели клиент берёт из раскладки по своему `BattleState.tile` и слоту.
 
@@ -1118,7 +1120,8 @@ void), `loadout.ts`, `world.ts`, `lobby/join.ts`, `world/assignment.ts`, `season
 
 **Ворота в симуляции.** Строка `gates` пишется раз в `GATE.PUBLISH_MS` из соседей последнего `assignment`; штамп —
 время этого ответа, поэтому хост, потерявший W, через `STALE_MS` показывает клиентам `No live gate data`. Состояния:
-нет соседа или `alive` ложно → `offline`; `sealed`; окно `closing` и цель не T1 → `drain`; у соседа нет комнаты →
+нет соседа или `alive` ложно → `offline`; `sealed`; окно `closing` и цель не кольцом ниже и не T1↔T1 → `drain`
+(`drainGateOpen` в shared, его же проверяет reserve W; до WP-17-finish — «цель не T1», кольцо 3 оставалось без ворот); у соседа нет комнаты →
 `opening`; ≤ `CLOSE_MS` до вайпа → `closed_wipe`; занято ≥ места → `full`; ≤ `WARN_MS` → `warn`. Канал стартует только
 внутри полукруга (`dx² + dy² ≤ r²` и внутри гекса) при свежих данных; локальные отказы — с числами (`kit_light`
 have/need, `reserve_cooldown` waitMs). Канал рвут выход из зоны, выстрел, граната, лечение, перезарядка, старт эвакуации;
@@ -1931,6 +1934,7 @@ M/D окна. Ручной правки нет; аварийная — толь�
 | `season_top3` | `[XYZ] moved to #2 in Season 1` | да |
 | `sector_closes` | `Sector C closes — low population` | нет |
 | `server_opened` | `Server EU-2 is open` | все серверы (лента и Global каждого сервера, `allServers`) |
+| `maintenance` | `Update on Oct 20 at 06:00 UTC: new drops close at 05:05 UTC` — окно обслуживания (§15 шаг 1): раз на окно в каждом канале, с его `bannerFrom` (минута мира W, `lib/maintenance/feed.ts`); время абсолютное, UTC; лобби, закрытое в предыдущие сутки UTC (переключение в 00:00–00:54), — со своим днём: `Update on Oct 20 at 00:30 UTC: new drops close at Oct 19 23:35 UTC` | все серверы, как `server_opened` |
 
 - Лимиты ленты: ≤ 1 строки в 10 с на сервер, одинаковые события склеиваются; в Global — ≤ 1 системной строки в 60 с.
   Вайпов, позиций и **живых** тегов держателей в ленте нет — тег появляется только по итогам, лента не работает как радар.
@@ -2557,24 +2561,37 @@ WP-8). **Ивенты:** `world_events`, `resource_units`,
   - Окно хранится в `economy_params.maintenance` = `{at, bannerFrom, lobbyCloseAt, note}`; запись и отмена — в
     `admin_audit`.
   - **Читатель ключа — web** (`HEX_WORLD_PLAN.md` §5 п. 111, 112, по умолчанию): `lib/maintenance/window.ts` (фазы
-    `announced` / `closing` / `deploying`), `GET /api/maintenance`, баннер; `POST /api/world/join` с `lobbyCloseAt` до
-    `cancel` пускает только rejoin и админов (Steppe — `worldJoinUnlessMaintenance`, гексы — `hexJoin`). Мир гексов
+    `announced` / `closing` / `deploying`; все читатели берут фазу по часам мира `worldNow()` — в production это
+    настенные часы, а dev-сдвиг `WORLD_DEV_CLOCK_OFFSET_MS` двигает баннер, оба лобби и мир гексов вместе, п. 904),
+    `GET /api/maintenance`, баннер; `POST /api/world/join` с `lobbyCloseAt` до
+    `cancel` пускает только rejoin и админов (Steppe — `worldJoinUnlessMaintenance`, гексы — `hexJoin`; админ на обоих —
+    `lib/maintenance/admin.ts` `lobbyAdmin`: роль, без бана, сессия не старше `users.session_epoch`; отказ на обоих — одно
+    тело: 503 `maintenance`, фраза фазы `lobbyClosedMessage`, `maintenanceAt`). Мир гексов
     читает тот же разбор через `lib/world/flags.ts`. Код — ветка `wp-17-maintenance-web` от `main`: в `hex-world` влита
-    финалом WP-17, в `main` — ещё нет (для первого окна на Steppe — влить и выкатить до `schedule`).
+    финалом WP-17, в `main` — ещё нет (для первого окна на Steppe — влить и выкатить до `schedule`). Эпохи сессии
+    (WP-13) и ленты (WP-14) в `main` нет: там ветка верна как есть, а первое окно на Steppe объявляет только баннер.
     `maintenance.sh schedule` отказывает, если работающий web ключ не отдаёт (`--without-reader` — только объявление).
 
   Шаги окна (кто читает фазу в мире гексов — `HEX_WORLD_PLAN.md` §5 п. 115):
-  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`, `components/maintenance-banner.tsx`) и в
-     ленте (WP-14);
+  1. за 24 ч баннер на `/play` и в оболочке (`MAINTENANCE.BANNER_BEFORE_MS`, `components/maintenance-banner.tsx`; время
+     в поясе зрителя, не в его сегодняшний день — с днём недели: `Update at Tue 06:00`) и в
+     ленте: строка `maintenance` (§11.1) всем серверам, раз на окно — её пишет минута мира W (cron `world-event-plan`,
+     `lib/maintenance/feed.ts`) с `bannerFrom` до `at`; повтор в канал, где строка этого окна уже есть, не пишется,
+     канал без неё (копию выбросила очередь Global, сервер открылся внутри окна) получает её следующей минутой;
   2. за 55 мин вход из лобби закрывается (`MAINTENANCE.LOBBY_CLOSE_BEFORE_MS` = цикл тайла + `TILE.LOBBY_ENTRY_CLOSE_MS`):
      свежий вход получает 503 `maintenance`. Всем в рейде — `Maintenance in 45:00 — leave through T1`
      (`maintenanceLabel`, WP-9);
-  3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`, подпись ворот `Maintenance — only toward T1`, WP-8);
+  3. ворота только в тайл кольцом ниже или T1↔T1 (`drain`, подпись ворот `Maintenance — only toward T1`, WP-8):
+     правило — `drainGateOpen` (shared), им же считают ворота комнаты (`sim/gates.ts`) и reserve W
+     (`lib/inventory/hop.ts`, отказ `busy`); с кольца 3 (T3 и T4, у них нет соседа T1) путь — через кольцо 2;
   4. тайлы после своего вайпа не открываются (WP-7) — за ≤ 45 мин мир пустеет. В коде: цикл, чей прогрев попадает в
      `closing`, назначение не открывает, в `deploying` — снова открывает (`lib/world/assignment.ts`); hex join отвечает
-     503 `maintenance` всем, кроме админов (смоук: открытый сервер, у которого в списке статус `maintenance`, для админа
-     открыт); список серверов в `closing` / `deploying` показывает `maintenance`, выбор такого сервера — отказ.
-     Тесты — `hex-world.test.ts`, блок «maintenance in the hex world»;
+     503 `maintenance` всем, кроме rejoin и админов: rejoin активного входа в живую комнату тайла проверяется раньше окна
+     (`rejoin: true`, билет в его комнату; `rejoinOnly` без входа — по-прежнему `not_on_map`), админ — смоук (открытый
+     сервер, у которого в списке статус `maintenance`, для админа открыт); список серверов в `closing` / `deploying`
+     показывает `maintenance`, выбор такого сервера — отказ; после `cancel` (строка удалена) список, назначение и лобби
+     открыты со следующего запроса. Тесты — `hex-world.test.ts`, блок «maintenance in the hex world», и через настоящие
+     роуты — `maintenance-routes.test.ts`;
   5. выкатка: web → хосты новой сборки на **другом** цвете (прошлый релиз остаётся в своём образе и в
      `spoils-game:previous`) → смоук под админом (лобби для остальных закрыто до `cancel`, тайлы новой сборки
      открываются) → переключение оболочки, загруженной заранее с `deploy=false` → `maintenance.sh cancel`.

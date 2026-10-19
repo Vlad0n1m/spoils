@@ -40,6 +40,8 @@ import {
   hexTilePlate,
   openLevelAt,
   worldServerName,
+  feedText,
+  maintenanceFeedFields,
   type OpenLevel,
   type WorldServerDto,
   type ShardOpenRequest,
@@ -87,6 +89,7 @@ const META = worldMetaFile("s1a")!;
 const W = "eu1";
 const HOST = "eu1-h1";
 const MIN = 60_000;
+const HOUR_MS = 60 * MIN;
 const DAY = 86_400_000;
 /** The real clock: lockAndIssueTicket and the lazy void run on it. */
 const NOW = Date.now();
@@ -1227,7 +1230,7 @@ describe("servers: a new one, draining, the picker (HW §5.1–§5.3)", () => {
   });
 });
 
-describe("maintenance in the hex world (HW §15 step 4, plan §5 p. 111, 115, 221)", () => {
+describe("maintenance in the hex world (HW §15 steps 1, 4, plan §5 p. 111, 115, 221)", () => {
   test("serverList: every server `maintenance` in closing and deploying, open before; selectServer refuses it", async () => {
     await server(W);
     await maintenance({ bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW + 10 * MIN, at: NOW + 20 * MIN });
@@ -1266,6 +1269,127 @@ describe("maintenance in the hex world (HW §15 step 4, plan §5 p. 111, 115, 22
     await maintenance({ bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW + 10 * MIN, at: NOW + 20 * MIN });
     const ok = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V }, NOW);
     assert.ok(ok.ok, JSON.stringify(!ok.ok && ok.body));
+  });
+
+  test("hexJoin in closing and deploying: a raider on a running tile room rejoins it (its signed ticket, nothing claimed); rejoinOnly with nothing on the map keeps not_on_map", async () => {
+    await boot();
+    const key = lobbyT1(NOW);
+    const { req } = await openRoom(key);
+    await beat(req.matchId, key, req.cycleId, { seatHolders: 1, active: 1 });
+    const p = await user();
+    const entryId = await addEntry({ matchId: req.matchId, userId: p.userId, tileKey: key, cycle: req.cycleId });
+    const nobody = await user();
+    for (const [phase, w] of [
+      ["closing", { bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 5 * MIN, at: NOW + 20 * MIN }],
+      ["deploying", { bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 20 * MIN, at: NOW - 10 * MIN }],
+    ] as const) {
+      await maintenance(w);
+      assert.deepEqual((await serverList(db, NOW)).map((x) => x.status), ["maintenance"], phase);
+      for (const rejoinOnly of [false, true]) {
+        const r = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V, ...(rejoinOnly ? { rejoinOnly } : {}) }, NOW);
+        assert.ok(r.ok, `${phase} ${rejoinOnly}: ${JSON.stringify(!r.ok && r.body)}`);
+        assert.deepEqual(
+          [r.body.rejoin, r.body.matchId, r.body.roomId, r.body.ticket.entryId, r.body.ticket.matchId, r.body.ticket.tileKey, r.body.hex?.tileKey],
+          [true, req.matchId, req.roomId, entryId, req.matchId, key, key],
+          phase,
+        );
+        assert.equal(r.body.wipeAt, req.endsAt);
+        assert.ok(sigOk(r.body.ticket), "a ticket the host accepts");
+      }
+      const rj = await hexJoin(db, nobody, { protocolV: PROTOCOL_V, rejoinOnly: true }, NOW);
+      assert.ok(!rj.ok && rj.status === 409 && rj.body.error === "not_on_map", `${phase}: ${JSON.stringify(rj)}`);
+      assert.equal(!rj.ok && rj.body.message, "Your raider is no longer on the map.");
+      const fresh = await hexJoin(db, nobody, { server: W, protocolV: PROTOCOL_V }, NOW);
+      assert.ok(!fresh.ok && fresh.status === 503 && fresh.body.error === "maintenance", `${phase}: ${JSON.stringify(fresh)}`);
+    }
+    const n = async (q: ReturnType<typeof sql>) => Number((await db.execute<{ n: number }>(q)).rows[0]!.n);
+    assert.equal(await n(sql`select count(*)::int as n from seat_claims where user_id in (${p.userId}, ${nobody.userId})`), 0, "a rejoin claims no seat");
+    assert.equal(await n(sql`select count(*)::int as n from raid_entries where user_id in (${p.userId}, ${nobody.userId})`), 1, "and makes no entry");
+  });
+
+  test("cancel (the row removed): the server list, the assignment and the hex lobby open again", async () => {
+    await boot();
+    const key = lobbyT1(NOW);
+    const { req } = await openRoom(key);
+    await beat(req.matchId, key, req.cycleId);
+    const p = await user();
+    await maintenance({ bannerFrom: NOW - 30 * MIN, lobbyCloseAt: NOW - 5 * MIN, at: NOW + 20 * MIN });
+    assert.deepEqual((await serverList(db, NOW)).map((x) => x.status), ["maintenance"]);
+    assert.equal((await boot()).maintenance, "closing");
+    const shut = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(!shut.ok && shut.status === 503 && shut.body.error === "maintenance", JSON.stringify(shut));
+    // maintenance.sh cancel deletes the row (flags.ts reads it uncached: the next request sees it).
+    await db.execute(sql`delete from economy_params where key = 'maintenance'`);
+    assert.deepEqual((await serverList(db, NOW)).map((x) => x.status), ["open"]);
+    assert.equal((await boot()).maintenance, "none");
+    const ok = await hexJoin(db, p, { server: W, protocolV: PROTOCOL_V }, NOW);
+    assert.ok(ok.ok && !ok.body.rejoin, JSON.stringify(!ok.ok && ok.body));
+    assert.equal(ok.body.matchId, req.matchId);
+  });
+
+  test("world minute: the window's feed line once, to every server's feed and Global, from bannerFrom until the switch; none after cancel (HW §15 step 1)", async () => {
+    await server(W);
+    await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort) values ('eu2', 'EU-2', 's1a', 'open', 1, 1)`);
+    const lines = async () =>
+      (await db.execute<{ channel: string; body: string; state: string }>(sql`
+        select channel, body, state from chat_messages where kind = 'feed' and meta->>'feed' = 'maintenance' order by channel`)).rows;
+    const at = Math.floor(NOW / MIN) * MIN + 30 * HOUR_MS;
+    const w = { bannerFrom: at - 24 * HOUR_MS, lobbyCloseAt: at - 55 * MIN, at };
+    // Stored more than 24 h ahead: nothing yet.
+    await maintenance(w);
+    assert.equal((await worldMinute(db, w.bannerFrom - MIN)).maintenanceFeed, false);
+    assert.equal((await lines()).length, 0);
+    // From bannerFrom: one line per channel, published; the next minutes add nothing (no «×2» merge).
+    // The exact wording is pinned in shared (chat.test.ts, spec-labels.test.ts); `at` follows the test clock.
+    const text = feedText("maintenance", maintenanceFeedFields(at, w.lobbyCloseAt));
+    assert.match(text, /^Update on [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2} UTC: new drops close at ([A-Z][a-z]{2} \d{1,2} )?\d{2}:\d{2} UTC$/);
+    assert.equal((await worldMinute(db, w.bannerFrom + MIN)).maintenanceFeed, true);
+    assert.equal((await worldMinute(db, w.bannerFrom + 2 * MIN)).maintenanceFeed, false);
+    assert.equal((await worldMinute(db, w.lobbyCloseAt + MIN)).maintenanceFeed, false, "closing: already announced");
+    assert.deepEqual((await lines()).map((l) => [l.channel, l.body, l.state]), [
+      ["g:eu1", text, "ok"], ["g:eu2", text, "ok"], ["sys:eu1", text, "ok"], ["sys:eu2", text, "ok"],
+    ]);
+    // A new time is announced again; past the switch (deploying) nothing is posted.
+    await maintenance({ ...w, at: at + HOUR_MS, lobbyCloseAt: at + HOUR_MS - 55 * MIN });
+    assert.equal((await worldMinute(db, w.bannerFrom + 3 * MIN)).maintenanceFeed, true);
+    assert.equal((await lines()).length, 8);
+    await db.execute(sql`truncate table chat_messages, chat_channel_settings restart identity`);
+    assert.equal((await worldMinute(db, at + 2 * HOUR_MS)).maintenanceFeed, false, "deploying: no line");
+    // maintenance.sh cancel inside `announced`: with the feed empty the line would go out again — after the delete
+    // nothing is posted.
+    await db.execute(sql`delete from economy_params where key = 'maintenance'`);
+    assert.equal((await worldMinute(db, w.bannerFrom + 4 * MIN)).maintenanceFeed, false, "cancelled: no line");
+    assert.equal((await lines()).length, 0);
+  });
+
+  test("world minute: the window's line per channel — a copy the queue dropped and a server opened inside the window get it later, the others get no second line", async () => {
+    await server(W);
+    const lines = async () =>
+      (await db.execute<{ channel: string; body: string; state: string }>(sql`
+        select channel, body, state from chat_messages where kind = 'feed' and meta->>'feed' = 'maintenance' order by channel, id`)).rows;
+    const at = Math.floor(NOW / MIN) * MIN + 30 * HOUR_MS;
+    const w = { bannerFrom: at - 24 * HOUR_MS, lobbyCloseAt: at - 55 * MIN, at };
+    const text = feedText("maintenance", maintenanceFeedFields(at, w.lobbyCloseAt));
+    await maintenance(w);
+    // A line of the same text long before this window's banner (another window, > SEEN_BEFORE_BANNER_MS) does not count.
+    await db.execute(sql`
+      insert into chat_messages (channel, ckind, user_id, nickname, kind, body, meta, state, created_at)
+      values ('sys:eu1', 'sys', null, '', 'feed', ${text}, ${JSON.stringify({ feed: "maintenance", base: text, count: 1 })}::jsonb, 'ok',
+        ${new Date(w.bannerFrom - 3 * 24 * HOUR_MS)})`);
+    assert.equal((await worldMinute(db, w.bannerFrom + MIN)).maintenanceFeed, true);
+    assert.deepEqual((await lines()).map((l) => [l.channel, l.state]), [["g:eu1", "ok"], ["sys:eu1", "ok"], ["sys:eu1", "ok"]]);
+    // The Global copy is gone (a busy Global drops a system line queued past CHAT.FEED_QUEUE.GLOBAL_TTL_MS): the next
+    // minute posts it there only — the feed keeps its one line of this window, no «×2».
+    await db.execute(sql`delete from chat_messages where channel = 'g:eu1' and meta->>'feed' = 'maintenance'`);
+    assert.equal((await worldMinute(db, w.bannerFrom + 3 * MIN)).maintenanceFeed, true);
+    assert.deepEqual((await lines()).map((l) => [l.channel, l.body, l.state]), [["g:eu1", text, "ok"], ["sys:eu1", text, "ok"], ["sys:eu1", text, "ok"]]);
+    // A server opened inside the window (the world minute's new server): its feed and Global get the line, eu1 nothing.
+    await db.execute(sql`insert into world_servers (id, name, layout_id, status, hosts, sort) values ('eu2', 'EU-2', 's1a', 'open', 1, 1)`);
+    assert.equal((await worldMinute(db, w.bannerFrom + 5 * MIN)).maintenanceFeed, true);
+    assert.deepEqual((await lines()).map((l) => l.channel), ["g:eu1", "g:eu2", "sys:eu1", "sys:eu1", "sys:eu2"]);
+    assert.ok((await lines()).every((l) => l.body === text && l.state === "ok"), "one line each, never merged");
+    assert.equal((await worldMinute(db, w.bannerFrom + 7 * MIN)).maintenanceFeed, false, "every channel has it");
+    assert.equal((await lines()).length, 5);
   });
 
   test("assignment: a cycle whose prewarm falls in `closing` does not open; in `deploying` it opens again", async () => {

@@ -3,12 +3,14 @@
  * `economy_params.maintenance`, which deploy/scripts/maintenance.sh writes (`schedule`) and removes
  * (`cancel`) with an admin_audit row each time. Value: `{ at, bannerFrom, lobbyCloseAt, note }`, ISO UTC.
  *
- * Phases (wall clock, not the dev world clock):
+ * Phases, on the world clock (lib/world/clock.ts worldNow(): the wall clock in production; outside it
+ * WORLD_DEV_CLOCK_OFFSET_MS moves GET /api/maintenance, both lobby gates, the hex world and the feed line together):
  *   none       no window, or before bannerFrom;
  *   announced  bannerFrom ≤ now < lobbyCloseAt: the banner on /play (components/maintenance-banner.tsx);
  *   closing    lobbyCloseAt ≤ now < at: the lobby is closed (only rejoins and admins get in), the old
- *              world drains — hex world: tiles do not reopen after their wipe (WP-7), gates only toward
- *              T1 (WP-8), raiders see maintenanceLabel (WP-9);
+ *              world drains — hex world: tiles do not reopen after their wipe (WP-7), gates open only one
+ *              ring inward or T1 ↔ T1 (drainGateOpen in @extract/shared, WP-8; plan §5 p. 900), raiders see
+ *              maintenanceLabel (WP-9);
  *   deploying  now ≥ at until `maintenance.sh cancel`: the new release goes live; the lobby stays
  *              closed for everyone but admins (the smoke test), tiles open normally again.
  * The hex world reads the same parser and phases (lib/world/flags.ts: tile assignment, the server list,
@@ -95,6 +97,18 @@ export function maintenanceBannerText(dto: MaintenanceDto | null, now: number, f
   return null;
 }
 
+/**
+ * A banner time in the viewer's locale and zone (maintenance-banner.tsx passes it as `fmtTime`): "06:00" on the
+ * viewer's own day of `now`, else with the weekday — "Tue 06:00". The banner shows from bannerFrom, 24 h ahead: a bare
+ * "Update at 06:00" seen at 07:00 reads as an update that already happened, or one in an hour's time.
+ */
+export function bannerClock(ms: number, now: number, locales: string | string[] = []): string {
+  const d = new Date(ms);
+  const n = new Date(now);
+  const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  return d.toLocaleString(locales, today ? { hour: "2-digit", minute: "2-digit" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+
 /** The refusal of a fresh drop while the lobby is closed (old clients show `message` as it is). */
 export function lobbyClosedMessage(phase: MaintenancePhase): string {
   return phase === "deploying"
@@ -139,7 +153,10 @@ export async function gateWorldJoin<R extends { ok: boolean; body: unknown }>(o:
 const CACHE_MS = 5_000;
 let cached: { readAt: number; value: MaintenanceWindow | null } | null = null;
 
-/** The stored window (a 5 s in-process cache: every join and banner poll reads it). */
+/**
+ * The stored window (a 5 s in-process cache: every join and banner poll reads it). `now` is the cache's own
+ * wall clock (Date.now()), not the phase clock: callers take the phase at worldNow().
+ */
 export async function readMaintenanceWindow(db: Pick<Db, "execute">, now = Date.now()): Promise<MaintenanceWindow | null> {
   if (cached && now - cached.readAt >= 0 && now - cached.readAt < CACHE_MS) return cached.value;
   const r = await db.execute<{ value: unknown }>(sql`select value from economy_params where key = ${MAINTENANCE_KEY}`);

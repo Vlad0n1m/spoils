@@ -44,6 +44,8 @@ import { signJoinTicket } from "../join-ticket";
 import { claimPartyDrop, hexPartyJoinPlan, partyDropTile, partyJoinPlan, type PartyJoinPlan } from "../social/party";
 import { guildmatesOnShards, membershipOf } from "../guild/guild";
 import { maintenancePhaseAt, readMaintenance } from "../world/flags";
+import { lobbyAdmin } from "../maintenance/admin";
+import { lobbyClosed, lobbyClosedMessage } from "../maintenance/window";
 import { levelSource } from "../world/open-level";
 import { entryLimitHit, seatDenied } from "../world/metrics";
 import { claimLobbySeat, dropLobbyClaim, seatVerdict, sessionSide, tileSeats } from "../world/seats";
@@ -539,8 +541,9 @@ export function pickLobbyTile(
  *    `worldDigest` other than the chosen server's layout digest is 426 too (step 4, still nothing locked).
  * 2. Lazy void, then an active entry on a running tile room before its wipe → a rejoin ticket for that
  *    room (`rejoin: true`); any other active entry → 409 `in_raid`. `rejoinOnly` stops here (`not_on_map`).
- * 3. Maintenance `closing` / `deploying` → 503 `maintenance` (admins pass: the smoke test, plan §5 p. 112 — on an
- *    open server, whose `maintenance` status in the list then counts as open).
+ * 3. Maintenance `closing` / `deploying` → 503 `maintenance` with the Steppe gate's body (lobbyClosedMessage of the
+ *    phase, `maintenanceAt`); admins pass (lobbyAdmin: findAdmin with the session's epoch — the smoke test, plan §5
+ *    p. 112 — on an open server, whose `maintenance` status in the list then counts as open).
  * 4. The server: a party member's is the leader's (the party is always on one server, HW §7.7); else the
  *    body's, the user's pick, the recommended one. It must be open and below SERVER.CAPACITY; the join
  *    makes it the user's pick.
@@ -607,11 +610,12 @@ export async function hexJoin(db: Db, c: Caller, body: HexJoinBody, now = worldN
   // HW §5.5: a session a host crash voided says so (the gear is back in the stash).
   if (body.rejoinOnly) return fail(409, "not_on_map", (await serverRestartOf(db, c.userId)) ? SERVER_RESTARTED_LABEL : "Your raider is no longer on the map.");
 
-  const phase = maintenancePhaseAt(await readMaintenance(db), now);
+  // The same reader, player phrase and admin check as the Steppe gate (lib/maintenance: window.ts, admin.ts).
+  const maint = await readMaintenance(db);
+  const phase = maintenancePhaseAt(maint, now);
   let smoke = false;
-  if (phase === "closing" || phase === "deploying") {
-    const admin = c.kind === "user" ? await db.execute(sql`select 1 from users where id = ${c.userId} and role = 'admin'`) : { rows: [] };
-    if (admin.rows.length === 0) return fail(503, "maintenance", "Maintenance — the world reopens soon.");
+  if (maint && lobbyClosed(phase)) {
+    if (!(await lobbyAdmin(db, c))) return fail(503, "maintenance", lobbyClosedMessage(phase), { maintenanceAt: maint.at });
     smoke = true;
   }
 
