@@ -89,9 +89,15 @@ export function eventPillTexts(v: EventPillsView): Array<{ text: string; tone: "
   return out;
 }
 
+const sameView = (a: EventPillsView, b: EventPillsView): boolean =>
+  a.kind === b.kind && a.state === b.state && a.startsInMs === b.startsInMs && a.ctl === b.ctl && a.prog === b.prog &&
+  a.minted === b.minted && a.cap === b.cap && a.holder === b.holder && a.aux === b.aux && a.load === b.load && a.signal === b.signal;
+
 /** The module store (one raid at a time). */
 export const eventPills = (() => {
   let view: EventPillsView = NONE;
+  /** What `view` prints (kept: set() runs every frame, a phone should not format the old view again each time). */
+  let printed = "";
   const subs = new Set<() => void>();
   return {
     get: (): EventPillsView => view,
@@ -99,12 +105,15 @@ export const eventPills = (() => {
       subs.add(f);
       return () => subs.delete(f);
     },
-    /** A new view; listeners hear only a change of what the pills print. */
+    /** A new view; listeners hear only a change of what the pills print. The same view again costs nothing. */
     set(next: EventPillsView): void {
-      const a = eventPillTexts(view).map((p) => p.text).join("|");
+      if (sameView(view, next)) return;
       const b = eventPillTexts(next).map((p) => p.text).join("|");
       view = next;
-      if (a !== b) for (const f of subs) f();
+      if (b !== printed) {
+        printed = b;
+        for (const f of subs) f();
+      }
     },
     reset(): void {
       this.set(NONE);

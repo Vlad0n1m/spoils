@@ -41,6 +41,7 @@ import {
   eventOfResource,
   type EventsMsg,
   type MapData,
+  type EventAux,
   type ResEventKind,
   type SiteKind,
   type WorldEvent,
@@ -354,6 +355,9 @@ class WorldEventsSystem implements GameSystem {
   private readonly crashSmoke = new Graphics();
   private resKind: ResEventKind | null = null;
   private resAnchors: Array<{ x: number; y: number }> = [];
+  /** The resource event's aux string and its decoding (drawRes). */
+  private auxStr = "";
+  private aux: EventAux = {};
   /** The crash scanner's last Signal (EventsMsg.res `res_sig`), −1 out of range. */
   private signal = -1;
   private readonly status = new Container();
@@ -548,7 +552,12 @@ class WorldEventsSystem implements GameSystem {
       this.resAnchors = k ? (set?.anchors ?? []).filter((a) => a.k === k).map((a) => ({ x: a.x, y: a.y })) : [];
     }
     const pulse = 0.5 + 0.5 * Math.sin(now / 300);
-    const aux = decodeEventAux(e.aux);
+    // Decoded once per change of the string (this runs every frame; aux changes a few times a second at most).
+    if (e.aux !== this.auxStr) {
+      this.auxStr = e.aux;
+      this.aux = decodeEventAux(e.aux);
+    }
+    const aux = this.aux;
     const active = e.state === WEV_STATE.ACTIVE;
     const warn = e.ctl === KOTH_CTL.CONTESTED || e.ctl === KOTH_CTL.GUARDED;
     const color = warn ? 0xff5a4a : RES_COLOR;

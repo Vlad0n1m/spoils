@@ -69,3 +69,20 @@ test("the store notifies only when a printed text changes", () => {
   eventPills.reset();
   off();
 });
+
+test("the store: the same view again (every frame) keeps the stored view and formats nothing; a change back still notifies", () => {
+  let n = 0;
+  const off = eventPills.subscribe(() => n++);
+  eventPills.reset();
+  eventPills.set({ ...OIL_VIEW });
+  const kept = eventPills.get();
+  const before = n;
+  for (let k = 0; k < 5; k++) eventPills.set({ ...OIL_VIEW });
+  assert.equal(eventPills.get(), kept, "an equal view is not stored again");
+  assert.equal(n, before);
+  eventPills.set({ ...OIL_VIEW, state: WEV_STATE.ACTIVE, ctl: KOTH_CTL.CONTESTED });
+  eventPills.set({ ...OIL_VIEW });
+  assert.equal(n, before + 2, "away and back: two printed changes");
+  eventPills.reset();
+  off();
+});

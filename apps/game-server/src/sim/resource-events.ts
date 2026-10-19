@@ -1338,12 +1338,18 @@ export class ResourceEvents {
     return [...lab.dmg.entries()].map(([rt, d]) => ({ rt, share: d / total }));
   }
 
-  /** The Chemist died: the cases by side damage (≥ MIN_DMG_SHARE), each side ≤ its quota; inside a side by damage. */
+  /**
+   * The Chemist died: the cases by side damage (≥ MIN_DMG_SHARE), each side ≤ its quota; inside a side by damage. Only
+   * damagers still in the room and alive take cases: one who died, extracted or hopped away has no hands here (a grant
+   * into a gone runtime's slots would burn its units as MIA at the room's end and take them from the sides still
+   * fighting) — his share goes to the rest by weight.
+   */
   private splitCases(): void {
     const lab = this.lab!;
     lab.split = true;
     const L = RES_MECH.LAB;
-    const shares = this.labShares().filter((x) => x.share >= L.MIN_DMG_SHARE && !!x.rt.userId);
+    const here = (rt: PlayerRuntime) => !rt.isNpc && rt.pub.alive && !rt.hopped && !rt.exitReport;
+    const shares = this.labShares().filter((x) => x.share >= L.MIN_DMG_SHARE && !!x.rt.userId && here(x.rt));
     const bySide: Record<string, number> = {};
     for (const s of shares) bySide[sideOf(s.rt)] = (bySide[sideOf(s.rt)] ?? 0) + s.share;
     const { alloc } = splitByWeight(this.cap - this.minted, bySide, sideQuotaUnits(this.cap));

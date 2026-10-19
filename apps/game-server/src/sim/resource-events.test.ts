@@ -506,6 +506,32 @@ test("the Chemist: the cases by side damage with the side quota; inside a side b
   assert.ok(!a.bossHits?.length, "no boss points for the Chemist");
 });
 
+test("the Chemist: a damager who died before the kill takes no cases — his share goes to the sides still in the room", () => {
+  const { m, wall, startsAt } = tileMatch(T4, "lab");
+  assert.equal(m.resEvents.apply(planOf(T4, "lab", startsAt), startsAt - 10 * MIN), "applied");
+  play(m, wall, 1_000, []);
+  wall.t = startsAt + RES_EVENTS.KINDS.lab.startMs;
+  play(m, wall, 1_000, []);
+  const boss = m.allRuntimes().find((rt) => rt.nickname === "Chemist")!;
+  const a = raider(m, "a1", "ga");
+  const b = raider(m, "b1", "gb");
+  const c = raider(m, "c1", "gc");
+  for (const rt of [a, b, c]) put(rt, boss.pub);
+  damagePlayer(m, boss, 240, c, "rifle", boss.pub.x, boss.pub.y);
+  damagePlayer(m, boss, 360, b, "rifle", boss.pub.x, boss.pub.y);
+  // c is shot dead by someone else before the Chemist falls.
+  killPlayer(m, c, null, "");
+  play(m, wall, 1_000, [a, b]);
+  damagePlayer(m, boss, 600, a, "rifle", boss.pub.x, boss.pub.y);
+  play(m, wall, 1_000, [a, b]);
+  assert.equal(boss.pub.alive, false);
+  const cap = eventCapUnits("lab", 4);
+  assert.equal(m.resEvents.sideUnits.get("gc") ?? 0, 0, "the dead damager's side gets nothing");
+  assert.equal(m.resEvents.minted, cap, "the whole cap goes to the sides still in the room");
+  assert.equal((m.resEvents.sideUnits.get("ga") ?? 0) + (m.resEvents.sideUnits.get("gb") ?? 0), cap);
+  assert.ok(![...m.resEvents.book.all()].some((l) => l.carrier.user === "c1" && l.seqs.length > 0), "no lot in the dead raider's name");
+});
+
 test("an event tile: at most one airdrop, away from the yard and the event's start (HW §9.10)", () => {
   const { m, startsAt } = tileMatch(T4, "oilfield", { worldEvents: true });
   m.resEvents.apply(planOf(T4, "oil", startsAt), startsAt - 10 * MIN);
