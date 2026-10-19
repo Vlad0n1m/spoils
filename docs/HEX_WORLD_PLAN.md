@@ -944,7 +944,7 @@ id тайла входа — для слабой подсказки «входы
 **Зависит от:** WP-7. **Параллельно с:** WP-9, WP-15.
 **От WP-7 (ключи тиров):** `ref` ключа — `<tileKey>@<tileCycle>#<lockId>` (`Objectives.keyRef`); хоп переносит `ref` в
 `TransitSnapshot` как есть — ключ открывает только свою комнату своего цикла, на чужом тайле и после вайпа он хлам.
-**Статус (15.10): сделано** в ветке `wp-8-gates-hop` (от `hex-world` с влитыми WP-7 и WP-9; влито в `hex-world` 18.10, не выкачено),
+**Статус (15.10): сделано** в ветке `wp-8-gates-hop` (от `hex-world` с влитыми WP-7 и WP-9; влито в `hex-world` 18.10, доводка `wp-8-finish` — 19.10, не выкачено),
 миграция `035_hops.sql` и блок `// --- WP-8 ---` в `schema.ts` (`schema-drift.sh --base hex-world` — `OK: no drift`, A и
 B, 035 дважды). Что сделано (подробно — HW §7.9, трактовки — §5 п. 541–561):
 - *Shared:* `hop.ts` (TransitSnapshot v1, `itemsHashOf`, формы reserve/commit/abort/arrive, `AssignedHop`, `InflightHop`,
@@ -999,7 +999,7 @@ game server 530/530; web — все 185 файлов `src/**/*.test.ts` одни
 `S2C.PARTY` вместо 2–5) и за ним каскадом `spectate` и `world_full`, `gates-perf` (p99 шага 11,9 мс). По отдельности и
 полным прогоном при обычной нагрузке — зелёные; код не правился.
 
-**Доводка WP-8-finish (18–19.10, ветка `wp-8-finish` от `hex-world` `e540c1f2`; не влито, не выкачено).** После
+**Доводка WP-8-finish (18–19.10, ветка `wp-8-finish` от `hex-world` `e540c1f2`; влито в `hex-world` 19.10, merge `f5cda406`, не выкачено).** После
 вливания `d0b0cb7e` прошёл только первый проход WP-8 (доработка, вторая проверка и ревью потерялись при обрыве сети); весь
 пакет сверен заново с разделом WP-8, HW §7.1–§7.8 и §5 п. 541–561. Сделано:
 - *Ровно один раз.* Хоп, всё ещё `committed` в комнату B на её конце или void, закрывается (`arrived` без
@@ -1113,6 +1113,15 @@ void и конец комнат с хопами, повторная выдача
 **Итог прогонов (19.10, после ревью):** `pnpm shared:build && pnpm typecheck` — чисто; shared 606/606, `typecheck:tests` —
 чисто; game server 568/568 полным `pnpm test`; web — все 192 файла одним прогоном (`--test-concurrency=1`) на
 `extract_test_wp_8_finish`, 2 376/2 376; миграция и `schema.ts` не менялись.
+**Вливание доводки в `hex-world` (19.10, merge `f5cda406`; в `hex-world` уже были WP-1…WP-9, WP-11…WP-13, WP-14 web и
+клиент, WP-15, WP-16, WP-17 (подготовка и финал), ART и ART-WIRE).** Конфликтов нет: ветка начата от вершины `hex-world`
+`e540c1f2` (merge-base — она же), 28 коммитов легли без ручных правок. Миграций и правок `schema.ts` нет, реестры §0.3 не
+трогались; `pnpm-lock.yaml` не менялся (`package.json` game server — только скрипт `test:perf`), `pnpm install
+--frozen-lockfile` — чисто; `db:push --force` на своей базе `extract_test_hexworld` — без изменений таблиц (только
+выравнивание DEFAULT у `*_cents`). Прогоны: `pnpm shared:build && pnpm typecheck` — чисто; shared 606/606 (+2 —
+`hop.test.ts`), `typecheck:tests` — чисто; game server 568/568 (+22) полным `pnpm test`; web — все 192 файла
+`src/**/*.test.ts` одним прогоном, 2 376/2 376 (+25, +2 файла — `game/gpu-handover.test.ts`, `lib/inventory/legs.test.ts`).
+Код не правился.
 
 ### WP-9. Клиент мира (hex-world)
 **Цель.** HW §6.9, §12: панель карты мира, выбор сервера, `Auto`, часы лобби по `serverTime`, `MapWorker` + LRU, заготовка
