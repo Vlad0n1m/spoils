@@ -4,8 +4,9 @@
  * in-process hex host (apps/game-server index.ts) — the plan rows reach the rooms through the assignment and the
  * raids/open answer, the yard set switches on, the event's NPCs and objects stand, raiders work the objects (strip a
  * wreck, hack a terminal, plant the drill and take the vault box, kill the Chemist), the mints go to W over HTTP through
- * the post queue's lanes, W's book and journal hold every unit, each event ends EXPIRED → DONE with its sides and r
- * revealed, and the resource invariants stay clean.
+ * the post queue's lanes, W's book and journal hold every unit, each event ends — EXPIRED at its window's end, DEPLETED at
+ * once when its grants used the whole cap (the lab) — → DONE with its sides and r revealed, and the resource invariants
+ * stay clean.
  *
  * What a player's hands would do goes through the sim's own functions (raiders arrive as through a gate —
  * Match.arriveHuman with a transit snapshot of a seeded member —, stand where they are put, press F (Match.interact),
@@ -293,13 +294,15 @@ async function phaseKinds(): Promise<void> {
       const rows = await q("select state, count(*)::int as n from resource_units where event_id = $1 group by state", [p.id]);
       const jr = Number((await q("select count(*)::int as n from resource_unit_events where event_id = $1 and reason = 'mint'", [p.id]))[0].n);
       const st = (await q("select state from world_events where id = $1", [p.id]))[0]?.state;
-      check(ok && jr === minted && st === "ACTIVE", `${kind}: W has the ${minted} units (${rows.map((r: any) => `${r.state} ${r.n}`).join(", ")}), ${jr} mint rows in the journal, the event ${st}`);
+      // ACTIVE, or already DONE when the grants used the whole cap (DEPLETED: the lab's 400 cases at the Chemist's death).
+      check(ok && jr === minted && (st === "ACTIVE" || (st === "DONE" && minted === p.cap)), `${kind}: W has the ${minted} units (${rows.map((r: any) => `${r.state} ${r.n}`).join(", ")}), ${jr} mint rows in the journal, the event ${st}`);
       // ---- the event's end: EXPIRED at its window's end → the summary → DONE on W, r revealed.
       const endAt = p.t0 + d.endMs;
       log(`${kind}: waiting for the end (${Math.round((endAt - wnow()) / 1000)} s)`);
       const done = await until(async () => (await q("select state from world_events where id = $1", [p.id]))[0]?.state === "DONE", endAt - wnow() + 120_000, 3_000);
       const row = (await q("select end_state, minted, seed, seed_hash from world_events where id = $1", [p.id]))[0];
-      check(done && row?.end_state === "EXPIRED" && Number(row?.minted) === minted, `${kind}: EXPIRED → DONE on W, minted ${row?.minted}`);
+      const end = minted === p.cap ? "DEPLETED" : "EXPIRED";
+      check(done && row?.end_state === end && Number(row?.minted) === minted, `${kind}: ${row?.end_state} → DONE on W (${end} expected: minted ${row?.minted} of ${p.cap})`);
       const parts = await q("select guild_id::text as g, units from world_event_participants where event_id = $1 order by units desc", [p.id]);
       check(parts.length >= 2 && parts.reduce((s: number, x: any) => s + Number(x.units), 0) === minted, `${kind}: the sides at DONE — ${parts.map((x: any) => `${x.g === iw.id ? "IW" : x.g === dust.id ? "DUST" : x.g ?? "solo"} ${x.units}`).join(", ")}`);
       check(!!row?.seed && createHash("sha256").update(Buffer.from(row.seed, "hex")).digest("hex") === row.seed_hash, `${kind}: r revealed, sha256(r) = the plan's seed_hash`);

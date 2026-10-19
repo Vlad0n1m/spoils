@@ -209,7 +209,7 @@ async function phaseOil(): Promise<void> {
   }
   await q(`insert into seasons (id, name, starts_at, ends_at, rules_version, status) values ('wp10live', 'Season live', $1, $2, '1.0-draft', 'live') on conflict (id) do nothing`, [new Date(wnow() - 7 * 86_400_000), new Date(wnow() + 60 * 86_400_000)]);
   await q(`insert into economy_params (key, value) values ('released_resources', '["oil", "water", "provisions"]'::jsonb) on conflict (key) do update set value = excluded.value`);
-  // ×2: the hour budget's floor (200 BP) lets a T3 event (300 BP) in on an empty server (HW §9.2).
+  // ×2: the event roll's chance doubles (EVENT_P × density); the hour budget's floor (hourBudgetFloorBp, 400 BP in "units") lets a T3 oil (300 BP) in on an empty server (HW §9.2).
   await q(`insert into economy_params (key, value) values ('event_density', '2'::jsonb) on conflict (key) do update set value = excluded.value`);
 
   // ---- the host, in process (index.ts itself).
