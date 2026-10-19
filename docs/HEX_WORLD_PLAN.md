@@ -94,7 +94,8 @@ WP-3, WP-17 слил её со своей и включил в CI). Две вр�
   --filter web db:push --force`), не на общей `extract_test`: харнесс `lib/inventory/test-db.ts` берёт
   `TEST_DATABASE_URL`, иначе `DATABASE_URL`, если это локальная база (localhost, 127.0.0.1, ::1, сокет) и `test` в
   её имени отдельным словом (`extract_test_wp_1_preseason`, но не `latest`), иначе общую `extract_test` (до WP-1 —
-  только `TEST_DATABASE_URL`: задавать обе переменные).
+  только `TEST_DATABASE_URL`: задавать обе переменные). Представления из SQL-миграций (`resource_stash_v` из 036)
+  `db:push` не создаёт (`.existing()`) — их создаёт сам харнесс в `lockTestDb` (`migrationViews`, с вливания WP-10).
 - Числа — только из модулей WP-2; UI-строки на английском без цифр-литералов (`ui-numbers.test.ts`).
 - Никаких `<form>` в клиенте; новые поля схемы — только простые типы без `@view` (HW §0.1).
 - Миграция пакета проходит проверку дрейфа (§0.2) до вливания.
@@ -1538,6 +1539,24 @@ typecheck` — чисто; shared 620/620; game server 604/604 (в этот ра
 `resource_units_trophy_idx` (A-5 на `DONE`); журнал `/season` — раз в минуту на экземпляр; общий лимит лотов в обе
 стороны; пилюли и кольца без пересчёта каждый кадр; скрипты стенда — только локальная БД. Тесты на каждую находку
 (без правки падают).
+**Вливание в `hex-world` (19.10, merge `b9e53f9c`; в `hex-world` уже были WP-1…WP-9, WP-11…WP-17, WP-8-finish, WP-17-finish
+и ART-finish).** Конфликты: `match.ts` и `report-schemas.ts`, заметка базы знаний — записанными решениями `git rerere` с
+пробного слияния (проверены глазами: обе стороны — `resEvents.arrive` и `objectives.onKeysSeen`, `resItems` и `found`,
+`TILE_KEY_REF_RE` и импорты WP-10, `.strict().refine(foundQty…)` и `transitResSchema = resStackSchema`); план — обе стороны,
+решения WP-10 (800–837) между WP-8-finish (562+) и WP-17-finish (900+); `game/yard-art.ts` и его тест — сторона
+ART-finish (круглая декаль земли, `yardScene`, `mountYardSprites`): зерно `YARD_GRAIN` WP-10 (п. 835) лежало поверх
+растянутой на весь двор картинки, которую декаль заменила (п. 709), и снято вместе с ней. Правка `YardLayer` из
+`docs/handoff/wp-10-yard-layer.patch` внесена руками (цикл WP-10 к тому времени рисовал ещё и зерно — патч дословно не
+лёг): один вызов `mountYardSprites(yardScene(…))`, импорт `TilingSprite` убран; сторож `yard-layer-guard` зелёный.
+`pnpm-lock.yaml` не менялся. Поломки после слияния и правки: (1) shared `rules-book` — HW §9.13 называл лимит лотов
+`P2P.MAX_ACTIVE` как имя книги правил (последний коммит ревью WP-10, после его прогонов) — теперь ссылка на код
+`lib/p2p/market.ts`; (2) web — 44 теста в 9 файлах падали на `relation "resource_stash_v" does not exist`: представление
+есть только в SQL 036, `db:push --force` его не создаёт — харнесс `test-db.ts` теперь создаёт представления миграций в
+`lockTestDb` (`migrationViews`, тест в `test-db.test.ts`), §0.4. Прогоны на слитом дереве (база `extract_test_hexworld`,
+`db:push --force`, представление удалено перед прогоном — его создал харнесс; load average 7–9): `pnpm shared:build &&
+pnpm typecheck` и `typecheck:tests` shared — чисто; shared 621/621; game server 606/606; web — все 199 файлов
+`src/**/*.test.ts` одним прогоном (`--test-concurrency=1`), 2 458/2 458. `e2e:art`, `e2e:world` и живые стенды при
+вливании не гонялись; ничего не запушено и не выкачено.
 
 ### WP-11. Движок очков сезона v1 (web; можно выкатить в предсезон на Steppe)
 **Цель.** GS §1–§3, §6.8, §8.7: таблица `seasons` и архив `s0`; P-1…P-15 (на Steppe — одна нога); счёт аккаунта, излом,
@@ -3160,8 +3179,9 @@ build`); картинки из данных грузятся в оболочке
 WebKit проверен; вес арта дворов ограничен тестом; shared, game-server, web (`src/**/*.test.ts` на своей базе),
 `pnpm typecheck`, `e2e:art`, `e2e:world` зелёные; ничего не запушено и не выкачено.
 **Осталось:**
-- **Тот, кто сводит WP-10 и ART-finish:** `git apply docs/handoff/wp-10-yard-layer.patch` (сторож `yard-layer-guard`
-  напомнит); def ресурсов `res_*` — WP-10.
+- ~~**Тот, кто сводит WP-10 и ART-finish:** `git apply docs/handoff/wp-10-yard-layer.patch`~~ — внесено при вливании
+  WP-10 в `hex-world` (19.10, руками: `YardLayer` WP-10 к тому времени рисовал ещё и зерно, патч дословно не лёг; раздел
+  WP-10 «Вливание в `hex-world`»); def ресурсов `res_*` — WP-10 (влит).
 - **CI на GitHub:** шаги `e2e:art` (со сценариями дворов и «lobby idle frames») и `idos-shell-art --build` в джобе
   `lobby-e2e` ни разу не шли на ubuntu-latest — пушить нельзя. Первый прогон после пуша стоит посмотреть: пороги
   «lobby idle frames» — доли частоты кадров (бюджет 0,4, контроль 0,6), у headless-shell на Linux она ~60 Гц.
@@ -4915,7 +4935,9 @@ WP-15 были 233–261 — номер +67; п. 313–320 и 321–328 — за
 835. Грузовик конвоя и бур — спрайты сверху по нику рантайма (`EVENT_OBJECT`, без поля схемы), `hitR` 56 / 40 px для пуль
      (тело — `PLAYER.RADIUS` 24); дым крушения — столб на экранном слое поверх тумана, вне экрана — у края экрана ниже
      верхней строки HUD; земля двора нефти — с зерном `YARD_GRAIN` (тайл `dirt_rough`, 1 px на тексель, умножение) (да).
-     HW §9.6, п. 706
+     HW §9.6, п. 706. **Вливание в `hex-world` (19.10):** зерно снято — оно лежало поверх растянутой на весь двор картинки,
+     которую ART-finish заменил круглой декалью 2 px на тексель (п. 709); зерно на весь двор закрыло бы гравий, дороги и
+     забор 1 : 1 (вариант (а) п. 709)
 836. Сверка seq ресурсов хопа (просьба WP-8: «сверка seq ресурсов снимка с журналом по хопу») — своя ночная проверка WP-10
      `resource_hop_conservation` в `lib/admin/invariants/resources.ts`, а не правка `transit.ts` WP-8: seq снимка = строки
      журнала `hop` и `mint_late` под id хопа (единица, записанная хопом, журналится под ним); частичный индекс
