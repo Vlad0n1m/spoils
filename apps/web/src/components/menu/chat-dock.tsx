@@ -757,7 +757,7 @@ function Composer({
   if (!w.ok) {
     const plaque =
       w.why === "guest" ? (
-        <Link href="/auth/register?next=/play" className="text-zooa-lime underline">
+        <Link prefetch={false} href="/auth/register?next=/play" className="text-zooa-lime underline">
           {CHAT.GUEST_LABEL}
         </Link>
       ) : w.why === "locked_new" ? (

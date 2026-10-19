@@ -107,7 +107,7 @@ export function AccountMenu() {
                 >
                   Account &amp; payouts
                 </button>
-                <Link href="/economy" className={item}>
+                <Link prefetch={false} href="/economy" className={item}>
                   Economy stats
                 </Link>
               </>
@@ -134,20 +134,20 @@ export function AccountMenu() {
                 >
                   Change nickname
                 </button>
-                <Link href="/auth/register?next=/play" className={clsx(item, "text-zooa-lime")}>
+                <Link prefetch={false} href="/auth/register?next=/play" className={clsx(item, "text-zooa-lime")}>
                   Register to keep your raider
                 </Link>
               </>
             )}
             {sessionKind === "anon" ? (
               <>
-                <Link href="/auth/login?next=/play" className={item}>
+                <Link prefetch={false} href="/auth/login?next=/play" className={item}>
                   Sign in
                 </Link>
-                <Link href="/auth/register?next=/play" className={item}>
+                <Link prefetch={false} href="/auth/register?next=/play" className={item}>
                   Register
                 </Link>
-                <Link href="/economy" className={item}>
+                <Link prefetch={false} href="/economy" className={item}>
                   Economy stats
                 </Link>
               </>

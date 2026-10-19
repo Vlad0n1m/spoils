@@ -4,7 +4,7 @@ import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE, GUILD_DESIGNS, RES_EVENT_KINDS, RESOURCE_KEYS, TILE_TIERS } from "@extract/shared";
-import { BASE_ASLEEP_FILTER, BASE_LEVEL_ART, BOSS_ART, CAMP_PLATE, EVENT_ART, HEX_PLATE, SEALED_HEX, baseArt, baseLevelArt, resourceIcon } from "./hex-art";
+import { BASE_ASLEEP_FILTER, BASE_LEVEL_ART, BOSS_ART, CAMP_PLATE, EVENT_ART, HEX_PLATE, SEALED_HEX, baseArt, baseLevelArt, publicArt, resourceIcon } from "./hex-art";
 import { webpSize } from "./webp-size";
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "../../public");
@@ -76,4 +76,17 @@ test("hex art: a sealed hex is one flat grey (the map and the tile sheet's thumb
     // A cool slate grey at most (the tier colours spread 100+ between channels).
     assert.ok(Math.max(r, g, b) - Math.min(r, g, b) <= 24, `${c} is grey`);
   }
+});
+
+test("hex art: a picture path from an API answer (the guild DTO's worn base look) is relative in the iDos shell", () => {
+  // The shell's test copy lives under /v/<build>/; its build rewrites bundled literals (vite relativePublicPaths),
+  // not what the server sends: the DTO carries the shared catalog's absolute path.
+  for (const d of GUILD_DESIGNS.filter((x) => x.slot === "base_look" && x.icon)) {
+    assert.equal(publicArt(d.icon!, ""), d.icon, "the web keeps the root path");
+    assert.equal(publicArt(d.icon!, "idos"), `.${d.icon}`, "the shell resolves it next to its page");
+  }
+  assert.equal(publicArt("https://cdn.example/x.webp", "idos"), "https://cdn.example/x.webp");
+  assert.equal(publicArt("/api/x", "idos"), "/api/x");
+  // In the tests the web build runs (no NEXT_PUBLIC_SPOILS_SHELL): a worn look's picture stays absolute.
+  assert.equal(baseArt(8, { name: "Iron Fortress", icon: "/sprites/guild/base_fortress.webp" }).src, "/sprites/guild/base_fortress.webp");
 });

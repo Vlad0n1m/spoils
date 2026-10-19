@@ -5,7 +5,7 @@
 //   3. checks that the build refuses a game server URL with a host path (wss://game.spoils.gg/h1, HW §5.4);
 //   4. builds it as for iDos (the defaults of vite.config.ts) and checks the bundle: the maintenance banner and its
 //      /api/maintenance poll are in, the game server base is the bare wss://game.spoils.gg (never with /hN), the
-//      web-only public files are dropped.
+//      web-only public files are dropped, no public file is addressed absolutely (the test copy lives under /v/<build>/).
 // Needs `pnpm install` at the root first (React, Pixi, Colyseus and @extract/shared come from apps/web) and a
 // shared build (pnpm shared:build). Writes deploy/idos-shell/dist (gitignored), as `npm run build` does.
 //
@@ -63,6 +63,10 @@ const checks = [
   ["the game server base is the bare wss://game.spoils.gg", /NEXT_PUBLIC_GAME_SERVER_URL["'`]?:["'`]wss:\/\/game\.spoils\.gg["'`]/.test(js)],
   ["no host path baked into the base (wss://game.spoils.gg/h…)", !/wss:\/\/game\.spoils\.gg\/h\d/.test(js)],
   ["the web-only public files are dropped (landing/, og.jpg)", !existsSync(path.join(dist, "landing")) && !existsSync(path.join(dist, "og.jpg"))],
+  // The test copy is served under /v/<build>/: an absolute "/sprites/…" would miss there (vite.config.ts
+  // relativePublicPaths; Tailwind's bg-[url('/…')] class names stay as written, their CSS is rewritten).
+  ["no absolute public file path left in the JS", !/(?<!\[url\()["'`]\/(sprites|lobby|sfx|landing)\//.test(js)],
+  ["the shared catalogs' pictures are relative (base looks, sprays)", js.includes("./sprites/guild/base_fortress.webp") && js.includes("./sprites/sprays/sp-cr-skull.png")],
 ];
 for (const [what, ok] of checks) {
   if (!ok) fail(`bundle: ${what} — NOT`);

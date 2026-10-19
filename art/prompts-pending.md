@@ -12,7 +12,13 @@
 положить в `apps/web/public/sprites/guild/base_*.png` и снять `art: false` в `packages/shared/src/guild-designs.ts`;
 цену ставит Влад.
 
-_Очередь пуста._
-
 18.10 (ART-WIRE): виды базы выложены — `apps/web/public/sprites/guild/base_fortress.webp`, `base_oasis.webp` (384 px, фон
 вырезан), `art: false` в `guild-designs.ts` снят; запись «Осталось за WP-12» выше закрыта. Новых промптов нет.
+
+19.10 (ART-finish): девять записей дворов ивентов и декалей (18.10) сделаны. Восемь сгенерированы `gen-image.mjs`
+(сбоев нет): земля дворов воды, металлолома, аварии, банка, лаборатории, конвоя, обломки аварии, колея конвоя — сырые в
+`art/hex/raw/`, игровые в `apps/web/public/sprites/hex/`, промпты и статус — `art/hex/MANIFEST.md`. Лужи (`decal-puddle`)
+не генерировались: проверка из записи пройдена — `sprites/puddle.png` карты (192 px, вода с контуром в стиле игры)
+подходит, двор воды берёт её.
+
+_Очередь пуста._

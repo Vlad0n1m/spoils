@@ -86,7 +86,7 @@ export function MoreSheet({
           Guild · chat
         </button>
         {(sessionKind === "anon" || true) && (
-          <Link href={sessionKind === "anon" ? "/auth/login?next=/play" : "/economy"} className={row}>
+          <Link prefetch={false} href={sessionKind === "anon" ? "/auth/login?next=/play" : "/economy"} className={row}>
             <span className="grid h-8 w-8 place-items-center text-xl text-amber-300" aria-hidden>
               ◎
             </span>

@@ -44,17 +44,21 @@ export interface HexMapProps {
   label?: string;
 }
 
+/** The event a hex shows: the first not done, else the first. */
+const chipEvent = (v: HexTileView) => v.events.find((x) => x.state !== "done") ?? v.events[0];
+const chipSize = (compact: boolean) => (compact ? 44 : 34);
+
 /**
- * The event icon with its timer or `left` bar on its foot. Placed in the hex's right corner beside the wipe
- * timer: the timer and the bar stay inside the hex and clear the load dots, the `Evac` line and the
- * guildmates badge below.
+ * The event icon with its `left` bar on its foot (the planned event's countdown is EventTimer, drawn by the tile
+ * every second). Placed in the hex's right corner beside the wipe timer: the timer and the bar stay inside the hex
+ * and clear the load dots, the `Evac` line and the guildmates badge below.
  */
-function EventChip({ v, x, y, compact, k }: { v: HexTileView; x: number; y: number; compact: boolean; k: number }) {
-  const e = v.events.find((x) => x.state !== "done") ?? v.events[0];
+function EventChip({ v, x, y, compact }: { v: HexTileView; x: number; y: number; compact: boolean }) {
+  const e = chipEvent(v);
   if (!e) return null;
   const art = e.icon === "other" ? undefined : EVENT_ART[e.icon];
   const g = OTHER_GLYPH;
-  const size = compact ? 44 : 34;
+  const size = chipSize(compact);
   return (
     <g transform={`translate(${x} ${y})`} opacity={e.state === "done" ? 0.45 : 1}>
       {art ? (
@@ -69,22 +73,29 @@ function EventChip({ v, x, y, compact, k }: { v: HexTileView; x: number; y: numb
           <path d={g.glyph} fill="#fff" transform={`scale(${size / 29})`} />
         </g>
       )}
-      {/* The timer is a pill over the icon's foot (the hex narrows toward its corners: a line under the icon
-          would leave it); the `left` bar sits there too. */}
-      {!compact && e.state === "planned" && e.timer && (
-        <g transform={`translate(0 ${size / 2 - 1})`}>
-          <rect x={-(e.timer.length * 0.6 * 10 * k + 6) / 2} y={-6 * k - 1} width={e.timer.length * 0.6 * 10 * k + 6} height={12 * k + 2} rx={6 * k} fill="#000" opacity={0.78} />
-          <text y={3.6 * k} textAnchor="middle" className="fill-white font-body font-extrabold tabular-nums" fontSize={10 * k}>
-            {e.timer}
-          </text>
-        </g>
-      )}
+      {/* The `left` bar sits on the icon's foot, where a planned event's countdown pill goes (EventTimer). */}
       {!compact && e.state === "active" && e.left !== null && (
         <g transform={`translate(${-size / 2} ${size / 2 - 3})`}>
           <rect width={size} height={5} rx={2.5} fill="#000" opacity={0.8} />
           <rect width={(size * e.left) / 5} height={5} rx={2.5} fill={LIME} />
         </g>
       )}
+    </g>
+  );
+}
+
+/** A planned event's countdown: a pill over the icon's foot (the hex narrows toward its corners: a line under the
+ *  icon would leave it). Ticks every second, so the tile draws it outside its memoised parts. */
+function EventTimer({ v, x, y, k }: { v: HexTileView; x: number; y: number; k: number }) {
+  const e = chipEvent(v);
+  if (!e || e.state !== "planned" || !e.timer) return null;
+  const w = e.timer.length * 0.6 * 10 * k + 6;
+  return (
+    <g transform={`translate(${x} ${y + chipSize(false) / 2 - 1})`} pointerEvents="none">
+      <rect x={-w / 2} y={-6 * k - 1} width={w} height={12 * k + 2} rx={6 * k} fill="#000" opacity={0.78} />
+      <text y={3.6 * k} textAnchor="middle" className="fill-white font-body font-extrabold tabular-nums" fontSize={10 * k}>
+        {e.timer}
+      </text>
     </g>
   );
 }
@@ -107,11 +118,164 @@ function BossMark({ x, y, alive }: { x: number; y: number; alive: boolean }) {
   );
 }
 
+/**
+ * What the face, the edge and the names draw from (TileBack re-renders only when it changes). The names stand at
+ * the centre, so it is in too (not only through `points`). hex-map.test.ts renders every field's change and holds
+ * both signatures to what the parts draw: a field a part starts to read must join its signature.
+ */
+export const backSig = (v: HexTileView) =>
+  `${v.points}|${v.centre.x},${v.centre.y}|${v.open}|${v.color}|${v.tier}|${v.hatched}|${v.tierLabel}|${v.name}|${v.plate}|${v.wipeSoon}`;
+/** What the load, the labels, the event icon, the boss and the people draw from (TileFront). */
+export function frontSig(v: HexTileView): string {
+  const e = chipEvent(v);
+  return `${v.open}|${v.load}|${v.full}|${v.plate}|${v.evacLabel}|${e ? `${e.icon}/${e.state}/${e.left}` : ""}|${v.boss ? `${v.boss.name}/${v.boss.alive}` : ""}|${v.guild}|${v.party.join(",")}|${v.you}|${v.centre.x},${v.centre.y}`;
+}
+
+interface PartProps {
+  v: HexTileView;
+  selected: boolean;
+  compact: boolean;
+  k: number;
+}
+
+/** The face (plate, scrim, edge; sealed grey), the hatch, the tier and the name — static between polls. */
+export const TileBack = memo(
+  function TileBack({ v, selected, compact, k }: PartProps) {
+    const { x, y } = v.centre;
+    const fill = v.open ? v.color : SEALED_FILL;
+    const stroke = v.open ? v.color : SEALED_STROKE;
+    return (
+      <>
+        {compact ? (
+          <polygon
+            className="hex-face hex-edge"
+            points={v.points}
+            fill={fill}
+            fillOpacity={v.open ? (selected ? 0.85 : 0.5) : 1}
+            stroke={stroke}
+            strokeOpacity={v.open ? 0.95 : 1}
+            strokeWidth={2.5}
+            strokeLinejoin="round"
+          />
+        ) : v.open ? (
+          <>
+            {/* The flat tier fill shows until the plate has loaded. */}
+            <polygon className="hex-face" points={v.points} fill={fill} fillOpacity={0.24} />
+            <polygon points={v.points} fill={`url(#${plateId(v.tier)})`} pointerEvents="none" />
+            <polygon
+              className="hex-edge"
+              points={v.points}
+              fill="#05070a"
+              fillOpacity={selected ? SCRIM.selected : SCRIM.open}
+              stroke={stroke}
+              strokeOpacity={0.95}
+              strokeWidth={2.5}
+              strokeLinejoin="round"
+            />
+          </>
+        ) : (
+          // Sealed: grey, as before the art (HW §12.2) — the tile sheet's thumbnail of it is the same flat grey hex.
+          <polygon className="hex-face hex-edge" points={v.points} fill={SEALED_FILL} stroke={stroke} strokeWidth={2.5} strokeLinejoin="round" />
+        )}
+        {v.hatched && <polygon points={v.points} fill="url(#hex-hatch)" pointerEvents="none" />}
+        {!compact && (
+          <text x={x} y={y - 50} textAnchor="middle" fontSize={15 * Math.min(k, 1.3)} className="font-body font-black" fill={v.open ? v.color : "#6b7280"} stroke="#000" strokeWidth={3} paintOrder="stroke">
+            {v.tierLabel}
+          </text>
+        )}
+        {!compact &&
+          (() => {
+            const lines = nameLines(v.name, k);
+            const fs = (lines.length > 1 ? 11.5 : 13) * k;
+            const y0 = lines.length > 1 ? y - 34 : y - 30;
+            return (
+              <text x={x} y={y0} textAnchor="middle" fontSize={fs} className="font-body font-bold" fill={v.open ? "#fff" : "#9ca3af"} fillOpacity={0.9} stroke="#000" strokeWidth={3} paintOrder="stroke">
+                {lines.map((l, i) => (
+                  <tspan key={i} x={x} dy={i === 0 ? 0 : fs * 1.05}>
+                    {l}
+                  </tspan>
+                ))}
+              </text>
+            );
+          })()}
+        {v.open && compact && v.wipeSoon && <circle cx={x} cy={y} r={14} fill="#ef4444" stroke="#000" strokeWidth={3} />}
+      </>
+    );
+  },
+  (a, b) => a.selected === b.selected && a.compact === b.compact && a.k === b.k && backSig(a.v) === backSig(b.v),
+);
+
+/** The load dots, the plate / `Evac` line, the event icon, the boss, the guildmates, the party and `You`. */
+export const TileFront = memo(
+  function TileFront({ v, compact, k }: Omit<PartProps, "selected">) {
+    const { x, y } = v.centre;
+    return (
+      <>
+        {v.open && !compact && (
+          <g transform={`translate(${x - 21} ${y + 20})`}>
+            {[0, 1, 2, 3].map((i) => (
+              <rect key={i} x={i * 11} width={9} height={6} rx={2} fill={i < v.load ? (v.full ? "#ef4444" : "#fff") : "#000"} fillOpacity={i < v.load ? 0.95 : 0.45} />
+            ))}
+          </g>
+        )}
+        {v.open && v.plate && !compact && (
+          <text x={x} y={y + 40} textAnchor="middle" fontSize={10.5 * k} className="font-body font-bold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
+            {v.plate}
+          </text>
+        )}
+        {v.evacLabel && !v.plate && !compact && (
+          <text x={x} y={y + 40} textAnchor="middle" fontSize={10.5 * k} className="font-body font-extrabold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
+            {v.evacLabel}
+          </text>
+        )}
+        {/* Beside the wipe timer, inside the hex (half-width ≥ 69 units down to the chip's timer). */}
+        {v.open && <EventChip v={v} x={x + (compact ? 30 : 56)} y={y + (compact ? -20 : -6)} compact={compact} />}
+        {v.boss && !compact && <BossMark x={x - 56} y={y - 6} alive={v.boss.alive} />}
+        {v.guild > 0 && !compact && (
+          <g transform={`translate(${x + 28} ${y + 52})`}>
+            <rect x={-12} y={-9} width={24} height={18} rx={9} fill="#6d28d9" stroke="#000" strokeWidth={2} />
+            <text textAnchor="middle" y={4} fontSize={11} className="font-body font-black tabular-nums" fill="#fff">
+              {v.guild}
+            </text>
+          </g>
+        )}
+        {v.party.length > 0 && !compact && (
+          <g transform={`translate(${x - 28 - (v.party.length - 1) * 8} ${y + 52})`}>
+            {v.party.map((p, i) => (
+              <g key={i} transform={`translate(${i * 16} 0)`}>
+                <circle r={8.5} fill="#0ea5e9" stroke="#000" strokeWidth={2} />
+                <text textAnchor="middle" y={4} fontSize={10} className="font-body font-black" fill="#fff">
+                  {p}
+                </text>
+              </g>
+            ))}
+          </g>
+        )}
+        {v.you && (
+          <g transform={`translate(${x} ${y - 72})`}>
+            <path d="M0 14 L-9 0 A11 11 0 1 1 9 0 Z" fill={LIME} stroke="#000" strokeWidth={2.5} />
+            <text textAnchor="middle" y={-2} fontSize={8} className="font-body font-black" fill="#000">
+              You
+            </text>
+          </g>
+        )}
+      </>
+    );
+  },
+  (a, b) => a.compact === b.compact && a.k === b.k && frontSig(a.v) === frontSig(b.v),
+);
+
+/**
+ * One hex. Its views come anew every second (the wipe timers), so the tile itself re-renders every second — but
+ * only its group, the wipe timer and a planned event's countdown: the face and names (TileBack) and the rest
+ * (TileFront) are memoised on what they draw, so a tick re-renders a few text nodes per hex instead of the whole
+ * map (ART-finish: the open World panel's once-a-second render on a 6×-slowed phone, docs/HEX_WORLD_PLAN.md).
+ * Paint order as before: face, names, timer, dots and labels, event, boss, people; the countdown pill last (it
+ * overlaps none of those).
+ */
 const Tile = memo(function Tile({ v, selected, onSelect, compact, k }: { v: HexTileView; selected: boolean; onSelect?: (k: string) => void; compact: boolean; k: number }) {
   const { x, y } = v.centre;
   const interactive = Boolean(onSelect) && !compact;
-  const fill = v.open ? v.color : SEALED_FILL;
-  const stroke = v.open ? v.color : SEALED_STROKE;
   const aria = v.open
     ? `${v.name}, ${v.tierLabel}, wipe in ${v.timer}, ${v.loadWord}${v.events[0] ? `, ${v.events[0].label}` : ""}${v.you ? ", your raider is here" : ""}`
     : `${v.name}, ${v.tierLabel}, ${v.plate ?? "sealed"}`;
@@ -136,120 +300,18 @@ const Tile = memo(function Tile({ v, selected, onSelect, compact, k }: { v: HexT
           : undefined
       }
     >
-      {compact ? (
-        <polygon
-          className="hex-face hex-edge"
-          points={v.points}
-          fill={fill}
-          fillOpacity={v.open ? (selected ? 0.85 : 0.5) : 1}
-          stroke={stroke}
-          strokeOpacity={v.open ? 0.95 : 1}
-          strokeWidth={2.5}
-          strokeLinejoin="round"
-        />
-      ) : v.open ? (
-        <>
-          {/* The flat tier fill shows until the plate has loaded. */}
-          <polygon className="hex-face" points={v.points} fill={fill} fillOpacity={0.24} />
-          <polygon points={v.points} fill={`url(#${plateId(v.tier)})`} pointerEvents="none" />
-          <polygon
-            className="hex-edge"
-            points={v.points}
-            fill="#05070a"
-            fillOpacity={selected ? SCRIM.selected : SCRIM.open}
-            stroke={stroke}
-            strokeOpacity={0.95}
-            strokeWidth={2.5}
-            strokeLinejoin="round"
-          />
-        </>
-      ) : (
-        // Sealed: grey, as before the art (HW §12.2) — the tile sheet's thumbnail of it is the same flat grey hex.
-        <polygon className="hex-face hex-edge" points={v.points} fill={SEALED_FILL} stroke={stroke} strokeWidth={2.5} strokeLinejoin="round" />
-      )}
-      {v.hatched && <polygon points={v.points} fill="url(#hex-hatch)" pointerEvents="none" />}
-      {!compact && (
-        <text x={x} y={y - 50} textAnchor="middle" fontSize={15 * Math.min(k, 1.3)} className="font-body font-black" fill={v.open ? v.color : "#6b7280"} stroke="#000" strokeWidth={3} paintOrder="stroke">
-          {v.tierLabel}
-        </text>
-      )}
-      {!compact &&
-        (() => {
-          const lines = nameLines(v.name, k);
-          const fs = (lines.length > 1 ? 11.5 : 13) * k;
-          const y0 = lines.length > 1 ? y - 34 : y - 30;
-          return (
-            <text x={x} y={y0} textAnchor="middle" fontSize={fs} className="font-body font-bold" fill={v.open ? "#fff" : "#9ca3af"} fillOpacity={0.9} stroke="#000" strokeWidth={3} paintOrder="stroke">
-              {lines.map((l, i) => (
-                <tspan key={i} x={x} dy={i === 0 ? 0 : fs * 1.05}>
-                  {l}
-                </tspan>
-              ))}
-            </text>
-          );
-        })()}
-      {v.open && compact && v.wipeSoon && (
-        <circle cx={x} cy={y} r={14} fill="#ef4444" stroke="#000" strokeWidth={3} />
-      )}
+      <TileBack v={v} selected={selected} compact={compact} k={k} />
       {compact ? null : v.open ? (
         <text x={x} y={y + 8} textAnchor="middle" fontSize={28} className="font-body font-black tabular-nums" fill={v.wipeSoon ? "#fca5a5" : "#fff"} stroke="#000" strokeWidth={4} paintOrder="stroke">
           {v.timer}
         </text>
       ) : (
-        !compact && (
-          <text x={x} y={y + 10} textAnchor="middle" fontSize={12 * k} className="font-body font-extrabold uppercase" fill="#6b7280" letterSpacing={1}>
-            {v.plate ?? "Sealed"}
-          </text>
-        )
-      )}
-      {v.open && !compact && (
-        <g transform={`translate(${x - 21} ${y + 20})`}>
-          {[0, 1, 2, 3].map((i) => (
-            <rect key={i} x={i * 11} width={9} height={6} rx={2} fill={i < v.load ? (v.full ? "#ef4444" : "#fff") : "#000"} fillOpacity={i < v.load ? 0.95 : 0.45} />
-          ))}
-        </g>
-      )}
-      {v.open && v.plate && !compact && (
-        <text x={x} y={y + 40} textAnchor="middle" fontSize={10.5 * k} className="font-body font-bold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
-          {v.plate}
+        <text x={x} y={y + 10} textAnchor="middle" fontSize={12 * k} className="font-body font-extrabold uppercase" fill="#6b7280" letterSpacing={1}>
+          {v.plate ?? "Sealed"}
         </text>
       )}
-      {v.evacLabel && !v.plate && !compact && (
-        <text x={x} y={y + 40} textAnchor="middle" fontSize={10.5 * k} className="font-body font-extrabold" fill="#fde68a" stroke="#000" strokeWidth={3} paintOrder="stroke">
-          {v.evacLabel}
-        </text>
-      )}
-      {/* Beside the wipe timer, inside the hex (half-width ≥ 69 units down to the chip's timer). */}
-      {v.open && <EventChip v={v} x={x + (compact ? 30 : 56)} y={y + (compact ? -20 : -6)} compact={compact} k={k} />}
-      {v.boss && !compact && <BossMark x={x - 56} y={y - 6} alive={v.boss.alive} />}
-      {v.guild > 0 && !compact && (
-        <g transform={`translate(${x + 28} ${y + 52})`}>
-          <rect x={-12} y={-9} width={24} height={18} rx={9} fill="#6d28d9" stroke="#000" strokeWidth={2} />
-          <text textAnchor="middle" y={4} fontSize={11} className="font-body font-black tabular-nums" fill="#fff">
-            {v.guild}
-          </text>
-        </g>
-      )}
-      {v.party.length > 0 && !compact && (
-        <g transform={`translate(${x - 28 - (v.party.length - 1) * 8} ${y + 52})`}>
-          {v.party.map((p, i) => (
-            <g key={i} transform={`translate(${i * 16} 0)`}>
-              <circle r={8.5} fill="#0ea5e9" stroke="#000" strokeWidth={2} />
-              <text textAnchor="middle" y={4} fontSize={10} className="font-body font-black" fill="#fff">
-                {p}
-              </text>
-            </g>
-          ))}
-        </g>
-      )}
-      {v.you && (
-        <g transform={`translate(${x} ${y - 72})`}>
-          <path d="M0 14 L-9 0 A11 11 0 1 1 9 0 Z" fill={LIME} stroke="#000" strokeWidth={2.5} />
-          <text textAnchor="middle" y={-2} fontSize={8} className="font-body font-black" fill="#000">
-            You
-          </text>
-        </g>
-      )}
+      <TileFront v={v} compact={compact} k={k} />
+      {v.open && !compact && <EventTimer v={v} x={x + 56} y={y - 6} k={k} />}
     </g>
   );
 });

@@ -9,6 +9,7 @@
  * `/sprites/<def icon>.png` (shared item-art.ts); the raid's event yard art is game/yard-art.ts.
  */
 import { BASE, RESOURCE_ICON, type ResEventKind, type ResourceKey, type TileTier } from "@extract/shared";
+import { SHELL_CLIENT } from "./edition";
 
 /** A tier's plate (a regular hexagon's box, 320 × 277). */
 export const HEX_PLATE: Readonly<Record<TileTier, string>> = {
@@ -63,6 +64,18 @@ export function baseLevelArt(level: number): string {
   return src;
 }
 
+/**
+ * A public file's address when the path reaches the client at run time — an API DTO (`look.baseLook.icon`, built by
+ * the server from the shared catalog) — and not from a bundled literal. The iDos shell serves its copy under
+ * /v/<build>/ and makes the literals of apps/web/src and @extract/shared relative at build time
+ * (deploy/idos-shell/vite.config.ts relativePublicPaths: the catalog's base looks and sprays are covered there), so
+ * an absolute `/sprites/…` from the server would miss: in the shell it becomes `./sprites/…` (the live root works
+ * with both). On the web it is returned as it is.
+ */
+export function publicArt(src: string, shell: string = SHELL_CLIENT): string {
+  return shell === "idos" && /^\/(sprites|lobby|sfx|landing)\//.test(src) ? `.${src}` : src;
+}
+
 /** The Base tab's picture of a sleeping base (no oil, GS §4.3): dimmed and washed out (Tailwind filters). */
 export const BASE_ASLEEP_FILTER = "brightness-75 saturate-50";
 
@@ -71,5 +84,5 @@ export const BASE_ASLEEP_FILTER = "brightness-75 saturate-50";
  * level's picture; `dim` — the base is asleep (plan §5 п. 704): either picture is drawn with BASE_ASLEEP_FILTER.
  */
 export function baseArt(level: number, look: { name: string; icon: string | null } | null, asleep = false): { src: string; look: boolean; dim: boolean } {
-  return look?.icon ? { src: look.icon, look: true, dim: asleep } : { src: baseLevelArt(level), look: false, dim: asleep };
+  return look?.icon ? { src: publicArt(look.icon), look: true, dim: asleep } : { src: baseLevelArt(level), look: false, dim: asleep };
 }
