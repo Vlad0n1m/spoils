@@ -11,6 +11,10 @@
  *   - T2 Supply Convoy: the truck driving its path with its escort (nobody stops it: it may reach its end, DONE).
  * Each against the same tile and raiders without an event (the yard idle): Match.step stays inside PERF_BUDGET and the
  * event's own share is logged.
+ * The budget is asserted on the main thread's CPU time per step (process.threadCpuUsage), as gates-perf.test.ts and
+ * planner.test.ts do: the default `pnpm test` runs every file at once, and on a Mac shared with another agent preemption
+ * alone stretched the wall-clock p99 of a 0.4 ms step past 10 ms. Wall time is measured and printed too; PERF_WALL=1 (a
+ * solo run) asserts it as well.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -39,15 +43,27 @@ import type { PlayerRuntime } from "./types.js";
 const L = hexLayout();
 const CYCLE = 1000;
 const MIN = 60_000;
+/** Also assert the wall-clock budget (a solo run). */
+const WALL = process.env.PERF_WALL === "1";
+/** This thread's CPU time in ms since `from` (process-wide on a Node without threadCpuUsage). */
+const cpuUsage = (process as unknown as { threadCpuUsage?: typeof process.cpuUsage }).threadCpuUsage?.bind(process) ?? process.cpuUsage.bind(process);
+const cpuMs = (from: NodeJS.CpuUsage): number => {
+  const c = cpuUsage(from);
+  return (c.user + c.system) / 1e3;
+};
 
 interface EventRun {
   label: string;
   ticks: number;
   humans: number;
   npcs: number;
+  /** Main-thread CPU time of Match.step, ms. */
   stepAvg: number;
   stepP99: number;
   stepMax: number;
+  /** Wall time of Match.step, ms. */
+  wallAvg: number;
+  wallP99: number;
   errors: unknown[];
   state: string | null;
   minted: number;
@@ -123,6 +139,7 @@ function runEvent(o: { key: string; site: SiteKind; kind: ResEventKind; event: b
     m.interact(people[0]!.id);
   }
   const ms: number[] = [];
+  const wallMs: number[] = [];
   const errors: unknown[] = [];
   const ticks = Math.round((o.minutes * MIN) / SERVER_TICK_MS);
   for (let k = 0; k < ticks; k++) {
@@ -143,17 +160,21 @@ function runEvent(o: { key: string; site: SiteKind; kind: ResEventKind; event: b
       }
     }
     const t0 = performance.now();
+    const c0 = cpuUsage();
     try {
       m.step(SERVER_TICK_MS);
     } catch (e) {
       errors.push(e);
     }
-    ms.push(performance.now() - t0);
+    ms.push(cpuMs(c0));
+    wallMs.push(performance.now() - t0);
     m.drainEvents();
   }
   // JIT warm-up: the first 5 % of the ticks are not counted.
   const warm = ms.slice(Math.floor(ms.length * 0.05));
   const sorted = [...warm].sort((a, b) => a - b);
+  const wWarm = wallMs.slice(Math.floor(wallMs.length * 0.05));
+  const wSorted = [...wWarm].sort((a, b) => a - b);
   return {
     label: `${o.kind} T${tier}${o.event ? "" : " (idle yard)"}`,
     ticks,
@@ -162,6 +183,8 @@ function runEvent(o: { key: string; site: SiteKind; kind: ResEventKind; event: b
     stepAvg: warm.reduce((s, x) => s + x, 0) / Math.max(1, warm.length),
     stepP99: sorted[Math.floor(sorted.length * 0.99)] ?? 0,
     stepMax: sorted.at(-1) ?? 0,
+    wallAvg: wWarm.reduce((s, x) => s + x, 0) / Math.max(1, wWarm.length),
+    wallP99: wSorted[Math.floor(wSorted.length * 0.99)] ?? 0,
     errors,
     state: m.resEvents.state,
     minted: m.resEvents.minted,
@@ -169,7 +192,8 @@ function runEvent(o: { key: string; site: SiteKind; kind: ResEventKind; event: b
 }
 
 const line = (r: EventRun) =>
-  `${r.label}: ${r.humans} raiders + ${r.npcs} NPCs alive, ${r.ticks} ticks — step avg ${r.stepAvg.toFixed(3)} ms, p99 ${r.stepP99.toFixed(3)} ms, max ${r.stepMax.toFixed(2)} ms; state ${r.state ?? "-"}, minted ${r.minted}`;
+  `${r.label}: ${r.humans} raiders + ${r.npcs} NPCs alive, ${r.ticks} ticks — step CPU avg ${r.stepAvg.toFixed(3)} ms, p99 ${r.stepP99.toFixed(3)} ms, max ${r.stepMax.toFixed(2)} ms ` +
+  `(wall avg ${r.wallAvg.toFixed(3)} ms, p99 ${r.wallP99.toFixed(3)} ms); state ${r.state ?? "-"}, minted ${r.minted}`;
 
 const tileOf = (tier: number, i = 0) => L.tiles.filter((t) => t.tier === tier)[i]!.key;
 
@@ -190,7 +214,11 @@ test("perf: an ACTIVE resource event (oil T3 contested, vault T4 with 28 NPCs, l
     // The convoy may reach its end inside the run when nobody stops the truck (DONE): its drive was measured.
     assert.ok(live.state === "ACTIVE" || live.state === "DEPLETED" || (c.kind === "convoy" && live.state === "DONE"), `${c.kind}: the event runs (${live.state})`);
     if (c.kind === "oil") assert.ok(live.minted > 0, "the pump granted barrels");
-    assert.ok(live.stepAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `${c.kind}: step avg ${live.stepAvg}`);
-    assert.ok(live.stepP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `${c.kind}: step p99 ${live.stepP99}`);
+    assert.ok(live.stepAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `${c.kind}: step CPU avg ${live.stepAvg}`);
+    assert.ok(live.stepP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `${c.kind}: step CPU p99 ${live.stepP99}`);
+    if (WALL) {
+      assert.ok(live.wallAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `${c.kind}: step wall avg ${live.wallAvg}`);
+      assert.ok(live.wallP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `${c.kind}: step wall p99 ${live.wallP99}`);
+    }
   }
 });
