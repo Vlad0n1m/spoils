@@ -1581,7 +1581,9 @@ SKIP_IF_LATER_THAN_MS`, — `skipped` (W узнаёт одним `res_state`, с
 - *r для `VOID`* раскрывается сразу во всех путях `VOID` (падение комнаты, `skipped`, `never_ran`) и в `GET
   /api/world/events/<id>`.
 - *Журнал единиц* `resource_unit_events` (036; `lib/world/resource-journal.ts`): каждый переход единицы — строка рядом с
-  её guarded UPDATE; ночная проверка `resource_journal` — журнал начинается с выдачи и кончается текущим состоянием.
+  её guarded UPDATE; ночная проверка `resource_journal` — журнал начинается с выдачи и кончается текущим состоянием;
+  `resource_hop_conservation` — ресурсная половина `transit_conservation` WP-8: seq снимка каждого хопа равны seq, которые
+  перенёс его commit (строки `hop` и `mint_late` под id хопа).
   Своя таблица, а не `item_events`: там журнал вещей (строка `items`, enum `item_state` без `donated` / `void`), и ночные
   проверки вещей `item_journal` / `state_counts` сверяют его с таблицей `items`.
 - *Срок в `resource_stash_v`:* колонка `deadline_at` (P-4 п. 4 по сезону в силе — то же правило, что `donateDeadline`,
@@ -1602,7 +1604,7 @@ SKIP_IF_LATER_THAN_MS`, — `skipped` (W узнаёт одним `res_state`, с
 - *Фазы 2–3 на живом мире:* `scripts/load/kinds-live.mts` — металлолом, крушение, хранилище и лаборатория одновременно на
   четырёх тайлах (итог прогона — план §1 WP-10).
 
-**Решения по умолчанию** — план §5 п. 800–835.
+**Решения по умолчанию** — план §5 п. 800–836.
 
 ## 10. Лут и экономика
 

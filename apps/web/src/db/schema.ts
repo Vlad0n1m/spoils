@@ -3557,6 +3557,8 @@ export const resourceUnitEvents = pgTable(
   },
   (t) => ({
     once: uniqueIndex("resource_unit_events_once").on(t.eventId, t.seq, t.reason, t.refId),
+    /** The nightly resource hop check reads a hop's moves by its id (resource_hop_conservation). */
+    hop: index("resource_unit_events_hop_idx").on(t.refId).where(sql`reason in ('hop', 'mint_late')`),
     reason: check(
       "resource_unit_events_reason",
       sql`${t.reason} in ('mint', 'mint_late', 'hop', 'extract', 'break', 'expire', 'mia', 'void', 'donate', 'list', 'delist', 'buy')`,

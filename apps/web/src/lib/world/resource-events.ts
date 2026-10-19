@@ -152,7 +152,7 @@ export async function mintResources(db: Db, req: ResourceMintRequest, now: numbe
  * Units of a stack that have no row yet (their mint is still on its way, HW §9.12): inserted as `state` in `matchId`
  * when the seq ≤ cap and the event is this world's. Returns the seqs it wrote.
  */
-async function insertMissing(tx: Tx, s: ResStack, worldId: string, set: { state: "in_raid" | "in_stash"; matchId: string | null }, now: Date): Promise<number[]> {
+async function insertMissing(tx: Tx, s: ResStack, worldId: string, set: { state: "in_raid" | "in_stash"; matchId: string | null; ref?: string }, now: Date): Promise<number[]> {
   const ev = await eventHead(tx, s.ev);
   const res = ev ? eventResource(ev.kind) : null;
   if (!ev || !res || ev.worldId !== worldId || ev.state === "VOID" || res.def !== s.def || !uuidRe.test(s.mu)) return [];
@@ -166,7 +166,7 @@ async function insertMissing(tx: Tx, s: ResStack, worldId: string, set: { state:
       on conflict (event_id, seq) do nothing`);
     if ((ins.rowCount ?? 0) > 0) out.push(q);
   }
-  await journalUnits(tx, out.map((q) => ({ eventId: ev.id, seq: q })), { reason: "mint_late", from: null, to: set.state, userId: s.mu, matchId: set.matchId, ref: (set.matchId ?? "stash").toLowerCase() }, now);
+  await journalUnits(tx, out.map((q) => ({ eventId: ev.id, seq: q })), { reason: "mint_late", from: null, to: set.state, userId: s.mu, matchId: set.matchId, ref: (set.ref ?? set.matchId ?? "stash").toLowerCase() }, now);
   return out;
 }
 
@@ -188,7 +188,8 @@ export async function hopResources(tx: Tx, a: { fromMatch: string; toMatch: stri
     const done = new Set(up.rows.map((r) => Number(r.seq)));
     await journalUnits(tx, [...done].map((q) => ({ eventId: s.ev, seq: q })), { reason: "hop", from: "in_raid", to: "in_raid", userId: s.mu, matchId: a.toMatch, ref: a.hopId }, now);
     const rest = s.seqs.filter((q) => !done.has(q));
-    const ins = rest.length ? await insertMissing(tx, { ...s, seqs: rest }, a.worldId, { state: "in_raid", matchId: a.toMatch }, now) : [];
+    // A unit the hop writes (its mint still buffered) journals under the hop too: the hop check reads both by the hop id.
+    const ins = rest.length ? await insertMissing(tx, { ...s, seqs: rest }, a.worldId, { state: "in_raid", matchId: a.toMatch, ref: a.hopId }, now) : [];
     moved += done.size + ins.length;
     for (const q of rest) if (!ins.includes(q)) dropped.push({ ev: s.ev, seq: q });
   }

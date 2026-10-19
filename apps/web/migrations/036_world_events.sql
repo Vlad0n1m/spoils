@@ -170,6 +170,7 @@ create table if not exists resource_unit_events (
   constraint resource_unit_events_reason check (reason in ('mint', 'mint_late', 'hop', 'extract', 'break', 'expire', 'mia', 'void', 'donate', 'list', 'delist', 'buy'))
 );
 create unique index if not exists resource_unit_events_once on resource_unit_events (event_id, seq, reason, ref_id);
+create index if not exists resource_unit_events_hop_idx on resource_unit_events (ref_id) where reason in ('hop', 'mint_late');
 
 -- The season in force now as lib/season/config.ts pickSeason reads it (the latest started, else the first), and the
 -- deadline rule of donateDeadline (SEASON_RULES.LENGTH_DAYS 100, WEEK_DAYS 7, DONATE_GRACE_MS 24 h; the web test

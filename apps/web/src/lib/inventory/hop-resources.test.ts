@@ -233,6 +233,16 @@ test("commitHop with `res`: the units move A → B by seq, a buffered one is wri
     select count(*)::int as n, min(extracted_by::text) as by from resource_units where event_id = ${ev}::uuid and state = 'in_stash' and owner = ${p.userId}::uuid`);
   assert.deepEqual([Number(out.rows[0]!.n), out.rows[0]!.by], [12, p.userId]);
   for (const x of resourceChecks) assert.equal((await db.transaction((tx) => x.run(tx))).count, 0, x.key);
+  // The resource half of transit_conservation: the hop's 12 seqs are its journal's 10 `hop` rows and 2 `mint_late` rows
+  // under the hop id; a move left out of the journal is caught.
+  const j = await db.execute<{ reason: string; n: number }>(sql`
+    select reason, count(*)::int as n from resource_unit_events where ref_id = ${h2.hopId} group by reason order by reason`);
+  assert.deepEqual(j.rows.map((r) => [r.reason, Number(r.n)]), [["hop", 10], ["mint_late", 2]]);
+  await db.execute(sql`delete from resource_unit_events where ref_id = ${h2.hopId} and reason = 'hop' and seq = 3`);
+  const hopCheck = resourceChecks.find((x) => x.key === "resource_hop_conservation")!;
+  const bad = await db.transaction((tx) => hopCheck.run(tx));
+  assert.equal(bad.count, 1);
+  assert.deepEqual(bad.sample, [h2.hopId]);
 });
 
 test("a player who left the session's guild reserves the next gate as a solo side, and the assignment names his entry", async () => {
