@@ -1,6 +1,6 @@
 /**
  * GS P-2 "впервые найдено" for fungible loot (docs/GUILD_SEASON_RULES.md §2.3; HW §7.5 "хлам … несут foundBy на стаке"):
- * the units of each tracked def (junk; WP-10 adds its resources to FOUND_TRACKED_CATS) a human first took from the game
+ * the units of each tracked def (junk; resources carry their own per-unit book, sim/res-book.ts) a human first took from the game
  * this session — out of a container, an NPC body, an airdrop / cache / personal crate, or off the map's own floor — and
  * still holds. A stack taken from a human body or picked up from another human's drop is not this human's find; a
  * human's own drop picked up again is (up to what they dropped as found). On the way out, PlayerExitReport.extracted
@@ -12,7 +12,10 @@
 import { itemDef, type SettledItem } from "@extract/shared";
 import type { PlayerRuntime } from "./types.js";
 
-/** Item categories whose stacks carry the find mark (resources join with WP-10). */
+/**
+ * Item categories whose stacks carry the find mark. Not resources: WP-10 tracks each resource unit by its lot in
+ * sim/res-book.ts (the acq chain, GS P-4 points 1–2), which the find mark cannot express.
+ */
 export const FOUND_TRACKED_CATS: ReadonlySet<string> = new Set(["junk"]);
 
 /** Where a stack came from: the game (a find), another human, or this human's own earlier drop. */

@@ -19,9 +19,15 @@ export async function resourceUnitReview(q: Pick<Db, "execute"> | Pick<Tx, "exec
   let counted = 0;
   let pass = 0;
   const fail = new Map<string, number>();
+  // One (donation, event) once: its units extracted in two weeks have a row per week (`<donation>:<event>:2`,
+  // lib/guild/donate.ts scoreDonationEvent), and judgeDonationUnits reads all of them.
+  const seen = new Set<string>();
   for (const r of rows.rows) {
     const [donation, event] = r.ref_id.split(":");
     if (!donation || !event || !/^\d+$/.test(donation) || !UUID_RE.test(event)) continue;
+    const pair = `${donation}:${event.toLowerCase()}`;
+    if (seen.has(pair)) continue;
+    seen.add(pair);
     for (const j of await judgeDonationUnits(q, Number(donation), event)) {
       counted++;
       if (j.reason === null || j.reason === "uncontested") pass++;

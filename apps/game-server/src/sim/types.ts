@@ -317,7 +317,7 @@ export interface PlayerRuntime {
   victimKills?: LegKill[];
   /**
    * This leg's boss lives (TransitLeg.bossHits / PlayerExitReport.bossHits; raid_boss_hits): the bosses this human
-   * killed, share 1 until WP-10's damage shares (death.ts).
+   * killed with their damage shares (death.ts: rt.bossDmg; share 1 for a kill without a damage book).
    */
   bossHits?: LegBossHit[];
   /** The session's gate arrivals so far (TransitSnapshot.arrivals, `<tile>#<cycle>`): GATE.MAX_ARRIVALS locally. */

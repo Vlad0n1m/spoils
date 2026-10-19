@@ -128,8 +128,8 @@ export function resourceW(r: ResourceKey): number {
 }
 
 /**
- * Event cap in units on a tier the event runs on, else 0: floor(TIER_CAP / w) ("bp", the default) or TIER_CAP
- * ("units"), by RES_EVENTS.CAP_MODE unless `mode` says otherwise.
+ * Event cap in units on a tier the event runs on, else 0: TIER_CAP ("units", the default — Vlad's override) or
+ * floor(TIER_CAP / w) ("bp", kept for econ-sim), by RES_EVENTS.CAP_MODE unless `mode` says otherwise.
  */
 export function eventCapUnits(kind: ResEventKind, tier: TileTier, mode: ResCapMode = RES_EVENTS.CAP_MODE): number {
   const d = RES_EVENTS.KINDS[kind];

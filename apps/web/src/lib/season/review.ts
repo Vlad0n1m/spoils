@@ -398,7 +398,7 @@ async function infoOf(
     where k.ranked and ke.guild_id = ${g}::uuid and k.at >= ${new Date(season.startsAt!)} and k.at < ${new Date(T)}`);
   const kill = kills.rows[0] ?? { n: 0, reported: 0, passive: 0 };
   // 6. Donation and trophy rows with their zero reasons (P-4 points 1–4 and 5 as the journal recorded them), the open
-  // A-8 (ground pickup) flags of the members, and the per-unit check once WP-10 registers it.
+  // A-8 (ground pickup) flags of the members, and the per-unit checks of RESOURCE_UNIT_CHECKS (WP-10: resourceUnitReview).
   const donate = await q.execute<{ n: number; points: number }>(sql`
     select count(*)::int as n, coalesce(sum(points), 0)::int as points from season_points
     where season_id = ${season.pointsId} and guild_id = ${g}::uuid and source in ('donate', 'trophy')`);

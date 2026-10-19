@@ -705,8 +705,8 @@ const LEG_BOSS_HITS_MAX = 16;
 
 /**
  * raid_boss_hits of one leg (HW §7.5, GS P-6): the bosses the leg's room says the session hit (LegBossHit), one row per
- * boss life. A room that reports kills but no hits (an older host; WP-10 fills real damage shares) gets the Steppe
- * adapter's reading: each boss kill of the leg is one hit of share 1 on a boss of the leg's tier, `boss_id`
+ * boss life. A room that reports kills but no hits (an older host; current hosts send damage shares, death.ts) gets
+ * the Steppe adapter's reading: each boss kill of the leg is one hit of share 1 on a boss of the leg's tier, `boss_id`
  * `<matchId>#kill<n>` (deterministic, so a repeat writes nothing new). Idempotent (primary key).
  */
 export async function insertLegBossHits(

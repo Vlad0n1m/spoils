@@ -67,7 +67,7 @@ import type { SpoilsPayConfig } from "../spoils-pay/config";
 import { Keypair } from "@solana/web3.js";
 import { worldServer } from "./world-state";
 import { donate, donateState, donateWindow } from "../guild/donate";
-import { resourceScore } from "../season/resource-score";
+import { resourceScore, scoreEvent } from "../season/resource-score";
 import { eventStatsByServer } from "../season/public-log";
 import { resourceChecks } from "../admin/invariants/resources";
 import { EVENT_LOADERS } from "../integrity/detectors/loaders";
@@ -567,6 +567,44 @@ describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
     assert.equal(stats.available, true);
     assert.deepEqual(stats.servers.map((x) => [x.server, x.planned, x.contested, x.minted]), [[W, 2, 1, 234 + 150]]);
     for (const c of resourceChecks) assert.equal((await db.transaction((tx) => c.run(tx))).count, 0, c.key);
+  });
+
+  test("P-4 p. 4: one donation's units of one event extracted on either side of a week boundary — a row set per week", async () => {
+    await world();
+    await season();
+    const m = await room(T2.key);
+    const ev = await eventRow(T2.key);
+    const c = await crew("WKS", 3, m, T2.key);
+    const donor = c.members[0]!;
+    const seqs = await carry(ev, m, c, 0, 1, 8);
+    // The season started 3 weeks before today 00:00 UTC: week 3 ends and week 4 starts at B. Two sessions of the donor:
+    // 4 units out at B − 5 min (week 3), 4 at B (week 4). The donation (now) is inside week 3's deadline (B + grace).
+    const B = Math.floor(NOW / DAY) * DAY;
+    await db.execute(sql`update resource_units set extracted_at = ${new Date(B - 5 * MIN)} where event_id = ${ev}::uuid and seq = any(${`{${seqs.slice(0, 4).join(",")}}`}::int[])`);
+    await db.execute(sql`update resource_units set extracted_at = ${new Date(B)} where event_id = ${ev}::uuid and seq = any(${`{${seqs.slice(4).join(",")}}`}::int[])`);
+    await finishEvent(db, summaryOf(ev, m, [side(c.g, 8)]), NOW);
+    const d = await donate(db, donor, { requestId: rid(), resource: "oil", units: 8 }, NOW);
+    assert.ok(d.ok);
+    // Uncontested: 4 × 1 × 3 × 0.5 = 6 a week.
+    assert.equal(d.points, 12);
+    assert.equal(d.scoredUnits, 8);
+    const r = await db.execute<{ ref_id: string; week: string; at: Date | string; raw_points: number; points: number; zero_reason: string | null }>(sql`
+      select ref_id, to_char(week, 'YYYY-MM-DD') as week, at, raw_points, points, zero_reason from season_points
+      where user_id = ${donor}::uuid and source = 'donate' order by at`);
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    const did = (await db.execute<{ id: number }>(sql`select id from guild_donations where user_id = ${donor}::uuid`)).rows[0]!.id;
+    assert.deepEqual(
+      r.rows.map((x) => [x.ref_id, x.week, new Date(x.at).getTime(), Number(x.raw_points), Number(x.points), x.zero_reason]),
+      [
+        [`${did}:${ev}`, day(B - WEEK), B - 5 * MIN, 12, 6, "uncontested"],
+        [`${did}:${ev}:2`, day(B), B, 12, 6, "uncontested"],
+      ],
+    );
+    // Once: the sweep finds the pair scored, a second scoring writes nothing; the review counts the 8 units once.
+    assert.equal((await resourceScore(db, NOW + MIN)).pairs, 0);
+    assert.equal(await scoreEvent(db, ev, NOW + MIN), 0);
+    assert.equal((await db.execute(sql`select 1 from season_points where source = 'donate' and user_id = ${donor}::uuid`)).rows.length, 2);
+    assert.match(await RESOURCE_UNIT_CHECKS[0]!.run(db, await seasonAt(db, NOW), c.g), /^единиц засчитано 8, проходят P-4 8$/);
   });
 
   test("each P-4 condition alone gives its zero_reason; storage-dirty units and the market score 0", async () => {

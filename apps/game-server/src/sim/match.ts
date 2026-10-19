@@ -339,7 +339,7 @@ export interface TileRoomOptions {
   /** Tile key "q,r" (BattleState.tile). */
   key: string;
   tier: TileTier;
-  /** Yard set of the cycle (BattleState.siteKind); "idle" until WP-10 plans events. */
+  /** Yard set of the cycle (BattleState.siteKind): the event the cycle's plan runs (world/event-runner.ts), else "idle". */
   siteKind: SiteKind;
   /**
    * Reopened after a host crash (HW §5.5): every container emptied, no budget, no floor loot, no airdrop,

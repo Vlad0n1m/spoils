@@ -9,7 +9,8 @@
  *   Points: one row per (donation, event, source) — `donate` (own units, P-4) and `trophy` (P-5), ref
  *   `<donation_id>:<event_id>` — written now when the event is DONE (its `contested` is known), else by the
  *   resource-score job when the DONE comes (lib/season/resource-score.ts; ≤ 30 min). Rows go in the week of the
- *   extract (P-4 p. 4) through award.ts awardRows (P-11, §8.7, staff and sanctions).
+ *   extract (P-4 p. 4) through award.ts awardRows (P-11, §8.7, staff and sanctions): units of one event extracted in
+ *   two weeks give a row set per week (`<donation_id>:<event_id>:2` for the later one, scoreDonationEvent).
  *
  * Per unit (season-rules.ts unitPoints): extracted by the donor (p. 1), minted to G and only passed inside G (p. 2) or a
  * trophy of G's counted kill (P-5), the donor in G at the exit and now (p. 3), minted this season and donated by the
@@ -43,7 +44,7 @@ import {
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { awardRows } from "../season/award";
-import { seasonAt, type SeasonInfo } from "../season/config";
+import { seasonAt, weekDateOf, type SeasonInfo } from "../season/config";
 import type { PointRowDraft } from "../season/points";
 import { memberRow } from "./members";
 import { journalUnits, unitKeys } from "../world/resource-journal";
@@ -153,12 +154,24 @@ async function contestedOf(q: Q, eventIds: readonly string[], guildId: string): 
   return out;
 }
 
-/** The unit as unitPoints reads it (null: the season of its extract is gone / it was never extracted). */
-async function donatedUnits(q: Q, units: readonly UnitRow[], guildId: string, season: SeasonInfo): Promise<Array<{ u: UnitRow; d: DonatedUnit }>> {
+/** A unit as unitPoints reads it, with the season of its extract (the season its points go to). */
+interface JudgedUnit {
+  u: UnitRow;
+  d: DonatedUnit;
+  season: SeasonInfo;
+}
+
+/**
+ * The units as unitPoints reads them. Each unit is judged against the season of its own extract (P-4 p. 4: «единица
+ * выдана в этом сезоне», the deadline of its extract week, the rows in that week); a unit never extracted (no
+ * extracted_at) takes the season at `fallbackAt` and a deadline that has passed.
+ */
+async function donatedUnits(q: Q, units: readonly UnitRow[], guildId: string, fallbackAt: number): Promise<JudgedUnit[]> {
   const home = await homeServer(q, guildId);
   const contested = await contestedOf(q, [...new Set(units.map((u) => u.eventId))], guildId);
   const kills = new Map<string, boolean>();
-  const out: Array<{ u: UnitRow; d: DonatedUnit }> = [];
+  const seasons = new Map<number, SeasonInfo>();
+  const out: JudgedUnit[] = [];
   for (const u of units) {
     let kc = false;
     if (u.acq.includes("corpse_kill")) {
@@ -166,10 +179,14 @@ async function donatedUnits(q: Q, units: readonly UnitRow[], guildId: string, se
       if (!kills.has(k)) kills.set(k, await killCounts(q, u.tk, u.kid, u.tg));
       kc = kills.get(k)!;
     }
+    const at = u.extractedAt ?? fallbackAt;
+    if (!seasons.has(at)) seasons.set(at, await seasonAt(q, at));
+    const season = seasons.get(at)!;
     const start = season.startsAt;
     const extractAt = u.extractedAt ?? 0;
     out.push({
       u,
+      season,
       d: {
         w: u.w,
         mg: u.mintGuild,
@@ -222,8 +239,7 @@ export async function donateState(db: Q, userId: string, guildId: string, now: n
     where u.owner = ${me}::uuid and u.state = 'in_stash' order by u.extracted_at, u.event_id, u.seq`);
   const units = r.rows.map(unitRow);
   if (units.length === 0) return { rows: [], pending: null };
-  const season = await seasonAt(db, now);
-  const judged = await donatedUnits(db, units, guildId, season);
+  const judged = await donatedUnits(db, units, guildId, now);
   let pending = 0;
   let deadline: number | null = null;
   const rows: DonateRowDto[] = [];
@@ -304,8 +320,7 @@ export async function donate(db: Db, userId: string, body: { requestId: string; 
       order by u.event_id, u.seq
       for update of u`);
     if (r.rows.length === 0) return { ok: false, code: "nothing_to_donate" } as const;
-    const season = await seasonAt(tx, now);
-    const judged = await donatedUnits(tx, r.rows.map(unitRow), guildId, season);
+    const judged = await donatedUnits(tx, r.rows.map(unitRow), guildId, now);
     // The scoring units with the nearest deadline first (P-4 «Порядок списания»), then the rest oldest first.
     const scored = (j: (typeof judged)[number]) =>
       unitPoints(decided(j.u.eventState) ? j.d : { ...j.d, contested: true }, { donorId: me, guildId, donorInGuild: true, donatedAt: now }).points > 0;
@@ -357,8 +372,7 @@ async function donationResult(q: Q, donationId: number): Promise<DonateResult> {
   const units = await q.execute<Record<string, unknown>>(sql`
     select ${UNIT_COLS} from resource_units u join world_events e on e.id = u.event_id where u.donation_id = ${donationId}`);
   const at = new Date(row.at).getTime();
-  const season = await seasonAt(q, at);
-  const judged = await donatedUnits(q, units.rows.map(unitRow), row.guild_id.toLowerCase(), season);
+  const judged = await donatedUnits(q, units.rows.map(unitRow), row.guild_id.toLowerCase(), at);
   const scoredUnits = judged.filter((j) =>
     unitPoints(decided(j.u.eventState) ? j.d : { ...j.d, contested: true }, { donorId: row.user_id.toLowerCase(), guildId: row.guild_id.toLowerCase(), donorInGuild: true, donatedAt: at }).points > 0,
   ).length;
@@ -366,9 +380,12 @@ async function donationResult(q: Q, donationId: number): Promise<DonateResult> {
 }
 
 /**
- * The rows of one donation's units of one decided event (DONE / VOID): `donate` and `trophy`, ref `<donation>:<event>`,
- * in the week of the extract, through awardRows. Idempotent (season_points is unique on (source, ref)). Returns the
- * points written. The donor's guild is the donation's; a unit judged at the donation's time (its deadline).
+ * The rows of one donation's units of one decided event (DONE / VOID): `donate` and `trophy` in the week of each unit's
+ * extract (P-4 p. 4), through awardRows. Units of one event carried out in two sessions on either side of a week (or
+ * season) boundary give a row set per week: the earliest week's rows have ref `<donation>:<event>` (the resource-score
+ * sweep looks for it), a later week's `<donation>:<event>:<n>` (n = 2, 3, … in extract order). All are written in one
+ * transaction. Idempotent (season_points is unique on (source, ref)). Returns the points written. The donor's guild is
+ * the donation's; a unit judged at the donation's time (its deadline).
  */
 export async function scoreDonationEvent(tx: Tx, donationId: number, eventId: string, now: number): Promise<number> {
   const ref = `${donationId}:${eventId.toLowerCase()}`;
@@ -386,37 +403,49 @@ export async function scoreDonationEvent(tx: Tx, donationId: number, eventId: st
     where u.donation_id = ${donationId} and u.event_id = ${eventId}::uuid order by u.seq`);
   const units = r.rows.map(unitRow);
   if (units.length === 0 || !decided(units[0]!.eventState)) return 0;
-  const extractAt = Math.min(...units.map((u) => u.extractedAt ?? donatedAt));
-  const season = await seasonAt(tx, extractAt);
-  if (season.startsAt === null) return 0;
-  const judged = await donatedUnits(tx, units, guildId, season);
-  const results: Array<{ u: UnitRow; p: UnitPoints }> = judged.map((j) => ({ u: j.u, p: unitPoints(j.d, { donorId: donor, guildId, donorInGuild: true, donatedAt }) }));
+  const judged = await donatedUnits(tx, units, guildId, donatedAt);
+  // P-4 p. 4: by the season and week of each unit's extract (a unit outside any season writes nothing).
+  const weeks = new Map<string, { season: SeasonInfo; at: number; results: Array<{ u: UnitRow; p: UnitPoints }> }>();
+  for (const j of judged) {
+    if (j.season.startsAt === null) continue;
+    const at = j.u.extractedAt ?? donatedAt;
+    const key = `${j.season.pointsId}|${weekDateOf(j.season, at)}`;
+    const w = weeks.get(key) ?? { season: j.season, at, results: [] };
+    w.at = Math.min(w.at, at);
+    w.results.push({ u: j.u, p: unitPoints(j.d, { donorId: donor, guildId, donorInGuild: true, donatedAt }) });
+    weeks.set(key, w);
+  }
   const kind = units[0]!.kind;
   const tier = (units[0]!.tier >= 1 && units[0]!.tier <= 4 ? units[0]!.tier : 4) as TileTier;
-  const drafts: PointRowDraft[] = [];
-  for (const source of ["donate", "trophy"] as const) {
-    const mine = results.filter((x) => x.p.source === source);
-    if (mine.length === 0) continue;
-    const sum = sumPoints(mine.map((x) => x.p));
-    const reason: ZeroReason | null = mine.find((x) => x.p.reason !== null)?.p.reason ?? null;
-    let draft: PointRowDraft = { source, ref, raw: sum.raw, points: sum.points, reason, guildId, tier, legNo: null, at: extractAt };
-    // P-10 by the event's own kind and cap (electronics T4: 133 × 3 × 3 = 1 197).
-    const cap = rowCap(source, tier, isResEventKind(kind) ? kind : undefined, units[0]!.cap > 0 ? units[0]!.cap : undefined);
-    if (draft.raw > cap) draft = { ...draft, points: 0, reason: "row_cap" };
-    if (source === "trophy" && draft.points > 0) {
-      // P-5: the guild's trophy points of the UTC day of the row, under a guild-day lock.
-      const day = Math.floor(extractAt / DAY_MS) * DAY_MS;
-      await tx.execute(sql`select pg_advisory_xact_lock(${TROPHY_LOCK_NS}, hashtext(${`${guildId}:${day}`}))`);
-      const today = await tx.execute<{ s: number }>(sql`
-        select coalesce(sum(points), 0)::int as s from season_points
-        where guild_id = ${guildId}::uuid and source = 'trophy' and at >= ${new Date(day)} and at < ${new Date(day + DAY_MS)}`);
-      const c = trophyDailyCredit(draft.points, Number(today.rows[0]?.s ?? 0));
-      if (c.points < draft.points) draft = { ...draft, points: c.points, reason: "trophy_daily" };
+  // P-10 by the event's own kind and cap (electronics T4: 133 × 3 × 3 = 1 197).
+  const cap = (source: "donate" | "trophy") => rowCap(source, tier, isResEventKind(kind) ? kind : undefined, units[0]!.cap > 0 ? units[0]!.cap : undefined);
+  let total = 0;
+  for (const [n, w] of [...weeks.values()].sort((a, b) => a.at - b.at).entries()) {
+    const wref = n === 0 ? ref : `${ref}:${n + 1}`;
+    const drafts: PointRowDraft[] = [];
+    for (const source of ["donate", "trophy"] as const) {
+      const mine = w.results.filter((x) => x.p.source === source);
+      if (mine.length === 0) continue;
+      const sum = sumPoints(mine.map((x) => x.p));
+      const reason: ZeroReason | null = mine.find((x) => x.p.reason !== null)?.p.reason ?? null;
+      let draft: PointRowDraft = { source, ref: wref, raw: sum.raw, points: sum.points, reason, guildId, tier, legNo: null, at: w.at };
+      if (draft.raw > cap(source)) draft = { ...draft, points: 0, reason: "row_cap" };
+      if (source === "trophy" && draft.points > 0) {
+        // P-5: the guild's trophy points of the UTC day of the row, under a guild-day lock (days in ascending order).
+        const day = Math.floor(w.at / DAY_MS) * DAY_MS;
+        await tx.execute(sql`select pg_advisory_xact_lock(${TROPHY_LOCK_NS}, hashtext(${`${guildId}:${day}`}))`);
+        const today = await tx.execute<{ s: number }>(sql`
+          select coalesce(sum(points), 0)::int as s from season_points
+          where guild_id = ${guildId}::uuid and source = 'trophy' and at >= ${new Date(day)} and at < ${new Date(day + DAY_MS)}`);
+        const c = trophyDailyCredit(draft.points, Number(today.rows[0]?.s ?? 0));
+        if (c.points < draft.points) draft = { ...draft, points: c.points, reason: "trophy_daily" };
+      }
+      drafts.push(draft);
     }
-    drafts.push(draft);
+    const written = await awardRows(tx, w.season, donor, drafts, new Date(now));
+    total += written.reduce((s, x) => s + x, 0);
   }
-  const written = await awardRows(tx, season, donor, drafts, new Date(now));
-  return written.reduce((s, n) => s + n, 0);
+  return total;
 }
 
 /**
@@ -435,7 +464,6 @@ export async function judgeDonationUnits(q: Q, donationId: number, eventId: stri
   const units = r.rows.map(unitRow);
   if (units.length === 0) return [];
   const donatedAt = new Date(don.at).getTime();
-  const season = await seasonAt(q, Math.min(...units.map((u) => u.extractedAt ?? donatedAt)));
-  const judged = await donatedUnits(q, units, don.guild_id.toLowerCase(), season);
+  const judged = await donatedUnits(q, units, don.guild_id.toLowerCase(), donatedAt);
   return judged.map((j) => ({ seq: j.u.seq, reason: unitPoints(j.d, { donorId: don.user_id.toLowerCase(), guildId: don.guild_id.toLowerCase(), donorInGuild: true, donatedAt }).reason }));
 }

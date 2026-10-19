@@ -439,7 +439,7 @@ export interface TileOpenFields {
   tileCycle: number;
   layoutId: string;
   mapHash: string;
-  /** SITE_KINDS name of the yard set this cycle runs ("idle" until WP-10 plans events). */
+  /** SITE_KINDS name of the yard set this cycle runs (the planned event's yard, "idle" in a cycle without one). */
   siteKind: string;
   /** 0 = the cycle's first room; n > 0 = the n-th reopen after a host crash (always empty). */
   reopen: number;
