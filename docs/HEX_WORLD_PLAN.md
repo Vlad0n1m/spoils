@@ -2548,7 +2548,7 @@ WP-15, WP-16, WP-17-prep и ART).** Конфликтов нет: ветка от
 nginx совпадает; `schema-drift.sh --base hex-world` — `OK: no drift`; `idos shell` — `npm ci`, typecheck, отказы
 адреса с путём, сборка и проверки бандла — OK. Код не правился. Рестарт web **во время хопа** на стенде (хопы теперь
 есть — WP-8) оставался открытым — закрыт доделкой.
-**Доделка (WP-17-finish, 18–19.10; ветка `wp-17-finish` от `hex-world` `e540c1f2`, не влита, не выкачена).** Проверка и
+**Доделка (WP-17-finish, 18–19.10; ветка `wp-17-finish` от `hex-world` `e540c1f2`; влито в `hex-world` 19.10, merge `a6042df4`, не выкачено).** Проверка и
 ревью финала были потеряны (обрыв сети после первого прохода), их сделала доделка: весь WP-17 сверен с планом по diff
 `7a05a226^1..7a05a226` и дереву `hex-world`. Compose (4 blue + 4 green с уникальными id, два web, `DATABASE_DIRECT_URL`,
 тома `replays`/`crash`, профиль `steppe`), nginx (`/hN/`, `spoils_web`, кэш `world_hex`), скрипты
@@ -2642,6 +2642,16 @@ nginx совпадает; `schema-drift.sh --base hex-world` — `OK: no drift`;
   (первый прогон под той же нагрузкой — 8 скриптов упёрлись в 60-секундный таймаут теста, повтор чистый); шаги CI
   `cron registry` (17 задач), `host map` (8 хостов, nginx совпадает), `schema drift --base hex-world` (`OK: no drift`),
   `idos shell` (`dist` 17,7 МБ) — OK; стенд — два прогона, все проверки OK (73 во втором). Миграций нет.
+**Вливание доделки в `hex-world` (19.10, merge `a6042df4`; в `hex-world` уже были WP-1…WP-9, WP-11…WP-13, WP-14 web,
+WP-15…WP-17 и WP-8-finish).** Конфликты только текста: §5 этого плана — блок WP-8-finish (п. 562–580) и блок
+WP-17-finish (п. 900–904) оба оставлены, один за другим (реестр только дописывается, номера не пересекаются);
+`OPERATIONS.md` «Стенд хостов» — взят абзац доделки (рестарт web во время хопа на стенде теперь проверяется; строка
+WP-8-finish «хопы влиты, стенд с рестартом web — за Владом» им закрыта). Код (`sim/gates.ts`, `lib/inventory/hop.ts`,
+`hop.test.ts`), HW, доска — слились сами; `pnpm-lock.yaml` не менялся, миграций нет. Прогоны на слитом дереве (база
+`extract_test_hexworld`, `db:push --force`, load average 7–8): `pnpm shared:build && pnpm typecheck` и
+`typecheck:tests` shared — чисто; shared 607/607; game server 569/569 полным `pnpm test` с первого раза (`gates-perf`
+теперь по CPU потока, п. 575 — нестабильность по настенным часам, отмеченная доделкой, ушла); web — все 192 файла
+`src/**/*.test.ts` одним прогоном (`--test-concurrency=1`), 2 388/2 388. Код не правился.
 **Зависит от:** подготовка (compose, nginx, скрипты миграций и окна, CI дрейфа) — ни от чего; финал (4 хоста по тайлам,
 blue/green, сверка cron) — от WP-7. **Параллельно с:** волна 3 — WP-6, WP-7 (только `docker-compose.yml`, nginx, скрипты,
 `OPERATIONS.md`, `SCALING.md`); волна 5 — WP-10, WP-14 (клиент), WP-16.
