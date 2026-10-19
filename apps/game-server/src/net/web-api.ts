@@ -17,6 +17,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import {
   EVAC,
   GUILD_TAG_RE,
+  isWorldEventKind,
   HEADERS,
   REGULATOR,
   type EvacUseRequest,
@@ -33,6 +34,7 @@ import {
   type ShardOpenRequest,
   type ShardOpenResponse,
   type SoldLine,
+  type WorldEventPlan,
   type WorldEventReport,
   type XpKey,
   type XpLine,
@@ -47,6 +49,9 @@ import {
   type HopCommitResponse,
   type HopReserveRequest,
   type HopReserveResponse,
+  type EventSummaryRequest,
+  type ResStateReport,
+  type ResourceMintRequest,
 } from "@extract/shared";
 import { getWebApiBaseUrl } from "./web-api-base.js";
 import { sanitizeSnapshot, sanitizeUniques } from "./sanitize.js";
@@ -234,8 +239,28 @@ export async function openShard(req: ShardOpenRequest, opts: PostOptions = {}): 
   if (typeof b.legendaryToken === "string" && b.legendaryToken.length > 0 && b.legendaryToken.length <= 64) out.legendaryToken = b.legendaryToken;
   // Hex world (WP-7): paid extracts left on a T2 tile cycle and the cycle's event plan (WP-10).
   if (Number.isSafeInteger(b.evacLeft) && (b.evacLeft as number) >= 0) out.evacLeft = Math.min(EVAC.PAID_PER_CYCLE, b.evacLeft as number);
-  if (b.plan !== undefined) out.plan = b.plan ?? null;
+  if (b.plan !== undefined) out.plan = b.plan === null ? null : asWorldEventPlan(b.plan);
   return out;
+}
+
+/**
+ * A plan of W's raids/open answer as the room may run it (HW §9.2: that answer is the plan's source of truth), else null:
+ * the fields WorldEventPlan names with their types, a known kind, a sane window and cap.
+ */
+export function asWorldEventPlan(v: unknown): WorldEventPlan | null {
+  if (!v || typeof v !== "object") return null;
+  const p = v as Record<string, unknown>;
+  const str = (k: string, max = 128) => typeof p[k] === "string" && (p[k] as string).length > 0 && (p[k] as string).length <= max;
+  const int = (k: string) => Number.isSafeInteger(p[k]) && (p[k] as number) >= 0;
+  if (!str("id") || !str("worldId") || !str("tileKey", 32) || !int("cycle") || !int("cap") || !str("seedHash")) return null;
+  if (!isWorldEventKind(p.kind) || (p.state !== "planned" && p.state !== "void")) return null;
+  if (!(p.tier === 2 || p.tier === 3 || p.tier === 4)) return null;
+  if (!Number.isFinite(p.startsAt) || !Number.isFinite(p.endsAt) || (p.endsAt as number) < (p.startsAt as number)) return null;
+  return {
+    id: p.id as string, worldId: p.worldId as string, tileKey: p.tileKey as string, cycle: p.cycle as number, tier: p.tier,
+    kind: p.kind, startsAt: p.startsAt as number, endsAt: p.endsAt as number, cap: p.cap as number, seedHash: p.seedHash as string,
+    state: p.state,
+  };
 }
 
 // ---------------------------------------------------------------- hex world: assignment, heartbeat, paid extract (WP-7)
@@ -620,4 +645,19 @@ export async function reportEnd(report: MatchEndReport, opts: PostOptions = {}):
   // Exit replies still in flight may arrive later; they then just find no listener.
   offExitSettled(report.matchId);
   return r;
+}
+
+// ---------------------------------------------------------------- hex world: resource events (WP-10, HW §9)
+
+/** One host → W call of a resource event (world/res-posts.ts sends them in order, buffering while W is away). */
+export type ResPost =
+  | { path: "/api/world/resource-mint"; body: ResourceMintRequest }
+  | { path: "/api/world/event-summary"; body: EventSummaryRequest }
+  | { path: "/api/world/event"; body: ResStateReport };
+
+/** One attempt of a resource post: "ok", "rejected" (a 4xx: never again) or "failed" (retry later). Never throws. */
+export async function postResource(p: ResPost, opts: PostOptions = {}): Promise<"ok" | "rejected" | "failed" | "skipped"> {
+  const r = await postSigned(p.path, p.body, { attempts: 1, ...opts });
+  if (r.status === "rejected") console.error(`[web-api] ${p.path} refused: ${r.code} ${r.body}`);
+  return r.status === "ok" ? "ok" : r.status === "rejected" ? "rejected" : r.status === "skipped" ? "skipped" : "failed";
 }

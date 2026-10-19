@@ -21,11 +21,12 @@ test("hex item art: every resource has its icon, named as its def id, and the fi
   }
 });
 
-test("hex item art: a def that exists carries the drawn icon (resources: when WP-10 adds them)", () => {
-  // Defined today: the flare (WP-7) and the tile keys (WP-5).
-  for (const id of [EVAC_FLARE_DEF, tierKeyDef(2), tierKeyDef(3), tierKeyDef(4)]) assert.ok(itemDef(id), id);
+test("hex item art: every def with drawn art exists and carries its icon", () => {
+  // The resources (WP-10), the flare (WP-7) and the tile keys (WP-5).
+  for (const id of [...RESOURCE_KEYS.map(resDefId), EVAC_FLARE_DEF, tierKeyDef(2), tierKeyDef(3), tierKeyDef(4)]) assert.ok(itemDef(id), id);
   for (const [id, icon] of Object.entries(HEX_ITEM_ICONS)) {
     const d = itemDef(id);
-    if (d) assert.equal(d.icon, icon, `${id} draws ${d.icon}, the art is ${icon}`);
+    assert.ok(d, `${id} has art but no def`);
+    assert.equal(d.icon, icon, `${id} draws ${d.icon}, the art is ${icon}`);
   }
 });

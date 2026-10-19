@@ -166,3 +166,30 @@ describe("durWithMax (HW §10.12: a lot shows durability and its maximum)", () =
     assert.equal(durWithMax(Number.NaN, 75.6), "0% · max 76%");
   });
 });
+
+describe("WP-10 resources on the raid result (HW §9.8)", () => {
+  it("the receipt keeps them out of the gear strip and the CR lines; resourcesLine prints them with their BP", async () => {
+    const { resourcesLine, stashResourceLabel } = await import("@extract/shared");
+    const extracted = [
+      { uid: "", def: "res_oil", qty: 24, rarity: 0, dur: 0 },
+      { uid: "", def: "res_scrap", qty: 3, rarity: 0, dur: 0 },
+      { uid: "a1", def: "rifle", qty: 1, rarity: 1, dur: 80 },
+    ];
+    const r = buildReceipt(extracted, []);
+    assert.deepEqual(r.kept.map((x) => x.def), ["rifle"]);
+    assert.ok(!r.lines.some((l) => l.def.startsWith("res_")), "resources never sell for CR");
+    assert.equal(resourcesLine(extracted), "24 Oil barrels · 3 Scrap bundles · 30 BP");
+    assert.equal(resourcesLine([{ def: "rifle", qty: 1 }]), null);
+    assert.equal(stashResourceLabel("oil", 24, 24), "24 Oil barrels · 24 BP");
+    assert.equal(stashResourceLabel("gold", 1, 4, 3), "1 Gold bar · 4 BP · 3 on the market");
+  });
+
+  it("the stash row says how many are the raider's own to donate and by when (P-4 p. 4); nothing once the deadline passed", async () => {
+    const { stashDonateByLabel } = await import("@extract/shared");
+    const by = Date.UTC(2026, 9, 23, 0, 0);
+    assert.equal(stashDonateByLabel(12, by, by - 1), "12 yours to donate by Oct 23");
+    assert.equal(stashDonateByLabel(12, by, by + 1), null);
+    assert.equal(stashDonateByLabel(0, by, by - 1), null);
+    assert.equal(stashDonateByLabel(5, null, 0), null);
+  });
+});

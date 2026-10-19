@@ -47,6 +47,7 @@ import type {
   LegKill,
   TransitMsg,
   TransitSnapshot,
+  ResEvMsg,
 } from "@extract/shared";
 
 /**
@@ -316,7 +317,7 @@ export interface PlayerRuntime {
   victimKills?: LegKill[];
   /**
    * This leg's boss lives (TransitLeg.bossHits / PlayerExitReport.bossHits; raid_boss_hits): the bosses this human
-   * killed, share 1 until WP-10's damage shares (death.ts).
+   * killed with their damage shares (death.ts: rt.bossDmg; share 1 for a kill without a damage book).
    */
   bossHits?: LegBossHit[];
   /** The session's gate arrivals so far (TransitSnapshot.arrivals, `<tile>#<cycle>`): GATE.MAX_ARRIVALS locally. */
@@ -340,6 +341,18 @@ export interface PlayerRuntime {
   guildId?: string | null;
   /** The newcomer's gate flags at the lobby entry (carried across gates). */
   arrivalSnapshot?: TransitSnapshot | null;
+  // ---- Hex world resources (WP-10, HW §9.8–§9.9)
+  /** Death: the resource units that broke (PlayerExitReport.resBroken). */
+  resBroken?: Array<{ ev: string; seqs: number[] }>;
+  /** Bosses only: the damage of each human to this HP life (GS P-6 shares, LegBossHit.dmgBps); cleared by the HP reset. */
+  bossDmg?: Map<PlayerRuntime, number> | null;
+  /**
+   * An event object standing as a brainless NPC (the convoy truck, the vault drill; sim/resource-events.ts): shootable,
+   * but its death is the event's — no kill credit, no XP, no body (death.ts).
+   */
+  eventObject?: boolean;
+  /** WP-10: an event object's hit radius (EVENT_OBJECT.hitR: bullets meet the drawn truck / drill), else PLAYER.RADIUS. */
+  hitR?: number;
 }
 
 export interface Bullet {
@@ -393,8 +406,12 @@ export type MatchEvent =
   | { type: "evac"; to: number; msg: EvacEvMsg }
   /** Hex world (WP-8): a gate refusal for one raider (sim/gates.ts). */
   | { type: "gate"; to: number; msg: GateEvMsg }
+  /** Hex world (WP-10): a personal resource notice (sim/resource-events.ts: a grant, no room, the quota, a channel). */
+  | { type: "res"; to: number; msg: ResEvMsg }
   /** Hex world (WP-8): Gate watch dots for a shielded newcomer (sim/gates.ts). */
   | { type: "gatewatch"; to: number; pts: number[] }
+  /** WP-10 (HW §9.5 OIL.SPOTLIGHT): the contested pump's holders through the fog, to one recipient in its reach. */
+  | { type: "spotlight"; to: number; pts: number[] }
   /** Hex world (WP-8): the hop is committed — S2C.TRANSIT to that raider, then close 4106 (battle-room.ts). */
   | { type: "transit"; to: number; userId: string; msg: TransitMsg }
   /**

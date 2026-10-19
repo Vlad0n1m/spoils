@@ -208,6 +208,8 @@ export function explode(m: Match, g: LiveGrenade): void {
   }
   for (const r of to) m.emit({ type: "boom", to: r, msg: boom });
   emitSound(m, null, SoundKind.explosion, x, y);
+  // WP-10 (HW §9.6): a grenade at a wreck being stripped takes half of the channel's time left.
+  m.resEvents.onBlast(x, y);
   const R = GRENADE.EDGE_PX;
   // An NPC's grenade (a boss move) never hurts NPCs (one "locals" faction, like their bullets).
   const npcOwner = g.owner.isNpc;

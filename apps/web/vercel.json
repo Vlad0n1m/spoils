@@ -67,6 +67,10 @@
     {
       "path": "/api/cron/world-event-plan",
       "schedule": "*/1 * * * *"
+    },
+    {
+      "path": "/api/cron/resource-score",
+      "schedule": "*/5 * * * *"
     }
   ]
 }

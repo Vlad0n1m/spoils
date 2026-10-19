@@ -9,11 +9,12 @@
  *   every SERVER.HEARTBEAT_MS        POST /api/world/heartbeat                                  ← HostHeartbeat
  *   a room opens                     POST /api/raids/open   (ShardOpenRequest with `tile`)
  *   a paid T2 extract starts         POST /api/world/evac   (EvacUseRequest → EvacUseResponse)
- * The assignment contract is complete here: `plans` (WP-10) and `feed` (WP-14) are empty until those
- * packages fill their providers; `hops` (WP-8, hop.ts AssignedHop) — the open hops into the host's rooms.
+ * The assignment contract is complete here: `plans` (WP-10, WorldEventPlan), `feed` (WP-14) and `hops` (WP-8, hop.ts
+ * AssignedHop) — the open hops into the host's rooms.
  */
 import { SEAT, sideSeatCap, tileSeatCap, type OpenLevel, type SiteKind, type TileTier } from "./world-rules.js";
 import type { AssignedHop } from "./hop.js";
+import type { WorldEventPlan } from "./resource-events.js";
 
 // ---------------------------------------------------------------- W → host: assignment
 
@@ -28,7 +29,7 @@ export interface AssignedCycle {
   open: boolean;
   /** Rooms already registered for this (world, tile, cycle): the next open of the cycle is `reopen = rows`, empty when > 0. */
   rows: number;
-  /** Yard set of the cycle (SITE_KINDS name; "idle" until WP-10's planner says otherwise). */
+  /** Yard set of the cycle (SITE_KINDS name; the plan's site, planSiteKind — "idle" without a resource event). */
   siteKind: SiteKind;
 }
 
@@ -90,10 +91,19 @@ export interface WorldAssignment {
   neighbours: NeighbourState[];
   /** WP-8: open hops into this host's rooms (a reserve wakes B; a committed hop older than HOP.ARRIVE_GRACE_MS B claims itself). */
   hops: AssignedHop[];
-  /** WP-10: event plans of this host's rooms. */
-  plans: unknown[];
+  /**
+   * WP-10 (HW §9.2): event plans of this host's tiles for the running and the next cycle — `planned` ones to run,
+   * `void` ones to cancel (their ticker lines too).
+   */
+  plans: WorldEventPlan[];
   /** WP-14: new lines of the world feed above the host's cursor. */
   feed: { lines: AssignmentFeedLine[]; cursor: number };
+  /**
+   * WP-10 (HW §9.4 «Вышел из гильдии посреди сессии — до конца сессии одиночка»): entry ids of active sessions in this
+   * host's rooms whose player left the session's guild — the room makes each a solo side (`u:<userId>`, no guild) for
+   * the rest of the session. Absent from an older web.
+   */
+  guildLeft?: string[];
 }
 
 // ---------------------------------------------------------------- host → W: heartbeat

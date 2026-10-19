@@ -20,6 +20,7 @@ import type { RoomExit } from "@/lib/room-exit";
 import { killedByLine, npcKillsLine, npcLabels, type KillTally } from "@/game/npc-labels";
 import { earlyExtract } from "@/game/hud";
 import { DogTagRow, ItemStrip, SellReceipt } from "./inventory/outcome-receipt";
+import { ResourcesOut } from "./inventory/resources-out";
 import { DeathRecapCard } from "./death-recap-card";
 import { nextMateKey, spectateEndedLine } from "./spectate-replay";
 
@@ -299,6 +300,7 @@ function ResultCard({
                 tone={outcome.guest ? "dim" : "normal"}
                 empty="No gear this time — the basic gear never counts. Search bodies and crates for weapons and armor."
               />
+              <ResourcesOut items={outcome.resources ?? outcome.extracted} guest={outcome.guest} />
               <SellReceipt receipt={receipt} guest={outcome.guest} onCoin={onCoin} />
               <DogTagRow names={receipt.dogTags} />
             </>

@@ -2,7 +2,7 @@
  * Event yard art for the raid (ART-WIRE; HW §6.6, §9): what a tile's yard looks like while its event is on —
  * placed from the tile's MapData.site, pure (no Pixi), so the renderer only loads and draws the list.
  *
- * TODO(WP-10): the event yard renderer does not exist yet. When BattleState.siteKind switches a set on, it draws
+ * The renderer is YardLayer in world-events.ts (WP-10): when BattleState.siteKind switches a set on, it draws
  * `yardArt(map.site, kind)`: the `ground` sprite over the generator's GRAVEL / CONCRETE yard (under bodies and
  * loot, over the terrain chunks), the `prop` sprites over it at their solids (under players), and then
  * `yardDecals(map.site, kind)` over the ground (the decals of HW §6.6: the water station's puddles, the crash
@@ -27,6 +27,9 @@
  * at 1 : 1 — gravel, the roads to the yard's node, the fence and its passes. Stretched over the whole yard (4032
  * px, ~3.9 world px a texel, the first hand-off) it was soft next to the 1 : 1 ground, hid the lower half of the
  * fence and the roads at the passes, and its big drawn boulders read as cover they are not.
+ * WP-10 had met the same softness on /dev/hex-events with a grain overlay (YARD_GRAIN: the dirt tile multiplied over
+ * the stretched picture, plan p. 835); on the merge into hex-world the decal replaced the stretched picture it was for,
+ * so the grain went with it (an overlay over the whole yard would cover the 1 : 1 gravel, roads and fence again).
  */
 import type { MapCircle, SiteKind, TileSite } from "@extract/shared";
 

@@ -444,7 +444,7 @@ describe("nightly run, invariants", () => {
     assert.equal(r1.ok, true, r1.errors.join("; "));
     assert.equal(r1.graph?.linked, 1);
     assert.equal(r1.detectors.find((d) => d.name === "alt_link")?.created, 1);
-    assert.equal(r1.detectors.find((d) => d.name === "sparring")?.status, "waiting", "event rules wait for WP-10's tables");
+    assert.equal(r1.detectors.find((d) => d.name === "sparring")?.status, "ok", "event rules read WP-10's tables (migration 036)");
     assert.equal(r1.detectors.find((d) => d.name === "roster_churn")?.status, "ok", "WP-12's history (migration 038) is read");
     assert.equal(r1.pins.flags, 1);
     const pin = await db.execute<{ reason: string }>(sql`select reason from replay_pins where match_id = ${match}`);

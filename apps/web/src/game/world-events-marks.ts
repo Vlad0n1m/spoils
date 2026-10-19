@@ -11,9 +11,11 @@
  */
 
 import { Container, Graphics, Text } from "pixi.js";
-import { FIGHT, WEV_STATE, bandMid, decodeHeat, fightCellCentre, sectorAngle, type Band, type MapData, type Rect } from "@extract/shared";
+import { FIGHT, RES_EVENTS, WEV_STATE, bandMid, decodeHeat, eventPillLabel, fightCellCentre, heldByLabel, sectorAngle, type Band, type MapData, type Rect, type ResEventKind } from "@extract/shared";
 
 export const DROP_COLOR = 0xffb020;
+/** WP-10: the tile's resource event (the pump zone, valves, objects). */
+export const RES_EVENT_COLOR = 0xf2b84b;
 export const HOT_COLOR = 0xff6a2a;
 export const FIGHT_COLOR = 0xff3b3b;
 /** In-raid objectives (objectives.ts system): clue circles and locked rooms on the full map. */
@@ -102,12 +104,50 @@ export const worldEventsView = {
    * at its gate (EventsMsg.gw, written by gates-system.ts); each fades at `until` (performance.now()).
    */
   gateWatch: [] as Array<{ x: number; y: number; until: number }>,
+  /**
+   * WP-10 (HW §9.5 OIL.SPOTLIGHT): the contested pump's holders the server showed through the fog (EventsMsg.spot, written
+   * by world-events.ts); each fades at `until` (performance.now()).
+   */
+  spot: [] as Array<{ x: number; y: number; until: number }>,
+  /** WP-10 (HW §9.5): the tile's resource event (written by world-events.ts from BattleState.wev "e"), null without one. */
+  res: null as WevResView | null,
 };
+
+/** The tile's resource event on the maps: its zone or objects and whether it is contested / guarded. */
+export interface WevResView {
+  kind: ResEventKind;
+  state: number;
+  x: number;
+  y: number;
+  /** The pump zone's radius (0 for the kinds without one). */
+  r: number;
+  at: number;
+  until: number;
+  holder: string;
+  warn: boolean;
+  /** Valves / wrecks / terminals / the drill (the yard set's anchors). */
+  anchors: ReadonlyArray<{ x: number; y: number }>;
+}
 
 /** A Gate watch dot lives this long after the server's last word about it (it repeats every second). */
 export const GATE_WATCH_MARK_MS = 1_600;
 /** Gate watch dots: a stranger at the gate — not an enemy marker, not a fight. */
 export const GATE_WATCH_COLOR = 0xffd166;
+
+/** Spotlight marks: the pump's holders shown through the fog — warm red, like a contest. */
+export const SPOT_COLOR = 0xff6a3d;
+
+/** EventsMsg.spot (WP-10): [x, y] pairs → marks until `until` (≤ OIL.SPOTLIGHT.MAX_PTS); null when absent or malformed. */
+export function spotMarks(spot: unknown, until: number, max: number): Array<{ x: number; y: number; until: number }> | null {
+  if (!Array.isArray(spot)) return null;
+  const out: Array<{ x: number; y: number; until: number }> = [];
+  for (let i = 0; i + 1 < spot.length && out.length < max; i += 2) {
+    const x = spot[i];
+    const y = spot[i + 1];
+    if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) out.push({ x, y, until });
+  }
+  return out;
+}
 
 /** Fight markers live this long on the minimap. */
 export const FIGHT_MARK_MS = 2_600;
@@ -124,6 +164,8 @@ export function resetWorldEventsView(): void {
   worldEventsView.locks = [];
   worldEventsView.quest = [];
   worldEventsView.gateWatch = [];
+  worldEventsView.spot = [];
+  worldEventsView.res = null;
 }
 
 /** Keep the decoded heat in sync with BattleState.heat (decoded only when it changes). */
@@ -165,6 +207,14 @@ export function gateWatchDots(win: Win, base: number, nowMs: number): Array<{ x:
   v.gateWatch = v.gateWatch.filter((w) => w.until > nowMs);
   const s = base / win.w;
   return v.gateWatch.map((w) => clampMini((w.x - win.x) * s, (w.y - win.y) * s, base, 6));
+}
+
+/** The spotlight marks of the minimap window `win` (live ones; expired dropped from the view), clamped like Gate watch. */
+export function spotDots(win: Win, base: number, nowMs: number): Array<{ x: number; y: number; edge: boolean }> {
+  const v = worldEventsView;
+  v.spot = v.spot.filter((w) => w.until > nowMs);
+  const s = base / win.w;
+  return v.spot.map((w) => clampMini((w.x - win.x) * s, (w.y - win.y) * s, base, 6));
 }
 
 /** Minimap layer: drop circles / crates, hot POIs and fight bursts, redrawn every frame. */
@@ -231,6 +281,30 @@ export class MinimapWorldMarks {
         g.moveTo(p.x - r, p.y - r).lineTo(p.x + r, p.y + r).moveTo(p.x + r, p.y - r).lineTo(p.x - r, p.y + r).stroke({ width: 2.2, color: FIGHT_COLOR, alpha: life });
         g.circle(p.x, p.y, r + 3 + (1 - life) * 6).stroke({ width: 1.5, color: FIGHT_COLOR, alpha: 0.6 * life });
       }
+    }
+
+    // WP-10: the tile's resource event — its zone ring (or its objects), an edge pip outside the window.
+    const res = v.res;
+    if (res && res.state !== WEV_STATE.DONE) {
+      const color = res.warn ? FIGHT_COLOR : RES_EVENT_COLOR;
+      const m = toMini(res.x, res.y);
+      const r = Math.max(5, res.r * s);
+      const inside = m.x + r >= 0 && m.x - r <= base && m.y + r >= 0 && m.y - r <= base;
+      if (inside && res.r > 0) g.circle(m.x, m.y, r).fill({ color, alpha: 0.12 + 0.1 * pulse }).stroke({ width: 2, color, alpha: 0.95 });
+      else {
+        const p = clampMini(m.x, m.y, base, 6);
+        g.poly([p.x, p.y - 6, p.x + 6, p.y, p.x, p.y + 6, p.x - 6, p.y]).fill({ color, alpha: 0.95 }).stroke({ width: 1.5, color: 0x111111 });
+      }
+      for (const a of res.anchors) {
+        const q = toMini(a.x, a.y);
+        if (q.x < 0 || q.y < 0 || q.x > base || q.y > base) continue;
+        g.circle(q.x, q.y, 3).fill({ color, alpha: 0.9 });
+      }
+    }
+
+    // The pump's spotlight (HW §9.5): its holders through the fog — filled dots, an edge pip outside.
+    for (const p of spotDots(win, base, nowMs)) {
+      g.circle(p.x, p.y, 4.5).fill({ color: SPOT_COLOR, alpha: 0.95 }).stroke({ width: 1.5, color: 0x111111, alpha: 0.8 });
     }
 
     // Gate watch (HW §7.1): who stood at the arrival gate, while the shield holds — hollow dots, an edge pip outside.
@@ -349,6 +423,19 @@ export class FullmapWorldMarks {
         g.moveTo(x - r, y).lineTo(x + r, y).moveTo(x, y - r).lineTo(x, y + r).stroke({ width: 1.5, color: 0x5a3a00, alpha: 0.8 });
         put("SUPPLY DROP", x, y - r - 8, 0xffd27a);
       }
+    }
+    // WP-10: the tile's resource event — its zone (or objects) and its pill text: the countdown, then the holder.
+    const res = v.res;
+    if (res && res.state !== WEV_STATE.DONE) {
+      const color = res.warn ? FIGHT_COLOR : RES_EVENT_COLOR;
+      const x = res.x * k, y = res.y * k;
+      const r = Math.max(8, res.r * k);
+      g.circle(x, y, r).fill({ color, alpha: 0.18 + 0.12 * pulse }).stroke({ width: 3, color, alpha: 0.95 });
+      for (const a of res.anchors) g.circle(a.x * k, a.y * k, 4).fill({ color }).stroke({ width: 1.5, color: 0x111111 });
+      const text = res.state === WEV_STATE.ANNOUNCED
+        ? eventPillLabel(res.kind, res.at - clock)
+        : res.holder ? `${RES_EVENTS.KINDS[res.kind].name.toUpperCase()} · ${heldByLabel(res.holder)}` : RES_EVENTS.KINDS[res.kind].name.toUpperCase();
+      put(text, x, y - r - 3, 0xffd27a);
     }
     // In-raid objectives: locked rooms (padlock) and the holder's clue circles (dashed, "?").
     for (const l of v.locks) {

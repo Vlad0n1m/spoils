@@ -56,6 +56,11 @@ import {
   planTileAirdrops,
   quantizeFight,
   resolveCircle,
+  RES_MECH,
+  clearOfYard,
+  eventTileDrops,
+  hotScales,
+  inYard,
   rollEventLoot,
   rollEventLootCapped,
   supplyDropId,
@@ -113,7 +118,7 @@ export interface WorldEventsOverride {
 }
 
 export class WorldEvents {
-  readonly drops: DropRt[];
+  drops: DropRt[];
   readonly hots: HotRt[];
   /** Junk CR the event tables may still add this cycle (CR_FLOW.EVENT_JUNK_CR of the room's tier). */
   readonly budget: { left: number };
@@ -187,9 +192,32 @@ export class WorldEvents {
     }
   }
 
+  /**
+   * WP-10 (HW §9.10): the cycle runs a resource event starting at room clock `startMs` — at most
+   * RES_MECH.EVENT_TILE_AIRDROP.MAX airdrops, none landing in [start − 2 min; start + 5 min] (eventTileDrops; only
+   * drops not announced yet move), their point away from the yard (dropPointValid).
+   */
+  limitForEvent(startMs: number): void {
+    const done = this.drops.filter((d) => d.state >= WEV_STATE.ANNOUNCED);
+    const left = this.drops.filter((d) => d.state < WEV_STATE.ANNOUNCED);
+    const room = Math.max(0, RES_MECH.EVENT_TILE_AIRDROP.MAX - done.length);
+    const plans = eventTileDrops(left.map((d) => d.plan), startMs, WORLD_CYCLE(this.m)).slice(0, room);
+    this.drops = [...done, ...plans.map((plan) => left.find((d) => d.plan.n === plan.n)!).map((d, k) => ({ ...d, plan: plans[k]! }))];
+    this.dropHead = 0;
+  }
+
   private stepHots(clock: number): void {
     for (let i = this.hotHead; i < this.hots.length; i++) {
       const h = this.hots[i]!;
+      // WP-10 (HW §9.10): no hot zone runs while the tile's resource event is ACTIVE — a slot that comes due then is
+      // skipped, and one announced or running when the event starts is cut short there (its refills stay).
+      if (this.m.resEvents.active && h.state < WEV_STATE.DONE && (h.state >= WEV_STATE.ANNOUNCED || clock >= h.plan.announceAt)) {
+        if (h.state === WEV_STATE.ACTIVE) this.endHot(h);
+        else if (h.state === WEV_STATE.ANNOUNCED) this.cancelHot(h);
+        else h.state = WEV_STATE.DONE;
+        if (i === this.hotHead) this.hotHead++;
+        continue;
+      }
       if (h.state < WEV_STATE.ANNOUNCED && clock >= h.plan.announceAt) this.announceHot(h);
       if (h.state === WEV_STATE.ANNOUNCED && clock >= h.plan.startAt) this.startHot(h);
       if (h.state === WEV_STATE.ACTIVE && clock >= h.plan.endAt) this.endHot(h);
@@ -314,6 +342,13 @@ export class WorldEvents {
     h.state = WEV_STATE.ACTIVE;
     h.ev!.state = WEV_STATE.ACTIVE;
     m.emit({ type: "wev", ev: "hot_start", n: h.plan.n, x: h.ev!.x, y: h.ev!.y, r: 0, zone: zone.name });
+  }
+
+  /** An announced hot zone that will not run (the tile's resource event started): its event is over, said as an end. */
+  private cancelHot(h: HotRt): void {
+    h.state = WEV_STATE.DONE;
+    if (h.ev) h.ev.state = WEV_STATE.DONE;
+    this.m.emit({ type: "wev", ev: "hot_end", n: h.plan.n, x: h.ev?.x ?? 0, y: h.ev?.y ?? 0, r: 0, zone: h.zone?.name ?? "" });
   }
 
   private endHot(h: HotRt): void {
@@ -502,7 +537,7 @@ export function pickDropPoint(m: Match, rng: Rng, taken: ReadonlySet<string>): {
 }
 
 function zoneDropWeight(m: Match, z: Zone): number {
-  return centreWeight(z.rect.x + z.rect.w / 2, z.rect.y + z.rect.h / 2, m.map.width, m.map.height, HOT.CENTRE_SCALE_PX);
+  return centreWeight(z.rect.x + z.rect.w / 2, z.rect.y + z.rect.h / 2, m.map.width, m.map.height, hotScales(m.map.width).centre);
 }
 
 let spawnCompCache: WeakMap<object, number> = new WeakMap();
@@ -517,6 +552,8 @@ export function dropPointValid(m: Match, x: number, y: number): boolean {
     if (x >= f.x - DROP.CLEAR_PX && x <= f.x + f.w + DROP.CLEAR_PX && y >= f.y - DROP.CLEAR_PX && y <= f.y + f.h + DROP.CLEAR_PX) return false;
   }
   for (const e of map.extracts) if ((e.x - x) ** 2 + (e.y - y) ** 2 < DROP.EXTRACT_MIN_PX ** 2) return false;
+  // WP-10 (HW §9.10): on a tile with a resource event the crate keeps away from the yard.
+  if (m.resEvents?.kind && !clearOfYard(x, y, map.site?.rect)) return false;
   const rt = m.mapRt;
   const cell = walkCellOf(rt.walk, x, y);
   if (rt.walk.blocked[cell]) return false;
@@ -545,7 +582,10 @@ export function dropPointValid(m: Match, x: number, y: number): boolean {
 export function pickHotZone(m: Match, rng: Rng, busy: ReadonlySet<string>): Zone | null {
   const map = m.map;
   const bossZone = m.eventBossSpot?.zone ?? null;
-  const zones = map.zones.filter((z) => !busy.has(z.id) && z.id !== bossZone && m.map.containers.some((c) => c.zone === z.id));
+  // WP-10 (HW §9.10): never a POI in the event yard.
+  const yard = map.site?.rect;
+  const zones = map.zones.filter((z) => !busy.has(z.id) && z.id !== bossZone && m.map.containers.some((c) => c.zone === z.id) && !inYard(z.rect.x + z.rect.w / 2, z.rect.y + z.rect.h / 2, yard));
+  const scale = hotScales(map.width);
   if (zones.length === 0) return null;
   const humans: Array<{ x: number; y: number }> = [];
   for (const rt of m.allRuntimes()) if (!rt.isNpc && rt.pub.alive) humans.push(rt.pub);
@@ -553,10 +593,10 @@ export function pickHotZone(m: Match, rng: Rng, busy: ReadonlySet<string>): Zone
   const cy = humans.length >= 2 ? humans.reduce((s, h) => s + h.y, 0) / humans.length : map.height / 2;
   const weight = (z: Zone): number => {
     const zx = z.rect.x + z.rect.w / 2, zy = z.rect.y + z.rect.h / 2;
-    const between = 1 / (1 + (Math.hypot(zx - cx, zy - cy) / HOT.BETWEEN_SCALE_PX) ** 2);
+    const between = 1 / (1 + (Math.hypot(zx - cx, zy - cy) / scale.between) ** 2);
     let inside = 0;
     for (const h of humans) if (h.x >= z.rect.x && h.x <= z.rect.x + z.rect.w && h.y >= z.rect.y && h.y <= z.rect.y + z.rect.h) inside++;
-    return (centreWeight(zx, zy, map.width, map.height, HOT.CENTRE_SCALE_PX) * between) / (1 + inside);
+    return (centreWeight(zx, zy, map.width, map.height, scale.centre) * between) / (1 + inside);
   };
   const total = zones.reduce((s, z) => s + weight(z), 0);
   let roll = rng() * total;

@@ -12,6 +12,8 @@ import { ServerError } from "@colyseus/core";
 import {
   EVAC,
   PROTOCOL_V,
+  RES_EVENTS,
+  eventCapUnits,
   SEAT,
   TILE,
   WORLD_JOIN_ERR,
@@ -27,10 +29,12 @@ import {
   type MapId,
   type ShardOpenRequest,
   type WorldAssignment,
+  type WorldEventPlan,
 } from "@extract/shared";
 import { Match } from "../sim/match.js";
 import { counterUid } from "../sim/test-utils.js";
-import type { ShardOpenOutcome } from "../net/web-api.js";
+import { asWorldEventPlan, type ShardOpenOutcome } from "../net/web-api.js";
+import { resetEventRunner } from "./event-runner.js";
 import { TileDirectory, roomSeats, type TileCreateOptions, type TileDirectoryDeps, type TileRoom } from "./tile-directory.js";
 
 const L = hexLayout();
@@ -151,7 +155,7 @@ function harness(t0: number): Harness {
 }
 
 /** An assignment with `keys` open for their running and next cycle (rows per key: the running cycle's). */
-function assignment(now: number, keys: string[], o: { rows?: Record<string, number>; closed?: string[]; plans?: unknown[] } = {}): WorldAssignment {
+function assignment(now: number, keys: string[], o: { rows?: Record<string, number>; closed?: string[]; plans?: WorldEventPlan[] } = {}): WorldAssignment {
   return {
     worldId: "eu1",
     layoutId: "s1a",
@@ -262,6 +266,51 @@ test("closed cycles get no room; layout_mismatch opens nothing; plans and the fe
   await bad.dir.poll();
   assert.equal(bad.dir.layoutMismatch, true);
   assert.equal(bad.created.length, 0);
+});
+
+test("WP-10 (HW §9.2): the raids/open answer's plan is the source of truth — the room runs it as it registers, not at the next poll", async () => {
+  resetEventRunner();
+  const t2 = L.byKey.get(T2)!;
+  const h = harness(TA.startsAt + 60_000);
+  const cur = tileCycleNow(t2.phase, h.clock.t);
+  h.clock.t = cur.startsAt + 60_000;
+  const a = assignment(h.clock.t, [T2]);
+  for (const c of a.tiles[0]!.cycles) c.siteKind = "oilfield";
+  h.set(a);
+  const plan: WorldEventPlan = {
+    id: "00000000-0000-4000-8000-00000000a001", worldId: "eu1", tileKey: T2, cycle: cur.cycle, tier: 2, kind: "oil",
+    startsAt: cur.startsAt + RES_EVENTS.KINDS.oil.startMs, endsAt: cur.startsAt + RES_EVENTS.KINDS.oil.endMs, cap: eventCapUnits("oil", 2),
+    seedHash: "0".repeat(64), state: "planned",
+  };
+  const other: WorldEventPlan = { ...plan, id: "00000000-0000-4000-8000-00000000a002", cycle: cur.cycle + 1 };
+  h.openAnswer = (req) => ({ status: "opened", autosellMult: 1, evacLeft: 3, plan: req.tile!.tileCycle === cur.cycle ? plan : other });
+  await h.dir.poll();
+  await settle();
+  const room = h.dir.roomOf(T2, cur.cycle)!;
+  assert.ok(room && room.registered);
+  // The assignment carried no plan: only the open answer did.
+  assert.equal(a.plans.length, 0);
+  assert.equal(room.room.match.resEvents.plan?.id, plan.id, "the room runs the open answer's plan");
+  assert.equal(room.room.match.resEvents.cap, 200);
+  // An answer's plan of another cycle never lands on this room.
+  const next = h.dir.roomOf(T2, cur.cycle + 1);
+  if (next) assert.notEqual(next.room.match.resEvents.plan?.id, plan.id);
+  // The next assignment repeating it changes nothing (same plan).
+  h.set({ ...a, plans: [plan] });
+  await h.dir.poll();
+  assert.equal(room.room.match.resEvents.plan?.id, plan.id);
+  resetEventRunner();
+});
+
+test("WP-10: asWorldEventPlan keeps a well-formed open-answer plan and refuses a broken one", () => {
+  const ok = { id: "p1", worldId: "eu1", tileKey: "2,0", cycle: 5, tier: 3, kind: "oil", startsAt: 10, endsAt: 20, cap: 300, seedHash: "ab", state: "planned" };
+  assert.deepEqual(asWorldEventPlan(ok), ok);
+  assert.equal(asWorldEventPlan({ ...ok, kind: "gold" }), null);
+  assert.equal(asWorldEventPlan({ ...ok, tier: 1 }), null);
+  assert.equal(asWorldEventPlan({ ...ok, cap: -1 }), null);
+  assert.equal(asWorldEventPlan({ ...ok, endsAt: 5 }), null);
+  assert.equal(asWorldEventPlan({ ...ok, state: "done" }), null);
+  assert.equal(asWorldEventPlan("x"), null);
 });
 
 test("the heartbeat: one row per registered room — seats by side, runtimes left, step p99, paid extracts left", async () => {

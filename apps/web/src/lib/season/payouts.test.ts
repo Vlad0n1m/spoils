@@ -1258,7 +1258,7 @@ describe("the review, the Provisional and the Final (GS §7.2, §7.4, §1)", () 
     assert.match(info("pvp"), /пассивные смерти жертв \(без выстрела и урона\): 2 из 3 убийств с отчётом жертвы \(66\.7%; всего убийств 3\)/);
     assert.match(info("resources"), /uncontested «Uncontested event ×0\.5» ×2/);
     assert.match(info("resources"), /late_donation «[^»]+» ×1/);
-    assert.match(info("resources"), /проверка P-4 по каждой единице — после WP-10/);
+    assert.match(info("resources"), /WP-10: единиц засчитано \d+, проходят P-4 \d+/);
   });
 
   test("the draft is never rewritten over a Provisional or a Final (the «Пересчитать черновик» button)", async () => {

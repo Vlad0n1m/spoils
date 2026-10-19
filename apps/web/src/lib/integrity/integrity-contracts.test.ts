@@ -24,6 +24,7 @@ import { guildDossier } from "./admin";
 import { handleCrashReport } from "./crash";
 import { confirmedCrowds } from "./crowds";
 import { coexistDetector } from "./detectors/events";
+import { EVENT_LOADERS, EVENT_RULE_DATA } from "./detectors/loaders";
 import { rosterChurnDetector } from "./detectors/guilds";
 import { botStatsDetector } from "./detectors/sessions";
 import { asResult, type DetectorContext } from "./detectors/types";
@@ -66,7 +67,6 @@ beforeEach(async () => {
     admin_audit, player_origin, guilds, guild_members, season_points, season_guild_weeks restart identity cascade`);
   // WP-12's real table (migration 038), emptied.
   await db.execute(sql`truncate table guild_member_history restart identity`);
-  await db.execute(sql`drop table if exists world_events`);
   await db.execute(sql`alter table raid_entries drop column if exists party_id`);
   resetSessionGate();
   resetMergedCache();
@@ -306,17 +306,25 @@ describe("A-11: the account's week at ACCOUNT_WEEK_MAX (P-11)", () => {
 });
 
 describe("event rules: the loader registry", () => {
-  test("waiting while the table is missing; loader_missing (an alert) once it exists without a loader", async () => {
-    assert.equal(asResult(await coexistDetector.run(ctx())).status, "waiting");
-    await db.execute(sql`create table world_events (id bigserial primary key)`);
-    const r = asResult(await coexistDetector.run(ctx()));
-    assert.equal(r.status, "loader_missing");
-    assert.match(r.note!, /WP-10/);
-    const alerts: string[] = [];
-    const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
-    const run = await runIntegrity(db, { now: NOW, season, detectors: [coexistDetector], alert: async (x) => void alerts.push(x) });
-    assert.equal(run.detectors[0]!.status, "loader_missing");
-    assert.match(alerts[0] ?? "", /coexist loader_missing/);
+  test("WP-10 registered every rule's loader: ok on its tables; without the loader, loader_missing (an alert)", async () => {
+    // WP-10's tables (migration 036) are real: every event rule has its loader, and the rule runs (ok on no data).
+    for (const [rule, d] of Object.entries(EVENT_RULE_DATA)) assert.ok(EVENT_LOADERS[rule as keyof typeof EVENT_LOADERS], `${rule}: no loader (${d.owner})`);
+    assert.equal(asResult(await coexistDetector.run(ctx())).status, "ok");
+    // The registry's contract stays: a table with no loader is loader_missing, and the nightly run alerts.
+    const keep = EVENT_LOADERS.coexist;
+    delete EVENT_LOADERS.coexist;
+    try {
+      const r = asResult(await coexistDetector.run(ctx()));
+      assert.equal(r.status, "loader_missing");
+      assert.match(r.note!, /WP-10/);
+      const alerts: string[] = [];
+      const season: SeasonInfo = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
+      const run = await runIntegrity(db, { now: NOW, season, detectors: [coexistDetector], alert: async (x) => void alerts.push(x) });
+      assert.equal(run.detectors[0]!.status, "loader_missing");
+      assert.match(alerts[0] ?? "", /coexist loader_missing/);
+    } finally {
+      EVENT_LOADERS.coexist = keep;
+    }
   });
 });
 

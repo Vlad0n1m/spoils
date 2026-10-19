@@ -7,6 +7,7 @@
 
 import { INPUT_DT_MS, PLAYER, ROLL } from "./constants.js";
 import { SOLID, leaveVault, moveCircle, type CollisionIndex } from "./geometry.js";
+import { loadAllowsRoll, loadSpeedMult } from "./resource-events.js";
 
 /** One input sample. The client sends one every INPUT_DT_MS; each moves the player by INPUT_DT_MS. */
 export interface InputSample {
@@ -109,9 +110,14 @@ export const ROLL_PROFILE: readonly number[] = (() => {
   return Object.freeze(Array.from({ length: ROLL.TICKS }, (_, k) => ROLL.DISTANCE * (g(k + 1) - g(k))));
 })();
 
-/** Final walking multiplier: the slowest of heal slow-down and quiet walk. */
-export function moveSpeedMult(healMult: number, walk: boolean | undefined): number {
-  return Math.min(healMult, walk ? PLAYER.WALK_SPEED_MULT : 1);
+/**
+ * Final walking multiplier: the slowest of heal slow-down and quiet walk, times the load (HW §9.8, WP-10:
+ * speed × (1 − 0.005 × load), −30 % at full load; the client reads the load from SelfState.load, so the
+ * prediction matches the server).
+ */
+export function moveSpeedMult(healMult: number, walk: boolean | undefined, load = 0): number {
+  const m = Math.min(healMult, walk ? PLAYER.WALK_SPEED_MULT : 1);
+  return load > 0 ? m * loadSpeedMult(load) : m;
 }
 
 export interface MoveResult {
@@ -136,6 +142,8 @@ export interface MoveResult {
  *   roll's last tick a body still overlapping one leaves it on the nearer side along the roll axis
  *   (leaveVault), so no roll ever ends with a body standing in a window. The server passes false
  *   for NPCs: their dodge roll treats windows as walls, like their nav does.
+ * - `load` (WP-10, HW §9.8): the carried resources' load — it slows walking (moveSpeedMult) and above
+ *   LOAD.NO_ROLL_ABOVE no roll starts; a running roll keeps its profile.
  * No i-frames: the roll only moves you.
  */
 export function stepMovement(
@@ -147,11 +155,12 @@ export function stepMovement(
   healMult = 1,
   terrainMult = 1,
   vault = true,
+  load = 0,
 ): MoveResult {
   let { left, dx, dy } = roll;
   let cd = roll.cd > 0 ? roll.cd - 1 : 0;
   let started = false;
-  if (left === 0 && cd === 0 && input.roll === true) {
+  if (left === 0 && cd === 0 && input.roll === true && loadAllowsRoll(load)) {
     const len = Math.hypot(input.mx, input.my);
     if (len > 1e-6) {
       dx = input.mx / len;
@@ -176,7 +185,7 @@ export function stepMovement(
     }
     return { x: p.x, y: p.y, roll: { left, cd, dx, dy }, rolling: true, started };
   }
-  const moved = applyMovement(idx, x, y, input, moveSpeedMult(healMult, input.walk) * terrainMult);
+  const moved = applyMovement(idx, x, y, input, moveSpeedMult(healMult, input.walk, load) * terrainMult);
   return { x: moved.x, y: moved.y, roll: { left: 0, cd, dx: 0, dy: 0 }, rolling: false, started };
 }
 

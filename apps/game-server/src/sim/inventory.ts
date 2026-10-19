@@ -352,6 +352,18 @@ function pickupGroundItem(m: Match, rt: PlayerRuntime, g: GroundRt): boolean {
     syncPublic(rt);
     return true;
   }
+  // WP-10 (HW §9.9): a resource stack lands in the taker's own lot (pass / ground_gift …), within the load.
+  const res = m.resEvents.prepareTake(rt, it, { ground: g });
+  if (res) {
+    if (res.max <= 0) return false;
+    const r = placeItem(rt, res.item, res.max);
+    if (r.placed <= 0) return false;
+    res.commit(r.placed);
+    if (r.placed >= it.qty) m.ground.remove(m, g.schema.id, rt);
+    else m.ground.setQty(m, g, it.qty - r.placed, rt);
+    syncPublic(rt);
+    return true;
+  }
   const { placed } = placeItem(rt, it, it.qty);
   if (placed <= 0) return false;
   // GS P-2 (sim/found.ts): the map's own floor is a find; another human's drop is not; one's own drop comes back.

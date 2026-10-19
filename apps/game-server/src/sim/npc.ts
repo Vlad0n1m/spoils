@@ -426,6 +426,21 @@ export class NpcSystem {
   }
 
   /**
+   * WP-10 (HW §9.5–§9.7): a squad of a resource event — the yard's garrison, a reinforcement, an alarm wave, the
+   * escort — at a synthetic `post` (kind "site", the event's class), spawned now (counted in squadSpawns like a
+   * respawn), with a brain when brains are on, alerted toward `alertAt` when given. The caller keeps the NPC_TILE
+   * limits (sim/resource-events.ts npcRoom).
+   */
+  spawnEventSquad(post: NpcPost, members: number, alertAt?: Pt): NpcSquad {
+    const sq = this.spawnSquad(post, members, 1 + this.squads.length, (n) => this.m.addNpc(n));
+    // An event's NPCs never respawn at their post (HW §9.7: the event spawns at most its budget).
+    sq.gen = Math.max(sq.gen, NPC.RESPAWN.MAX_PER_POST);
+    if (this.brainsOn) for (const rt of sq.members) this.addBrain(rt);
+    if (alertAt) this.alert(sq, alertAt.x, alertAt.y);
+    return sq;
+  }
+
+  /**
    * One marauder squad of `members` at `post`, generation `gen` (0 = with the match, from lootSeed;
    * a respawn uses respawnSeed(lootSeed, gen)): FREE kit, bag, carrier pool item (gen 0 only),
    * member spots, routes and NpcInfo exactly as at match start.
@@ -573,6 +588,8 @@ export class NpcSystem {
       if ((rt.pub.x - a.x) ** 2 + (rt.pub.y - a.y) ** 2 <= r2) return;
     }
     boss.pub.hp = boss.pub.maxHp;
+    // GS P-6: a new HP life, a new damage book (the shares count the last life only).
+    boss.bossDmg = null;
     const group = this.groups.find((g) => g.boss === boss);
     if (group) resetBossPhase(boss, group.fight);
   }
@@ -622,6 +639,11 @@ export class NpcSystem {
   }
 
   /** Build the brains (after every NPC exists); NPCs respawned later get theirs at spawn. */
+  /** Brains run (startBrains ran): an NPC spawned later gets one too. */
+  get brainsEnabled(): boolean {
+    return this.brainsOn;
+  }
+
   startBrains(): void {
     this.brainsOn = true;
     for (const rt of this.infos.keys()) if (!this.brainOf.has(rt)) this.addBrain(rt);

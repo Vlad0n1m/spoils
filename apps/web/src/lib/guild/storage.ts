@@ -29,8 +29,9 @@ const STORAGE_ERR: Readonly<Record<StorageDeny, GuildErrCode>> = {
 /**
  * Stash stacks the storage takes: ammo, meds, grenades. An allowlist, not "anything but junk": a stash stack
  * carries no `clean` flag, so a new kind of stack needs its own bookkeeping first. Handoff to WP-10 (plan
- * line "переход единицы в guild_store ставит resource_units.clean = false"): when resource units become
- * stash stacks, WP-10 adds `resource` here in the same change that marks the moved units
+ * line "переход единицы в guild_store ставит resource_units.clean = false"): resource units are not stash
+ * stacks today (WP-10 keeps them as resource_units rows, state in_stash), so the storage takes none. If they
+ * ever become stash stacks, `resource` goes here in the same change that marks the moved units
  * resource_units.clean = false on the deposit — otherwise a withdrawn resource would lose its storage history
  * and score at the donation (GS §4.5, `foreign_resource`).
  */

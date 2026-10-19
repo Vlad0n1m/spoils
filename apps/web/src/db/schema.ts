@@ -19,6 +19,7 @@ import type {
 } from "@extract/shared";
 import {
   pgTable,
+  pgView,
   uuid,
   text,
   bigint,
@@ -3373,3 +3374,213 @@ export const seasonManifests = pgTable(
     kind: check("season_manifests_kind", sql`${t.kind} in ('provisional', 'final')`),
   }),
 );
+
+// --- WP-10 --- (migration 036; docs/HEX_WORLD.md §9, docs/GUILD_SEASON_RULES.md P-4, P-5)
+
+/**
+ * The main event of a tile cycle (HW §9.2, §9.10; lib/world/event-planner.ts writes it, one per (world, tile, cycle)):
+ * a resource event or an event boss. PLANNED → DONE (end_state DEPLETED / EXPIRED, the room's summary) or VOID (a room
+ * crash, a plan the room skipped). seed_hash = sha256(r) with the plan, `seed` = r after DONE. summary — {plan: the
+ * planner's inputs, ledger: the room's EventLedger at DONE}.
+ */
+export const worldEvents = pgTable(
+  "world_events",
+  {
+    id: uuid("id").primaryKey(),
+    worldId: text("world_id").notNull(),
+    tileKey: text("tile_key").notNull(),
+    tileCycle: integer("tile_cycle").notNull(),
+    tier: smallint("tier").notNull(),
+    kind: text("kind").notNull(),
+    state: text("state").$type<"PLANNED" | "ANNOUNCED" | "ACTIVE" | "DEPLETED" | "EXPIRED" | "VOID" | "DONE">().notNull().default("PLANNED"),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    /** Units of a resource event (eventCapUnits), 0 for a boss; minted — units the room granted (the ledger at DONE). */
+    cap: integer("cap").notNull().default(0),
+    minted: integer("minted").notNull().default(0),
+    /** Some side was contested at DONE (participants' `contested`; the season changelog counts these). */
+    contested: boolean("contested").notNull().default(false),
+    seedHash: text("seed_hash").notNull(),
+    /** r (hex), revealed after DONE. */
+    seed: text("seed"),
+    /** The room that ran it (raids/open of its tile cycle, or the first mint). */
+    matchId: uuid("match_id"),
+    /** DEPLETED / EXPIRED (the room's summary), skipped / crash (VOID). */
+    endState: text("end_state"),
+    summary: jsonb("summary").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (t) => ({
+    tileCycle: uniqueIndex("world_events_tile_cycle").on(t.worldId, t.tileKey, t.tileCycle),
+    worldStarts: index("world_events_world_starts_idx").on(t.worldId, t.startsAt),
+    open: index("world_events_open_idx").on(t.state, t.endsAt).where(sql`state not in ('DONE', 'VOID')`),
+    state: check("world_events_state", sql`${t.state} in ('PLANNED', 'ANNOUNCED', 'ACTIVE', 'DEPLETED', 'EXPIRED', 'VOID', 'DONE')`),
+    kind: check("world_events_kind", sql`${t.kind} in ('oil', 'water', 'convoy', 'scrap', 'crash', 'vault', 'lab', 'warden', 'foreman', 'commander')`),
+    cap: check("world_events_cap", sql`${t.cap} >= 0 and ${t.minted} >= 0 and ${t.minted} <= ${t.cap}`),
+  }),
+);
+
+/**
+ * One side of a done event (HW §9.4, §9.11): its units, holders, the PvP damage it exchanged in the zone + 800 px
+ * (qualifying shooters only) and `contested` — W's contestedFor(G, hits, rivals) at DONE (GS P-4 p. 5).
+ */
+export const worldEventParticipants = pgTable(
+  "world_event_participants",
+  {
+    eventId: uuid("event_id").notNull(),
+    side: text("side").notNull(),
+    guildId: uuid("guild_id"),
+    units: integer("units").notNull().default(0),
+    holders: integer("holders").notNull().default(0),
+    dmgDealt: integer("dmg_dealt").notNull().default(0),
+    dmgTaken: integer("dmg_taken").notNull().default(0),
+    /** contestDamage(G, hits, rivals): exchanged with qualified rivals only. */
+    contestDmg: integer("contest_dmg").notNull().default(0),
+    contested: boolean("contested").notNull().default(false),
+    quotaAtMs: integer("quota_at_ms"),
+    firstUnitAtMs: integer("first_unit_at_ms"),
+    lastInZoneAtMs: integer("last_in_zone_at_ms"),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.eventId, t.side] }),
+    guild: index("world_event_participants_guild_idx").on(t.guildId, t.eventId).where(sql`guild_id is not null`),
+  }),
+);
+
+/**
+ * The resource book (HW §9.9): one row per unit, (event_id, seq). match_id — the room holding it while in_raid. acq — the
+ * hand-overs from the mint (GS P-4 p. 2), ground — some step was a pick-up from the ground (A-8), tk / tv / tg / kid — the
+ * last corpse_kill (P-5); clean = false once it went through the guild storage (GS §4.5, forever).
+ */
+export const resourceUnits = pgTable(
+  "resource_units",
+  {
+    eventId: uuid("event_id").notNull(),
+    seq: integer("seq").notNull(),
+    worldId: text("world_id").notNull(),
+    def: text("def").notNull(),
+    w: smallint("w").notNull(),
+    state: text("state").$type<"in_raid" | "in_stash" | "listed" | "guild_store" | "donated" | "destroyed" | "void">().notNull(),
+    matchId: uuid("match_id"),
+    mintedTo: uuid("minted_to").notNull(),
+    mintGuild: uuid("mint_guild"),
+    mintEntry: uuid("mint_entry"),
+    mintedAt: timestamp("minted_at", { withTimezone: true }).defaultNow().notNull(),
+    acq: text("acq").array().notNull().default(sql`'{mint}'::text[]`),
+    ground: boolean("ground").notNull().default(false),
+    tk: uuid("tk"),
+    tv: uuid("tv"),
+    tg: uuid("tg"),
+    kid: text("kid"),
+    owner: uuid("owner"),
+    extractedBy: uuid("extracted_by"),
+    extractedGuildId: uuid("extracted_guild_id"),
+    extractedEntry: uuid("extracted_entry"),
+    extractedAt: timestamp("extracted_at", { withTimezone: true }),
+    clean: boolean("clean").notNull().default(true),
+    donationId: bigint("donation_id", { mode: "number" }),
+    listingId: uuid("listing_id"),
+    endReason: text("end_reason"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.eventId, t.seq] }),
+    room: index("resource_units_room_idx").on(t.matchId).where(sql`state = 'in_raid'`),
+    // in_stash and listed: resource_stash_v (GET /api/stash) reads both, the donation and the lot's pick in_stash only.
+    holder: index("resource_units_holder_idx").on(t.owner, t.def).where(sql`state in ('in_stash', 'listed')`),
+    eventState: index("resource_units_event_state_idx").on(t.eventId, t.state),
+    donation: index("resource_units_donation_idx").on(t.donationId).where(sql`donation_id is not null`),
+    extracted: index("resource_units_extracted_idx").on(t.extractedBy, t.extractedAt).where(sql`extracted_by is not null`),
+    // P-5 trophies by the killer's guild and week: the A-5 feeder loader at every event's DONE (integrity/event-done.ts).
+    trophy: index("resource_units_trophy_idx").on(t.tg, t.extractedAt).where(sql`tg is not null`),
+    state: check("resource_units_state", sql`${t.state} in ('in_raid', 'in_stash', 'listed', 'guild_store', 'donated', 'destroyed', 'void')`),
+    seq: check("resource_units_seq", sql`${t.seq} >= 1`),
+    endReason: check("resource_units_end_reason", sql`${t.endReason} is null or ${t.endReason} in ('break', 'mia', 'expire', 'void', 'fuel', 'hop_dropped')`),
+    listing: index("resource_units_listing_idx").on(t.listingId).where(sql`listing_id is not null`),
+  }),
+);
+
+/**
+ * The player market's resource lots (HW §9.8: 5–100 units of one def, RES_MARKET; lib/p2p/resource-lots.ts): the units
+ * go `listed` (resource_units.listing_id), the same SPOILS rails as spoils_listings (reason `p2p_res`).
+ */
+export const resourceListings = pgTable(
+  "resource_listings",
+  {
+    id: uuid("id").primaryKey(),
+    sellerId: uuid("seller_id").notNull(),
+    def: text("def").notNull(),
+    units: integer("units").notNull(),
+    /** Σ w of the lot's units (BP). */
+    bp: integer("bp").notNull(),
+    /** Whole SPOILS. */
+    priceSpoils: bigint("price_spoils", { mode: "number" }).notNull(),
+    status: text("status").$type<"active" | "sold" | "cancelled" | "expired">().notNull().default("active"),
+    reserveN: integer("reserve_n").notNull().default(0),
+    reservedBy: uuid("reserved_by"),
+    reservedUntil: timestamp("reserved_until", { withTimezone: true }),
+    intentId: uuid("intent_id"),
+    buyerId: uuid("buyer_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    browse: index("resource_listings_browse_idx").on(t.status, t.def, t.priceSpoils),
+    seller: index("resource_listings_seller_idx").on(t.sellerId, t.status),
+    status: check("resource_listings_status", sql`${t.status} in ('active', 'sold', 'cancelled', 'expired')`),
+    units: check("resource_listings_units", sql`${t.units} >= 5 and ${t.units} <= 100`),
+    price: check("resource_listings_price", sql`${t.priceSpoils} > 0`),
+  }),
+);
+
+/**
+ * The book's journal (HW §9.11; lib/world/resource-journal.ts): one row per move of a unit — mint, hop, extract, break,
+ * room end, void, donation, market — UNIQUE (event_id, seq, reason, ref_id), so a replayed move journals once.
+ */
+export const resourceUnitEvents = pgTable(
+  "resource_unit_events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    eventId: uuid("event_id").notNull(),
+    seq: integer("seq").notNull(),
+    fromState: text("from_state"),
+    toState: text("to_state").notNull(),
+    /** Who: the mint's recipient, the extractor, the donor, the seller, the buyer. */
+    userId: uuid("user_id"),
+    /** The room after the move (in_raid) or the one it left. */
+    matchId: uuid("match_id"),
+    reason: text("reason").notNull(),
+    /** The room, the hop, the exit's entry, the donation, the lot. */
+    refId: text("ref_id").notNull(),
+    /** The acq chain after the move (extract). */
+    acq: text("acq").array(),
+    at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    once: uniqueIndex("resource_unit_events_once").on(t.eventId, t.seq, t.reason, t.refId),
+    /** The nightly resource hop check reads a hop's moves by its id (resource_hop_conservation). */
+    hop: index("resource_unit_events_hop_idx").on(t.refId).where(sql`reason in ('hop', 'mint_late')`),
+    reason: check(
+      "resource_unit_events_reason",
+      sql`${t.reason} in ('mint', 'mint_late', 'hop', 'extract', 'break', 'expire', 'mia', 'void', 'donate', 'list', 'delist', 'buy')`,
+    ),
+  }),
+);
+
+/**
+ * The book as stashes (HW §9.9, migration 036): per owner, def, state (in_stash / listed), `own` (the static half of
+ * P-4 p. 1–2) and the donate deadline (P-4 p. 4). Created by the SQL migration; drizzle-kit leaves it alone (`.existing()`).
+ */
+export const resourceStashV = pgView("resource_stash_v", {
+  owner: uuid("owner"),
+  def: text("def"),
+  state: text("state"),
+  own: boolean("own"),
+  units: integer("units"),
+  bp: integer("bp"),
+  firstExtractedAt: timestamp("first_extracted_at", { withTimezone: true }),
+  lastExtractedAt: timestamp("last_extracted_at", { withTimezone: true }),
+  deadlineAt: timestamp("deadline_at", { withTimezone: true }),
+}).existing();
