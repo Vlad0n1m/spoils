@@ -141,7 +141,8 @@ test("end to end on a T4 room: a Serum Lab plan through applyPlanToRoom — `Ser
   assert.equal(p.cap, eventCapUnits("lab", 4));
   assert.equal(applyPlanToRoom(r, p, startsAt - 10 * MIN), "applied");
   assert.equal(r.ticker.plannedCount, 2, "the countdown and the boss line");
-  const m = r.match;
+  // The test's room holds a whole Match (room() above); the directory's TileMatch type shows only what it calls.
+  const m = r.match as unknown as Match;
   const step = (to: number) => {
     while (r.t < to) {
       r.t = Math.min(to, r.t + 1_000);
