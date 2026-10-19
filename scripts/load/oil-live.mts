@@ -30,6 +30,23 @@ import { REPO, loadColyseus, loadShared, sleep } from "./lib.mjs";
 const shared = await loadShared();
 const { hexLayout, tilesAtLevel, tileCycleNow, tileCycleOf, TILE, PROTOCOL_V, S2C, SERVER, RES_PLAN, RES_EVENTS, OIL, KOTH_CTL, WEV_STATE, SEASON_RULES, decidePlan, planDrawOf, planWindow, eventCapUnits, sideQuotaUnits } = shared;
 const WEB = process.env.LIVE_WEB ?? "http://127.0.0.1:3101";
+
+/**
+ * A stand script only (plan §0.4, Vlad's rule: never prod): it seeds servers, a season and economy params and posts
+ * signed host calls, so LIVE_DB and LIVE_WEB must be this machine — anything else stops the run before a write.
+ */
+function localOnly(name: string, url: string | undefined): void {
+  if (!url) return;
+  let host = "";
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  } catch {
+    throw new Error(`${name} is not a URL`);
+  }
+  if (!["", "localhost", "127.0.0.1", "::1"].includes(host)) throw new Error(`${name} must point at this machine (got host ${host}): a stand script never touches another database or web`);
+}
+localOnly("LIVE_DB", process.env.LIVE_DB);
+localOnly("LIVE_WEB", WEB);
 const HOST_PORT = Number(process.env.LIVE_HOST_PORT ?? 2701);
 const L = hexLayout();
 const L1 = tilesAtLevel(1, L) as string[];

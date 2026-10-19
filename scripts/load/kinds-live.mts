@@ -34,6 +34,23 @@ import { REPO, loadShared, sleep } from "./lib.mjs";
 const shared = await loadShared();
 const { hexLayout, tileCycleNow, tileCycleOf, TILE, RES_EVENTS, RES_MECH, WEV_STATE, eventCapUnits, planWindow, itemsHashOf, decodeEventAux, sideQuotaUnits } = shared;
 const WEB = process.env.LIVE_WEB ?? "http://127.0.0.1:3111";
+
+/**
+ * A stand script only (plan §0.4, Vlad's rule: never prod): it seeds servers, a season and economy params and posts
+ * signed host calls, so LIVE_DB and LIVE_WEB must be this machine — anything else stops the run before a write.
+ */
+function localOnly(name: string, url: string | undefined): void {
+  if (!url) return;
+  let host = "";
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  } catch {
+    throw new Error(`${name} is not a URL`);
+  }
+  if (!["", "localhost", "127.0.0.1", "::1"].includes(host)) throw new Error(`${name} must point at this machine (got host ${host}): a stand script never touches another database or web`);
+}
+localOnly("LIVE_DB", process.env.LIVE_DB);
+localOnly("LIVE_WEB", WEB);
 const L = hexLayout();
 const offset = () => Number(process.env.WORLD_DEV_CLOCK_OFFSET_MS ?? 0);
 const wnow = () => Date.now() + offset();

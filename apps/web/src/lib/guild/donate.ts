@@ -437,7 +437,12 @@ export async function scoreDonationEvent(tx: Tx, donationId: number, eventId: st
   const judged = await donatedUnits(tx, units, guildId, donatedAt);
   // P-5: a trophy whose kill is not on record yet (the killer is still in his session) — the pair waits: nothing is
   // written now (a row would fix 0 for good), the resource-score sweep scores it after the killer's exit.
-  if (judged.some((j) => j.killPending && unitPoints(hopeful(j), { donorId: donor, guildId, donorInGuild: true, donatedAt }).source === "trophy")) return 0;
+  // (Only a trophy the kill would make count: one that scores 0 for another reason is written now.)
+  const waits = (j: JudgedUnit) => {
+    const p = unitPoints(hopeful(j), { donorId: donor, guildId, donorInGuild: true, donatedAt });
+    return p.source === "trophy" && p.points > 0;
+  };
+  if (judged.some((j) => j.killPending && waits(j))) return 0;
   // P-4 p. 4: by the season and week of each unit's extract (a unit outside any season writes nothing).
   const weeks = new Map<string, { season: SeasonInfo; at: number; results: Array<{ u: UnitRow; p: UnitPoints }> }>();
   for (const j of judged) {

@@ -86,7 +86,10 @@ export async function createP2pListing(
       if (!user) throw new Abort<P2pListErr>("no_user");
       if (!user.wallet_pubkey) throw new Abort<P2pListErr>("no_wallet");
       if (Number(user.level) < opts.sellUnlockLevel) throw new Abort<P2pListErr>("level_locked");
-      const open = await tx.execute<{ n: number }>(sql`select count(*)::int as n from spoils_listings where seller_id = ${sellerId} and status = 'active'`);
+      // Unique and resource lots together (WP-10, lib/p2p/resource-lots.ts counts the same two): both lock the seller first.
+      const open = await tx.execute<{ n: number }>(sql`
+        select (select count(*) from spoils_listings where seller_id = ${sellerId} and status = 'active')
+          + (select count(*) from resource_listings where seller_id = ${sellerId}::uuid and status = 'active') as n`);
       if (Number(open.rows[0]?.n ?? 0) >= P2P.MAX_ACTIVE) throw new Abort<P2pListErr>("too_many_listings");
       const it = await lockItem(tx, itemId);
       if (!it || it.ownerId !== sellerId) throw new Abort<P2pListErr>("not_found");

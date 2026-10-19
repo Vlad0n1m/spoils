@@ -101,6 +101,9 @@ test("list: RES_MARKET bounds, enough units, a wallet; the units that would not 
     assert.ok((await createP2pListing(db, seller.id, item, 1_000, LIST)).ok);
   }
   assert.deepEqual(await createResourceLot(db, seller.id, { resource: "oil", units: 5, price: 500 }, LIST), { ok: false, code: "too_many_listings" });
+  // … both ways: the gear side counts the resource lot too (it did not — a seller could hold MAX_ACTIVE of each).
+  const extra = await makeItem(db, { def: "rifle", rarity: 1, ownerId: seller.id });
+  assert.deepEqual(await createP2pListing(db, seller.id, extra, 1_000, LIST), { ok: false, code: "too_many_listings" });
 });
 
 test("cancel and lazy expiry give the units back; a lot can be bought once: the units move with clean = false", async () => {
