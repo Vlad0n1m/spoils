@@ -1325,6 +1325,16 @@ HTTP через полосу ивента, книга и журнал (`mint`) �
 WP-10 — заглушка `transitResSchema` из `hex-world` уходит), план и заметка базы знаний (обе стороны, «Не сделан: E2E» WP-8
 снял сам). Разрешения записаны `git rerere` (он включён в репозитории). Просьбы WP-8 к WP-10 из его заметки: (а) commit с
 `res` — уже было; (б) сверка seq ресурсов по хопу — п. 836; (в) настоящие доли урона босса в `LegBossHit.dmgBps` — уже было.
+Прогоны на пробном слиянии: `pnpm typecheck` — чисто; shared 620/620; web — 196 файлов на своей БД, 2 419/2 419;
+`schema-drift.sh --base hex-world` — `OK: no drift`; game server — 604, все зелёные, кроме двух тестов `world/hop-e2e.test.ts`
+WP-8 («committed hop W closed with B…» и «A's wipe while a raider is frozen…»): при одной и той же фазе мира
+(`WORLD_DEV_CLOCK_OFFSET_MS`) они падают так же и на самом `wp-8-finish` без WP-10 — зависят от часов тайлов, не от слияния;
+`soak` «perf gate shape» упал только в общем прогоне при load average 39, отдельно — зелёный.
+**Итог прогонов третьего захода (20.10, `wp-10-events`):** `pnpm shared:build && pnpm typecheck` — чисто; shared
+`typecheck:tests` — чисто, `pnpm test` 618/618; game server `pnpm test` 582/582 одним общим прогоном (`events-perf` меряет
+CPU-время шага, как `gates-perf` WP-8; стена печатается, `PERF_WALL=1` проверяет и её — отдельно зелёная); web — все 194
+файла `src/**/*.test.ts` на своей БД `extract_test_wp_10_events` (`--test-concurrency=1`) 2 394/2 394, `pnpm test` пакета
+17/17; `schema-drift.sh --base hex-world` — `OK: no drift`; `cron-registry.mjs` — ok, 18 задач.
 
 ### WP-11. Движок очков сезона v1 (web; можно выкатить в предсезон на Steppe)
 **Цель.** GS §1–§3, §6.8, §8.7: таблица `seasons` и архив `s0`; P-1…P-15 (на Steppe — одна нога); счёт аккаунта, излом,
