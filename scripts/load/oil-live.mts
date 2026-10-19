@@ -356,6 +356,12 @@ async function phaseOil(): Promise<void> {
         const refused = new Promise<number>((r) => (denied = () => r(-2)));
         conn.room.send("gate", { slot: v.slot, mapHash: v.mapHash });
         code = await Promise.race([closed, refused, sleep(40_000).then(() => -1)]);
+        if (code === -1 && !transit && !rt.transit) {
+          // Neither TRANSIT nor a refusal in 40 s and not frozen: the press was lost in a stall of the stand — again.
+          log(`${p.nick}: the gate ${from} → ${to} gave no answer in 40 s, try ${n}`);
+          await dir.poll();
+          continue;
+        }
         if (code !== -2) break;
         const d = deny as { deny: string; waitMs?: number } | null;
         log(`${p.nick}: the gate ${from} → ${to} refused: ${d?.deny}${d?.waitMs ? ` (${d.waitMs} ms)` : ""}, try ${n}`);

@@ -224,7 +224,9 @@
 - Реализация (WP-10, ветка `wp-10-events`): `lib/guild/donate.ts` — донаты одного участника идут по одному
   (`pg_advisory_xact_lock`), повтор `requestId` в гонке получает ответ первого; каждая единица судится заново из книги
   `resource_units` (`judgeDonationUnits`: `extracted_by`, `mg`, `acq`, гильдия выноса, неделя выноса, сервер, `clean`);
-  строки `donate` / `trophy` с ref `<донат>:<ивент>` пишет `awardRows` (`lib/season/award.ts`). Ивент `VOID` (падение
+  строки `donate` / `trophy` с ref `<донат>:<ивент>` пишет `awardRows` (`lib/season/award.ts`) — в неделю и сезон выноса
+  каждой единицы (п. 4): единицы одного ивента из двух недель дают набор строк на неделю, у поздней ref
+  `<донат>:<ивент>:<n>`; сезон, по которому судится единица («выдана в этом сезоне», срок), — сезон её выноса. Ивент `VOID` (падение
   комнаты, план не применён, итог не дошёл за `RES_PLAN.STUCK_AFTER_MS`) решается как неоспоренный (`uncontested`).
   Задача `resource-score` — `lib/season/resource-score.ts`, каждые 5 мин. Окно доната — `guild-donate-dialog.tsx`
   (`Counts for points` / `Base only` по строкам тайника, `Pending: N pts · donate by …`). Лот рынка (`lib/p2p/resource-
