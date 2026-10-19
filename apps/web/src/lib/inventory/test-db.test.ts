@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { testDatabaseUrl } from "./test-db";
+import { migrationViews, testDatabaseUrl } from "./test-db";
 
 const OWN = "postgresql://localhost:5432/extract_test_wp_1_preseason";
 const SHARED = "postgresql://localhost:5432/extract_test";
@@ -39,4 +39,16 @@ test("only a local database with 'test' as a word: never another host's, never `
   ]) {
     assert.equal(testDatabaseUrl({ DATABASE_URL: url }), url, url);
   }
+});
+
+test("the migrations' views a db:push database lacks: 036's resource_stash_v, whole statements, in migration order", () => {
+  const views = migrationViews();
+  const stash = views.find((v) => v.name === "resource_stash_v");
+  assert.ok(stash, "036_world_events.sql defines resource_stash_v (drizzle-kit leaves `.existing()` views alone)");
+  for (const v of views) {
+    assert.match(v.sql, /^create\s+or\s+replace\s+view\s/i, v.name);
+    assert.match(v.sql, /;\s*$/, `${v.name}: the statement reaches its closing ;`);
+    assert.equal(v.sql.split(";").length, 2, `${v.name}: one statement`);
+  }
+  assert.match(stash.sql, /group by owner, def, state, own, deadline_at;$/);
 });

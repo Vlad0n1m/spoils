@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { resetSeasonCache } from "../season/config";
@@ -19,7 +22,8 @@ import type { Db } from "./db";
  *      host (a staging `spoils_test` must never be truncated by an exported env) or of any other name is
  *      ignored here;
  *   3. else `extract_test`.
- * Schema setup: `DATABASE_URL=postgresql://localhost:5432/extract_test pnpm --filter web db:push:ci`.
+ * Schema setup: `DATABASE_URL=postgresql://localhost:5432/extract_test pnpm --filter web db:push:ci`; the views of
+ * the SQL migrations (drizzle-kit leaves them alone) each DB test file makes itself in lockTestDb (migrationViews).
  */
 export function testDatabaseUrl(env: Readonly<Record<string, string | undefined>> = process.env): string {
   if (env.TEST_DATABASE_URL) return env.TEST_DATABASE_URL;
@@ -67,8 +71,42 @@ export function lockTestDb(pool: Pool): Promise<void> {
     const client = await pool.connect();
     await client.query("select pg_advisory_lock($1)", [TEST_DB_LOCK_KEY]);
     lockClient = client;
+    await ensureMigrationViews(client);
   })();
   return lockPending;
+}
+
+const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "../../../migrations");
+
+/**
+ * The views the SQL migrations define (`create or replace view <name> as … ;`, e.g. 036's resource_stash_v), in
+ * migration order (a later file's redefinition wins). drizzle-kit push builds the tables from schema.ts but leaves an
+ * `.existing()` view alone, so a test database set up the documented way (`DATABASE_URL=… db:push --force`) has none
+ * of them; the migration stays their one source. A view statement ends at the first `;` that closes a line.
+ */
+export function migrationViews(dir = MIGRATIONS_DIR): Array<{ name: string; sql: string }> {
+  const out: Array<{ name: string; sql: string }> = [];
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".sql")).sort()) {
+    for (const m of readFileSync(join(dir, f), "utf8").matchAll(/^create\s+or\s+replace\s+view\s+([\w."]+)\s+as\b[\s\S]*?;[ \t]*$/gim)) {
+      out.push({ name: m[1]!, sql: m[0] });
+    }
+  }
+  return out;
+}
+
+/**
+ * Creates the migrations' views on the test database (once per DB test file, under its file lock): `create or
+ * replace` is idempotent; a view whose columns changed since it was made is dropped and made again.
+ */
+async function ensureMigrationViews(client: import("pg").PoolClient): Promise<void> {
+  for (const v of migrationViews()) {
+    try {
+      await client.query(v.sql);
+    } catch {
+      await client.query(`drop view if exists ${v.name} cascade`);
+      await client.query(v.sql);
+    }
+  }
 }
 
 /**
