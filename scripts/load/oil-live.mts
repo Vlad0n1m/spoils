@@ -18,7 +18,8 @@
  *       both), the points written once, r revealed, the invariants clean.
  *
  * Env: LIVE_WEB (http://127.0.0.1:3101), LIVE_HOST_PORT (2701), LIVE_DB (the web's DATABASE_URL), CRON_SECRET,
- * GAME_SERVER_HMAC_SECRET and WORLD_DEV_CLOCK_OFFSET_MS / WORLD_PLAN_SECRET as the web has them (from oil-plan).
+ * GAME_SERVER_HMAC_SECRET and WORLD_DEV_CLOCK_OFFSET_MS / WORLD_PLAN_SECRET as the web has them (from oil-plan);
+ * OIL_LEAD_MS (default 8 min) for oil-plan on a slow stand.
  */
 
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -50,7 +51,9 @@ const T1 = "1,-1";
 const T2 = "2,-1";
 const T3 = "3,-1";
 /** How long before the T3 cycle the run starts (the planner's window is (LATE_MS, LEAD_MS]; next dev needs a minute). */
-const OIL_LEAD_MS = 8 * MIN;
+/** How far before the T3 cycle oil-plan puts "now" (env OIL_LEAD_MS; ≥ RES_PLAN.LATE_MS + the stand's start-up, which
+ * on a loaded machine — `next dev` compiling, the host building its tile runtimes — can take minutes). */
+const OIL_LEAD_MS = Number(process.env.OIL_LEAD_MS ?? 8 * MIN);
 
 // ---------------------------------------------------------------- oil-plan: the offset and the secret
 
@@ -118,11 +121,27 @@ interface Session {
   nick?: string;
 }
 
+/**
+ * fetch, again on a connection reset before any answer (undici reuses a keep-alive socket `next dev` has just closed —
+ * the request never reached a handler, so a repeat is safe), up to 3 tries.
+ */
+async function fetchRetry(url: string, init: RequestInit): Promise<Response> {
+  for (let n = 1; ; n++) {
+    try {
+      return await fetch(url, init);
+    } catch (e) {
+      const code = (e as { cause?: { code?: string } })?.cause?.code;
+      if (n >= 3 || !(code === "ECONNRESET" || code === "UND_ERR_SOCKET" || code === "ECONNREFUSED")) throw e;
+      await sleep(500 * n);
+    }
+  }
+}
+
 async function api(s: Session | null, method: string, p: string, body?: unknown, extra: Record<string, string> = {}): Promise<{ status: number; json: any }> {
   const headers: Record<string, string> = { origin: WEB, "sec-fetch-site": "same-origin", ...extra };
   if (body !== undefined) headers["content-type"] = "application/json";
   if (s?.cookie) headers.cookie = s.cookie;
-  const r = await fetch(`${WEB}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetchRetry(`${WEB}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const set = r.headers.getSetCookie?.() ?? [];
   if (s && set.length) s.cookie = set.map((c) => c.split(";")[0]).join("; ");
   const text = await r.text();
@@ -136,7 +155,7 @@ async function api(s: Session | null, method: string, p: string, body?: unknown,
 }
 
 async function cron(name: string): Promise<{ status: number; json: any }> {
-  const r = await fetch(`${WEB}/api/cron/${name}`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET ?? ""}` } });
+  const r = await fetchRetry(`${WEB}/api/cron/${name}`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET ?? ""}` } });
   return { status: r.status, json: await r.json().catch(() => null) };
 }
 
@@ -316,8 +335,37 @@ async function phaseOil(): Promise<void> {
     let transit: any = null;
     conn.room.onMessage(S2C.TRANSIT, (msg: any) => (transit = msg));
     const closed = new Promise<number>((r) => conn.room.onLeave((code: number) => r(code)));
-    conn.room.send("gate", { slot: v.slot, mapHash: v.mapHash });
-    const code = await Promise.race([closed, sleep(40_000).then(() => -1)]);
+    // The gate's refusal (sim/gates.ts denyEv → the raider's `gate` notice), read off the room in this process. On a
+    // `next dev` stand a route compiling for 20+ s gives `busy` (W's reserve answer late, the neighbour data stale) or
+    // `failed` (the commit queued behind that call past HOP.RESERVE_TTL_MS: 409 expired); both pass once the web answers,
+    // so the raider presses the gate again, as a player would. Anything else ends the try.
+    const emit = m.emit.bind(m);
+    let deny: { deny: string; waitMs?: number } | null = null;
+    let denied: () => void = () => {};
+    m.emit = (e: any) => {
+      if (e?.type === "gate" && e.to === rt.rosterIndex) {
+        deny = e.msg;
+        denied();
+      }
+      return emit(e);
+    };
+    let code = -1;
+    try {
+      for (let n = 1; n <= 5 && !transit; n++) {
+        deny = null;
+        const refused = new Promise<number>((r) => (denied = () => r(-2)));
+        conn.room.send("gate", { slot: v.slot, mapHash: v.mapHash });
+        code = await Promise.race([closed, refused, sleep(40_000).then(() => -1)]);
+        if (code !== -2) break;
+        const d = deny as { deny: string; waitMs?: number } | null;
+        log(`${p.nick}: the gate ${from} → ${to} refused: ${d?.deny}${d?.waitMs ? ` (${d.waitMs} ms)` : ""}, try ${n}`);
+        if (d?.deny !== "busy" && d?.deny !== "failed" && d?.deny !== "reserve_cooldown") break;
+        await dir.poll();
+        await sleep(d.deny === "reserve_cooldown" ? (d.waitMs ?? 0) + 500 : 3_000);
+      }
+    } finally {
+      m.emit = emit;
+    }
     if (!transit) {
       log(`${p.nick}: no TRANSIT ${from} → ${to} (close ${code})`);
       return false;
