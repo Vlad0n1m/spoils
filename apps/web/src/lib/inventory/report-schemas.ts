@@ -29,6 +29,8 @@ import {
   type TransitSnapshot,
   HOP,
   PARTY,
+  TILE_KEY_REF_RE,
+  TRANSIT_FIRED_MAX,
 } from "@extract/shared";
 
 /**
@@ -368,8 +370,11 @@ const transitItemSchema = z
     foundTier: tier.optional(),
     foundAtMs: roomMs.optional(),
     foundQty: z.number().int().min(0).max(10_000).optional(),
+    // A tile key's `<tileKey>@<tileCycle>#<lockId>` (plan WP-8 «От WP-7»): W keeps it as is, B's lock checks it.
+    ref: z.string().max(32).regex(TILE_KEY_REF_RE).optional(),
   })
-  .strict();
+  .strict()
+  .refine((i) => i.foundQty === undefined || i.foundQty <= i.qty, { message: "foundQty above qty" });
 const transitResSchema = z
   .object({
     ev: z.string().min(1).max(64),
@@ -411,11 +416,21 @@ export const transitSnapshotSchema = z
     items: z.array(transitItemSchema).max(64),
     res: z.array(transitResSchema).max(64),
     destroyed: z.array(transitItemSchema).max(16).optional(),
-    fired: z.array(uuid).max(64).optional(),
+    fired: z.array(uuid).max(TRANSIT_FIRED_MAX).optional(),
     creditedTiers: z.number().int().min(0).max(0xff),
     gateFlags: z.number().int().min(0).max(0xff),
     firstCrossing: z.object({ step: z.number().int().min(0).max(3), opened: z.number().int().min(0).max(99) }).strict().optional(),
     arrivals: z.array(z.string().max(24)).max(256).optional(),
+    // The HUD's in-raid XP of the session so far (plan §5 п. 565): carried for B, never read by W.
+    xp: z
+      .object({
+        raidXp: z.number().int().min(0).max(0xffff),
+        containers: z.number().int().min(0).max(100_000),
+        objectives: z.number().int().min(0).max(100_000),
+        victims: z.array(z.string().max(64)).max(256),
+      })
+      .strict()
+      .optional(),
     leg: legSchema,
     itemsHash: z.string().regex(/^[0-9a-f]{8}$/),
   })

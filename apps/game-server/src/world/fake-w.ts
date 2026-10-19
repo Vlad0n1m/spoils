@@ -12,9 +12,12 @@ import {
   abortVerdict,
   arriveVerdict,
   commitVerdict,
+  hopClosedReason,
   hopReserveExpired,
+  rejoinVerdict,
   itemsHashOf,
   snapshotHashOk,
+  type AssignedHop,
   type EndTransit,
   type HopAbortRequest,
   type HopAbortResponse,
@@ -72,6 +75,12 @@ interface Hop {
   response: HopCommitted | null;
   /** Settled as corrupt (hop/corrupt or W's own check at the arrive). */
   corrupt?: boolean;
+  /** W's clock of the commit (AssignedHop.committedAt). */
+  committedAt?: number;
+  /** W's clock of the arrive that handed the snapshot out (null: closed without an arrival). */
+  arrivedAt?: number;
+  /** Why a hop closed without an arrival (apps/web raids.ts closeHopTx: mia_unarrived, room_end, room_void). */
+  closed?: string;
 }
 
 export class FakeW {
@@ -80,6 +89,8 @@ export class FakeW {
   readonly hops = new Map<string, Hop>();
   /** uid → where it is: a room's match id while in a raid, "stash:<user>", "destroyed". */
   readonly items = new Map<string, string>();
+  /** uid → its owner, for the gear a lobby entry locked (a void gives it back; a find created at a commit has none). */
+  readonly gear = new Map<string, string>();
   /** W does not answer at all. */
   down = false;
   readonly faults: Array<{ call: WCall; fault: WFault; times: number; match?: (body: unknown) => boolean }> = [];
@@ -116,7 +127,10 @@ export class FakeW {
   /** raids/enter of a lobby entry: its gear (uids) moves into the room. */
   admit(entryId: string, userId: string, matchId: string, uids: readonly string[]): void {
     this.entries.set(entryId, { entryId, userId, matchId, legNo: 0, status: "active", firstMatch: matchId });
-    for (const u of uids) this.items.set(u, matchId);
+    for (const u of uids) {
+      this.items.set(u, matchId);
+      this.gear.set(u, userId);
+    }
   }
 
   fault(call: WCall, fault: WFault, times = 1, match?: (body: unknown) => boolean): void {
@@ -191,8 +205,9 @@ export class FakeW {
     return this.through("commit", req, (): HopCommitResponse => {
       const now = this.now();
       const h = this.hops.get(req.hopId) ?? null;
-      const v = commitVerdict(h ? { state: h.state, reservedAt: h.reservedAt } : null, now);
+      const v = commitVerdict(h ? { state: h.state, reservedAt: h.reservedAt, reason: reasonOf(h) } : null, now);
       if (v === "replay") return h!.response!;
+      if (v === "settled") return { status: "settled", reason: hopClosedReason({ state: h!.state, reason: reasonOf(h!) })! };
       if (v === "expire") {
         h!.state = "expired";
         return { status: "refused", reason: "expired" };
@@ -226,6 +241,7 @@ export class FakeW {
       e.matchId = b.matchId;
       e.legNo = h!.legNo + 1;
       h!.state = "committed";
+      h!.committedAt = now;
       h!.snapshot = { ...req.snapshot, items: kept.map((i) => (i.uid ? { ...i, origin: "loadout" as const } : i)), itemsHash: itemsHashOf(kept, req.snapshot.res) };
       h!.response = this.ticket(h!);
       return h!.response;
@@ -235,8 +251,9 @@ export class FakeW {
   abort(req: HopAbortRequest): Promise<HopAbortResponse | null> {
     return this.through("abort", req, (): HopAbortResponse => {
       const h = this.hops.get(req.hopId) ?? null;
-      const v = abortVerdict(h);
+      const v = abortVerdict(h ? { state: h.state, reason: reasonOf(h) } : null);
       if (v === "replay") return h!.response!;
+      if (v === "settled") return { status: "settled", reason: hopClosedReason({ state: h!.state, reason: reasonOf(h!) })! };
       if (v === "abort") h!.state = "aborted";
       if (v === "tombstone") {
         const e = this.entries.get(req.entryId);
@@ -266,6 +283,7 @@ export class FakeW {
         return { status: "refused", reason: "hash_mismatch" };
       }
       h!.state = "arrived";
+      h!.arrivedAt = this.now();
       return { status: "arrived", snapshot: h!.snapshot! };
     });
   }
@@ -286,9 +304,7 @@ export class FakeW {
     this.flags.push({ hopId: h.hopId, severity: 3, by, reason });
     const e = this.entries.get(h.entryId);
     if (!e || e.status !== "active" || e.matchId !== h.to || e.legNo !== h.legNo + 1) return false;
-    e.status = "voided";
-    const mine = new Set([...this.hops.values()].filter((x) => x.entryId === e.entryId).flatMap((x) => this.moved.get(x.hopId) ?? []));
-    for (const [u, at] of this.items) if (at === h.to && mine.has(u)) this.items.set(u, `stash:${e.userId}`);
+    this.voidEntry(e, h.to!);
     return true;
   }
 
@@ -303,20 +319,28 @@ export class FakeW {
   }
 
   /**
-   * raids/end of a room (apps/web raids.ts settleHopsAtEnd + miaUnarrived + the sweep): committed hops out of it answer
-   * their tickets; a reserved one expires and its frozen session is MIA by its leg (or void after
-   * HOP.ABORT_AFTER_MS without W); a session committed into this room that never arrived is MIA; anything left in
-   * the room is destroyed.
+   * raids/end of a room (apps/web raids.ts applyEnd: settleHopsAtEnd, miaUnarrived, the void of unlisted entries, the
+   * sweep): committed hops out of it answer their tickets; a reserved one expires and its frozen session is MIA by its leg
+   * (or void after HOP.ABORT_AFTER_MS without W); of the active entries the room did not list (`listed` = the end report's
+   * `entries`), one committed into this room that never arrived is MIA (its hop closes, plan §5 п. 563), one W marked
+   * arrived that the room never placed (the arrive's answer lost) and a never-materialized lobby entry are void (their
+   * gear in this room back); every hop still committed into the room closes; anything left in the room is destroyed.
    */
-  end(matchId: string, inflight: readonly InflightHop[] = []): EndTransit[] {
+  end(matchId: string, inflight: readonly InflightHop[] = [], listed: readonly string[] = []): EndTransit[] {
     const room = this.rooms.get(matchId)!;
+    if (!room.running) {
+      // A repeat of the end: the committed hops out of it still get their tickets (closed ones do not).
+      return [...this.hops.values()].filter((h) => h.from === matchId && h.state === "committed").map((h) => ({ hopId: h.hopId, userId: h.userId, msg: { ...this.route(h.to!), ticket: h.response!.ticket } }));
+    }
     const out: EndTransit[] = [];
     const inf = new Map(inflight.map((x) => [x.hopId, x]));
+    const settled = new Set<string>();
     const ids = new Set([...[...this.hops.values()].filter((h) => h.from === matchId && (h.state === "reserved" || h.state === "committed")).map((h) => h.hopId), ...inf.keys()]);
     for (const id of ids) {
       const h = this.hops.get(id);
       const f = inf.get(id);
       if (h && (h.state === "committed" || h.state === "arrived")) {
+        settled.add(h.entryId);
         if (h.state === "committed") out.push({ hopId: id, userId: h.userId, msg: { ...this.route(h.to!), ticket: h.response!.ticket } });
         continue;
       }
@@ -324,23 +348,91 @@ export class FakeW {
       if (!f) continue;
       const e = this.entries.get(f.entryId);
       if (!e || e.status !== "active" || e.matchId !== matchId) continue;
+      settled.add(e.entryId);
       if (f.commitUnreachableMs >= HOP.ABORT_AFTER_MS) {
         e.status = "voided";
-        for (const [u, at] of this.items) if (at === matchId && f.report.lost.some((s) => s.uid === u)) this.items.set(u, `stash:${e.userId}`);
+        for (const [u, at] of this.items) if (at === matchId && f.report.lost.some((s) => s.uid === u)) this.items.set(u, this.gear.has(u) ? `stash:${this.gear.get(u)}` : "destroyed");
       } else {
         e.status = "exited";
         for (const s of f.report.lost) if (s.uid && this.items.get(s.uid) === matchId) this.items.set(s.uid, "destroyed");
       }
     }
+    const shown = new Set(listed);
     for (const e of this.entries.values()) {
-      if (e.status !== "active" || e.matchId !== matchId) continue;
-      const h = [...this.hops.values()].find((x) => x.entryId === e.entryId && x.to === matchId && x.state === "committed");
-      if (h) e.status = "exited";
+      if (e.status !== "active" || e.matchId !== matchId || shown.has(e.entryId) || settled.has(e.entryId)) continue;
+      const committed = [...this.hops.values()].find((x) => x.entryId === e.entryId && x.to === matchId && x.state === "committed");
+      if (committed) {
+        e.status = "exited";
+        committed.state = "arrived";
+        committed.closed = "mia_unarrived";
+        continue;
+      }
+      this.voidEntry(e, matchId);
     }
+    for (const h of this.hops.values()) {
+      if (h.to === matchId && h.state === "committed") {
+        h.state = "arrived";
+        h.closed = "room_end";
+      }
+    }
+    for (const e of this.entries.values()) if (e.status === "active" && e.matchId === matchId) e.status = "voided";
     for (const [u, at] of this.items) if (at === matchId) this.items.set(u, "destroyed");
     room.running = false;
     return out;
   }
+
+  /** apps/web voidEntryTx: the session's gear in this room back to its owner, finds lost (swept with the room). */
+  private voidEntry(e: Entry, matchId: string): void {
+    e.status = "voided";
+    for (const [u, at] of this.items) if (at === matchId && this.gear.get(u) === e.userId) this.items.set(u, `stash:${e.userId}`);
+  }
+
+  /**
+   * The void of a room whose host died (apps/web raids.ts voidRaidTx: void-orphans / the stale void): every uid in the
+   * room goes back to its owner when it is gear of a lobby loadout, anything else (a find) is destroyed; reserved hops out
+   * of it expire, hops committed into it close (п. 563); its active sessions are voided.
+   */
+  voidRoom(matchId: string): void {
+    const room = this.rooms.get(matchId)!;
+    if (!room.running) return;
+    for (const [u, at] of this.items) if (at === matchId) this.items.set(u, this.gear.has(u) ? `stash:${this.gear.get(u)}` : "destroyed");
+    for (const h of this.hops.values()) {
+      if (h.from === matchId && h.state === "reserved") h.state = "expired";
+      if (h.to === matchId && h.state === "committed") {
+        h.state = "arrived";
+        h.closed = "room_void";
+      }
+    }
+    for (const e of this.entries.values()) if (e.status === "active" && e.matchId === matchId) e.status = "voided";
+    room.running = false;
+  }
+
+  /** WorldAssignment.hops (apps/web hop.ts hopsInto): open hops into the running rooms `toMatches`. */
+  assigned(toMatches: readonly string[]): AssignedHop[] {
+    const into = new Set(toMatches);
+    return [...this.hops.values()]
+      .filter((h) => h.to && into.has(h.to) && this.rooms.get(h.to)?.running && (h.state === "reserved" || h.state === "committed"))
+      .map((h) => ({ hopId: h.hopId, entryId: h.entryId, userId: h.userId, toMatch: h.to!, state: h.state as "reserved" | "committed", committedAt: h.state === "committed" ? (h.committedAt ?? null) : null }));
+  }
+
+  /**
+   * The rejoin of a user's active session by its last hop (apps/web lobby/join.ts hexJoin `rejoinOnly`): none → null;
+   * reserved → in_transit; committed → a fresh transit ticket into B; otherwise a plain rejoin into the entry's room.
+   */
+  rejoin(userId: string): null | { status: "in_transit" } | { status: "rejoin"; matchId: string; ticket?: JoinTicket } {
+    const e = [...this.entries.values()].find((x) => x.userId === userId && x.status === "active");
+    if (!e || !this.rooms.get(e.matchId)?.running) return null;
+    const last = [...this.hops.values()].filter((h) => h.entryId === e.entryId && h.to).sort((a, b) => a.reservedAt - b.reservedAt).at(-1) ?? null;
+    const v = rejoinVerdict(last ? { state: last.state, reservedAt: last.reservedAt } : null, this.now());
+    if (v === "in_transit") return { status: "in_transit" };
+    if (v === "transit" && last!.to === e.matchId) return { status: "rejoin", matchId: e.matchId, ticket: this.ticket(last!).ticket };
+    return { status: "rejoin", matchId: e.matchId };
+  }
+}
+
+/** raid_hops.reason of a hop as the web keeps it: why it closed without an arrival (п. 563), or corrupt (п. 568). */
+function reasonOf(h: Hop): string | null {
+  return h.closed ?? (h.corrupt ? "corrupt" : null);
 }
 
 /** tamper_answer: a copy of the answer whose snapshot lost its last unique (the itemsHash left as it was). */

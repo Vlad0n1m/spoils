@@ -68,7 +68,9 @@ apps/game-server/node_modules/.bin/tsx --test apps/game-server/src/sim/world.tes
 Тесты сайта с базой используют `extract_test`. Инфраструктура (WP-17): `pnpm test:infra` (нужен локальный Postgres:
 временные базы `schema_drift_test_*`, `DRIFT_DB_PREFIX` меняет префикс), `pnpm db:drift`, весь CI — `pnpm check:ci`.
 Бенчмарки и soak-тест (`apps/game-server/src/sim/econ`,
-`sim/soak.test.ts`) тяжёлые — запускать на настольной машине, не на ноутбуке.
+`sim/soak.test.ts`) тяжёлые — запускать на настольной машине, не на ноутбуке. Бюджет шага в `gates-perf.test.ts`
+проверяется по CPU основного потока, поэтому полный `pnpm test` game server не падает от соседней нагрузки; бюджет по
+стене — `pnpm --filter game-server test:perf` (файлы perf по одному, `PERF_WALL=1`), на свободной машине.
 
 ## On-chain
 
@@ -648,7 +650,7 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
    `Server restarted — your gear is back in your stash`.
 
 Прогон 18.10: все проверки OK, от `kill -9` до пустых reopen — 7–16 с. Секреты генерируются на прогон и не печатаются,
-всё на 127.0.0.1. Стенд на копии прода и рестарт web во время хопа (хопы — WP-8, ещё не влит) — за Владом / после WP-8.
+всё на 127.0.0.1. Стенд на копии прода и рестарт web во время хопа (хопы — WP-8, влит в `hex-world` 18.10) — за Владом.
 
 Тесты с базой работают на своей базе пакета, а не на общей `extract_test` (`apps/web/scripts/infra-test-db.ts`):
 `DATABASE_URL` пакета, если это локальная тестовая база, иначе `extract_test_infra`. В CI
@@ -741,32 +743,66 @@ WP-18 (`docs/SCALING.md` §11); до его решения реплеи оста
   `hex-live.mts hop-offset` (у всех тайлов маршрута ≥ 12 мин до вайпа), затем `hex-live.mts phase-hop` (хост в процессе,
   `LIVE_DB` = база web): PLAY на T1, ворота T1 → T2 → T3 → T2 → T1, эвакуация; проверяет `raid_hops`, `raid_legs`,
   один выход сессии, тайник и журнал переноса. PLAY ждёт, пока `eu1` станет `open` (первый heartbeat хоста).
+  С `LIVE_BROWSER=1` (WP-8-finish, 19.10) затем тот же маршрут в настоящем клиенте в headless-браузере: игрок со
+  снаряжением T3 (сохранённый черновик лоадаута) PLAY из лобби, от своего T1 — T1 → T2 → T3 → T2 → T1; на каждом хопе
+  хост ставит его в полукруг ворот, браузер ждёт подсказку HUD `F cross to …` и жмёт F — канал, `Crossing…`, вход в B
+  (`switchRoom`), `READY`; эвакуация; в конце — кроны `invariants` и `integrity` этой базы (A-13
+  `transit_conservation` должен быть `ok`). Канал, сдавшийся без ответа W (`next dev` под нагрузкой) или на устаревших
+  данных соседей, скрипт проверяет («снаряжение и сессия остались в A») и повторяет один раз. Env:
+  `PLAYWRIGHT_CORE` (каталог с `node_modules/playwright-core`), `CHROMIUM` (бинарник браузера), `LIVE_SHOTS` (скриншоты),
+  у web — `NEXT_PUBLIC_GAME_SERVER_URL=ws://127.0.0.1:<LIVE_HOST_PORT>`. `phase-browser` — только браузерная часть
+  (новый хост в процессе на той же базе, комнаты открываются пустыми reopen). `next dev` компилирует маршрут при первом
+  вызове и выгружает его через минуту без вызовов: reserve, ждущий компиляции, не дождётся ответа (канал сдастся —
+  так и должно быть без W), поэтому скрипт дёргает без подписи все маршруты хоста (и `admin/replays/ingest`: пока он
+  компилируется, `next dev` не отвечает и остальным) перед каждыми воротами. Время сессии на
+  стенде со сдвигом часов считается по сумме ног (вход и выход — часы web, границы хопов — часы мира).
 
 ### Ворота и хопы (WP-8, миграция 035)
 
 Спека — `docs/HEX_WORLD.md` §7 (§7.9 — как сделано); код — хост `apps/game-server/src/sim/gates.ts`,
-`src/world/{hop,arrivals}.ts`, W `apps/web/src/lib/inventory/{hop,legs}.ts`, маршруты `/api/raids/hop/*` (HMAC, как
-`raids/exit`). Новых env нет: ворота включаются вместе с миром гексов.
+`src/world/{hop,arrivals}.ts`, W `apps/web/src/lib/inventory/{hop,legs,hop-corrupt}.ts`, маршруты
+`/api/raids/hop/{reserve,commit,abort,arrive,corrupt}` (HMAC, как `raids/exit`). Новых env нет: ворота включаются вместе с
+миром гексов.
 
 - **Что двигает предметы.** Только `POST /api/raids/hop/commit` (транзакция: строки `raids` A и B → хоп → запись → лоадаут
   → предметы). Ключ любого вызова — `hop_id`: повтор commit, abort после commit и rejoin отдают тот же хоп с новой подписью
   тикета. Хост без ответа держит игрока замороженным в A (скрыт, неуязвим) и повторяет commit, после
   `HOP.ABORT_AFTER_MS` — abort до однозначного ответа; таймаут игрока не размораживает никогда.
 - **Логи.** `[hop] hop …: dropped N uid(s)` + алерт — commit выкинул uid, который не сошёлся (не в рейде этой комнаты, нет
-  строки у не-находки; журнал `item_events.reason = 'hop_dropped'`). `[integrity] severity 3: hop … the snapshot does not
-  add up` — B получил снимок с чужим `itemsHash` и не поставил игрока (сессия уйдёт в MIA/void по концу комнаты).
+  строки у не-находки; журнал `item_events.reason = 'hop_dropped'`). `[hop] hop …: snapshot from <матч A> lists uid …
+  twice — refused (bad_snapshot)` + алерт — хост A прислал снимок с одним uid дважды: хоп закрыт, ничего не двинулось,
+  игрок размораживается в A; признак сломанного хоста — смотреть его версию и логи. `[integrity] severity 3: hop … the snapshot does not
+  add up` — B получил снимок с чужим `itemsHash` (или id) и не поставил игрока; он сообщает W (`POST /api/raids/hop/corrupt`),
+  W сразу делает void сессии в B (вещи в схрон), закрывает хоп (`arrived`, `reason = corrupt`), поднимает флаг A-13
+  `transit_conservation` с severity 3 и шлёт алерт `severity 3: hop … flag #…` — флаг разбирает человек (`/admin`, флаги
+  целостности). `[raids/end] … arrived by hop … but the room never placed it: void` — ответ arrive потерялся, и B
+  вайпнулся раньше, чем переспросил: сессия void (снаряжение в схрон), не MIA.
   `[raids/end] … hop … never reached W (… ms): session … voided` — конец A при хопе, до которого W не доходил ≥
   `HOP.ABORT_AFTER_MS`. `[raids/end] … committed here … but never arrived: MIA` — конец B. `[tiles] …: hop … claimed by the
-  room` — B забрал хоп сам через `HOP.ARRIVE_GRACE_MS` (клиент не пришёл).
+  room` — B забрал хоп сам через `HOP.ARRIVE_GRACE_MS` (клиент не пришёл). `[gates …] hop …: W closed it before room B
+  placed the session — settled there, no ticket` — W закоммитил хоп, ответ до A не дошёл, а B успела закончиться, упасть
+  или отвергнуть снимок; commit или abort ответил `settled`, A отпустил игрока без перехода, клиент видит «The crossing
+  closed» (план §5 п. 570). Это штатная развязка, не ошибка: итог сессии дала комната B.
 - **Ночные проверки.** Инварианты `transit_conservation` (по каждому хопу за 8 дней множество uid до = после) и
   `loadout_match` (`loadouts.match_id = raid_entries.match_id` у активных сессий); детектор A-13 читает тот же расчёт
   (`detectors/loaders/transit.ts`) — в сводке он `ok`, а не `waiting` / `loader_missing`.
 - **Зависшие хопы.** Reserve старше `HOP.RESERVE_TTL_MS` закрывает минута мира (`expireStaleHops`) и любой следующий вызов
   по этой сессии; посмотреть открытые: `select hop_id, entry_id, state, reserved_at, committed_at from raid_hops where state
   in ('reserved','committed') order by reserved_at;`. Хоп `committed` без `arrived` живёт до прибытия или до конца
-  комнаты B (там — MIA). Руками ничего не править: конец комнаты и void разрешают всё сами.
+  комнаты B: там сессия MIA, а хоп закрывается как `arrived` без `arrived_at` (`reason` `mia_unarrived` / `room_end`, при
+  void комнаты B — `room_void`); такие видно запросом `select hop_id, reason, closed_at from raid_hops where state =
+  'arrived' and arrived_at is null;`. Руками ничего не править: конец комнаты и void разрешают всё сами. Конец и void
+  комнаты первым делом берут все её открытые хопы одним запросом в порядке `hop_id` (план §5 п. 571): `deadlock detected`
+  в логе `raids/end` при встречных хопах двух комнат — признак старой сборки web.
 - **Сессия.** `raid_legs` — ноги сессии (часы W), `raid_kills` — убийства всех ног; `applyExit` идёт один раз — на
   финальном выходе. `users.first_crossing_at` — квест `First crossing` сдан (стек `evac_flare` выдан).
+- **`in_transit` при входе по старому тикету.** Комната отвечает `409 in_transit` на лобби- или rejoin-тикет сессии, которая
+  уже ушла из неё через ворота (вернуться туда можно только по транзит-тикету хопа); клиент сам переспрашивает
+  `/api/world/join {rejoinOnly}` и получает нужный тикет. W так же не повторяет ответ `raids/enter` записи после хопа
+  (`already_active`, на хосте — `in_raid`). Это защита от второго рантайма с исходным лоадаутом (план §5 п. 576), не сбой.
+- **Индексы рантаймов.** Комната паркует индекс ушедшей через ворота сессии, а у лимита (448) отдаёт самый старый
+  паркованный новому входу (план §5 п. 579): `runtimes_left` в heartbeat у людной T1 не должен падать к нулю от одних
+  уходов через ворота.
 
 ### Единый билд (iDos Games)
 

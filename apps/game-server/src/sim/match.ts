@@ -126,6 +126,8 @@ import {
   SKIN_CODES,
   circleIsFree,
   itemsHashOf,
+  transitRefOf,
+  TRANSIT_FIRED_MAX,
   rationDefOf,
 } from "@extract/shared";
 import { cancelHeal, cancelReload, finishHealIfDue, finishReloadIfDue, startHeal, startReload, switchSlot } from "./actions.js";
@@ -142,7 +144,7 @@ import { GROUND_DROPS_PER_USER, GroundStore, autoPickup, dropSpot, findDropPile,
 import { Ledger, cloneItem, isTrackedUnique, makeItem, toPlain, toSettled } from "./items.js";
 import { NpcSystem, type NpcSpawn } from "./npc.js";
 import { MintSystem } from "./mint.js";
-import { markFound } from "./found.js";
+import { carryFound, lineFoundQty, markFound } from "./found.js";
 import { mintTargetCount } from "./pool-place.js";
 import { pickDropSpawn, pickEntrySpawn, pickFirstRaidSpawn, type PartyDropAnchor } from "./spawn.js";
 import { deliverSounds, emitSound, footstep } from "./sound.js";
@@ -160,6 +162,20 @@ import { GateSystem, type TransitHold } from "./gates.js";
 import { fcStart } from "./first-crossing.js";
 import { carriedItems } from "./bag.js";
 import { stakeCentsOfRuntime } from "./stake.js";
+
+/**
+ * TransitSnapshot.fired: the session's fired weapon uids, the carried ones first (their wear is paid at the exit), at most
+ * TRANSIT_FIRED_MAX — a session that fired more weapons than that (picked up and dropped) must still be able to cross:
+ * W refuses a longer list, and a refused snapshot is a gate that never opens.
+ */
+export function firedForTransit(fired: ReadonlySet<string>, items: ReadonlyArray<{ uid?: string }>): string[] {
+  const carried = new Set(items.map((i) => i.uid).filter((u): u is string => !!u));
+  const all = [...fired];
+  return [...all.filter((u) => carried.has(u)), ...all.filter((u) => !carried.has(u))].slice(0, TRANSIT_FIRED_MAX);
+}
+
+/** A web id (a party drop's id in the TransitSnapshot is one, as W's schema wants it). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ---------------------------------------------------------------- map boot (WP-M2 owns this section)
 
@@ -440,8 +456,18 @@ export class Match {
   private readonly releasedRt = new WeakSet<PlayerRuntime>();
   /** Dog tag ref → the runtime it names (refs carry the life suffix, so a reused index never answers for an old tag). */
   private readonly tagRefs = new Map<string, PlayerRuntime>();
-  /** HW §7.8: indexes of sessions that left through a gate, by entry id: a return in the same cycle takes its own index. */
-  private readonly parked = new Map<string, number>();
+  /**
+   * HW §7.8: indexes of sessions that left through a gate, by entry id (in parking order), with the room clock of the
+   * parking: a return in the same cycle takes its own index. Near the live cap the oldest one past its quarantine is
+   * taken back (takeIndex): most sessions that leave never return, and a busy T1 must not run out of runtimes.
+   */
+  private readonly parked = new Map<string, { i: number; at: number }>();
+  /**
+   * Entries that left this room through a gate (their hop committed; WP-8). The room never admits one of them again by a
+   * lobby or rejoin ticket — only by a hop's transit ticket (TileDirectory.admit): W may have committed the session back
+   * into this room, and its stored lobby answer would build a second runtime from the entry's original loadout.
+   */
+  private readonly gone = new Set<string>();
   /** Runtimes whose index went to another runtime (tile rooms): the end report still settles what their exit reports list. */
   private readonly retired: PlayerRuntime[] = [];
   /** placeRuntime calls (runtimePlacements). */
@@ -850,7 +876,9 @@ export class Match {
     rt.level = snap.level;
     rt.loadoutId = snap.loadoutId;
     rt.partyId = snap.partyId ?? "";
-    rt.dropId = "";
+    // The party drop it came with (HW §7.6 TransitSnapshot `dropId`): a late member of that drop admitted here lands
+    // next to it, as on its first tile (spawn.ts pickDropSpawn).
+    rt.dropId = rt.partyId ? (snap.dropId ?? "") : "";
     rt.life = life;
     rt.touch = snap.touch === true;
     if (snap.side) rt.side = snap.side;
@@ -862,9 +890,17 @@ export class Match {
     // GATE.MAX_ARRIVALS (HW §7.6 step 1): the session's arrivals so far and this one.
     rt.arrivals = [...(snap.arrivals ?? []).slice(-63), arrivalKey(this.tile?.key ?? "", this.world?.cycleId ?? 0)];
     rt.guildId = snap.guildId;
+    // The HUD's in-raid XP goes on from the session's (plan §5 п. 565): the estimate and the counts it caps by.
+    if (snap.xp && !snap.guest) {
+      s.raidXp = Math.max(0, Math.min(0xffff, Math.floor(snap.xp.raidXp)));
+      rt.xpBase = { containers: Math.max(0, Math.floor(snap.xp.containers)), objectives: Math.max(0, Math.floor(snap.xp.objectives)), victims: snap.xp.victims.slice(-256) };
+    }
     rt.arrivedSlot = from?.slot ?? -1;
     for (const u of snap.fired ?? []) rt.firedUids.add(u);
     this.loadTransitItems(rt, snap.items);
+    // A tile key back on its own tile in its own cycle (TransitItem.ref): its still-locked room reserves the stash again
+    // (transferOut released it when the key left; HW §10.5). A key of another tile or cycle matches no lock here.
+    this.objectives.onKeysSeen([...s.slots.values()]);
     if (snap.active === "w1" || snap.active === "w2") s.active = snap.active;
     fixActive(rt);
     syncPublic(rt);
@@ -893,7 +929,8 @@ export class Match {
         console.error(`[match ${this.state.matchId}] arrival ${rt.entryId}: skipped ${e.def} at ${key}`);
         continue;
       }
-      let ref = "";
+      // A tile key keeps its ref (plan WP-8 «От WP-7»): it opens its own room again on a return within the cycle.
+      let ref = transitRefOf(e.def, e.ref) ?? "";
       if (e.def === "junk_dogtag" && (e.victim || e.by)) {
         ref = `x${++this.extTagSeq}`;
         this.extTags.set(ref, { ...(e.victim ? { victim: e.victim } : {}), ...(e.by ? { by: e.by } : {}) });
@@ -902,6 +939,8 @@ export class Match {
       if (e.uid && d!.unique && !((e.flags ?? 0) & ITEM_FLAGS.FREE) && !this.ledger.register(it, "loadout")) continue;
       if (e.uid && (e.bound || e.mintClass === "worn" || e.origin === "first_raid")) this.boundUids.add(e.uid);
       s.set(key, cloneItem(it));
+      // GS P-2 (HW §7.5): junk this session found in an earlier leg is still its find here (sim/found.ts).
+      if (!e.uid && e.foundQty) carryFound(rt, e.def, Math.min(e.qty, e.foundQty));
     }
   }
 
@@ -910,10 +949,12 @@ export class Match {
     const clock = this.clock;
     const tier = this.tile?.tier ?? 1;
     const items: TransitItem[] = [];
+    // GS P-2: the session's find marks ride on its junk lines (in line order, like markFound at the exit).
+    const found = new Map(rt.found?.have ?? []);
     for (const { key, item } of carriedItems(rt)) {
       // A first raider's crate find is never carried by anyone else (it is created for its owner only).
       if (item.uid && this.ledger.known.get(item.uid)?.origin === "first_raid" && this.firstRaid.ownerOf(item.uid) !== rt) continue;
-      items.push(this.transitItem(rt, key, item));
+      items.push(this.transitItem(rt, key, item, found));
     }
     const tierMs: [number, number, number, number] = [0, 0, 0, 0];
     tierMs[tier - 1] = Math.max(0, clock - rt.enteredAtMs);
@@ -934,6 +975,7 @@ export class Match {
       guest: rt.guest,
       loadoutId: rt.loadoutId,
       ...(rt.partyId ? { partyId: rt.partyId } : {}),
+      ...(rt.partyId && rt.dropId && UUID_RE.test(rt.dropId) ? { dropId: rt.dropId.toLowerCase() } : {}),
       ...(rt.pub.skin ? { skin: skinIdOf(rt.pub.skin) } : {}),
       ...(rt.touch ? { touch: true } : {}),
       fromTile: this.tile?.key ?? "",
@@ -945,11 +987,21 @@ export class Match {
       items,
       res: [],
       ...(rt.destroyed.length > 0 ? { destroyed: rt.destroyed.map((it) => this.transitItem(rt, "", it)) } : {}),
-      ...(rt.firedUids.size > 0 ? { fired: [...rt.firedUids] } : {}),
+      ...(rt.firedUids.size > 0 ? { fired: firedForTransit(rt.firedUids, items) } : {}),
       creditedTiers: rt.creditedTiers ?? 0,
       gateFlags: rt.self.gateFlags,
       ...(rt.fc ? { firstCrossing: { step: rt.fc.step, opened: rt.fc.opened } } : {}),
       ...(rt.arrivals && rt.arrivals.length > 0 ? { arrivals: rt.arrivals.slice(-64) } : {}),
+      ...(rt.guest
+        ? {}
+        : {
+            xp: {
+              raidXp: rt.self.raidXp,
+              containers: (rt.xpBase?.containers ?? 0) + rt.stats.containersSearched,
+              objectives: (rt.xpBase?.objectives ?? 0) + (rt.stats.objectives ?? 0),
+              victims: [...(rt.xpBase?.victims ?? []), ...rt.victims].slice(-256),
+            },
+          }),
       leg: {
         legNo: rt.legNo ?? 0,
         matchId: this.state.matchId,
@@ -970,7 +1022,7 @@ export class Match {
     return snap;
   }
 
-  private transitItem(rt: PlayerRuntime, key: string, item: ItemLike): TransitItem {
+  private transitItem(rt: PlayerRuntime, key: string, item: ItemLike, found?: Map<string, number>): TransitItem {
     const d = itemDef(item.def);
     const origin = !item.uid ? "store" : (this.ledger.known.get(item.uid)?.origin ?? "loadout");
     const out: TransitItem = {
@@ -990,6 +1042,12 @@ export class Match {
       const tag = this.tagOf(item.ref);
       if (tag.victim) out.victim = tag.victim;
       if (tag.by) out.by = tag.by;
+    }
+    const ref = transitRefOf(item.def, item.ref);
+    if (ref) out.ref = ref;
+    if (found && !item.uid) {
+      const f = lineFoundQty(found, item.def, item.qty);
+      if (f > 0) out.foundQty = f;
     }
     if (item.uid && this.boundUids.has(item.uid)) out.bound = true;
     if (item.uid && (origin === "mint" || origin === "field")) {
@@ -1046,13 +1104,22 @@ export class Match {
   /**
    * W committed (HW §7.6 step 6, 200): the uids the raider carries resolve `transferred` (H3: one resolution each),
    * the runtime leaves for good, its index is parked for its entry (HW §7.8), the client gets TRANSIT and close 4106.
+   * `msg` null — W committed the hop but closed it before B placed the session (HopSettled, plan §5 п. 570): the same
+   * resolution (what it carried moved to B at the commit and was settled there), and the client is told its raid is
+   * over instead (event `hopSettled`: close NOT_IN_WORLD `crossing_closed`), never a ticket into a room that is gone.
    */
-  transferOut(rt: PlayerRuntime, msg: TransitMsg): void {
+  transferOut(rt: PlayerRuntime, msg: TransitMsg | null): void {
     rt.transit = null;
+    if (rt.entryId) this.gone.add(rt.entryId);
+    const tell = () => {
+      if (!rt.userId) return;
+      if (msg) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+      else this.emit({ type: "hopSettled", to: rt.rosterIndex, userId: rt.userId });
+    };
     // The room already ended (its end report listed the raider in `inflight` and resolved what it carried): only the
     // client is told where it goes.
     if (this.ended) {
-      if (rt.userId) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+      tell();
       return;
     }
     const carried = carriedItems(rt).map((c) => c.item);
@@ -1066,7 +1133,7 @@ export class Match {
     rt.self.gateChannelSlot = -1;
     this.vision.clearRow(rt.rosterIndex);
     this.parkHuman(rt);
-    if (rt.userId) this.emit({ type: "transit", to: rt.rosterIndex, userId: rt.userId, msg });
+    tell();
     this.updateCounters();
   }
 
@@ -1123,6 +1190,11 @@ export class Match {
   /** The runtime of entry `entryId` (world mode). */
   entryById(entryId: string): PlayerRuntime | undefined {
     return this.byEntry.get(entryId);
+  }
+
+  /** Did session `entryId` leave this room through a gate (a hop W committed)? Only a transit ticket admits it again. */
+  leftByGate(entryId: string): boolean {
+    return this.gone.has(entryId);
   }
 
   /** Living human runtimes, connected or not (logs, harness). */
@@ -1249,8 +1321,15 @@ export class Match {
    * indexes in use (free-list entries count, quarantined ones too: they come back within seconds).
    */
   runtimesLeft(): number {
-    const used = this.ordered.length - this.freeIdx.length;
+    const used = this.ordered.length - this.freeIdx.length - this.reclaimableParked();
     return Math.max(0, this.vision.n - NPC_TILE.RUNTIME_HEADROOM - used);
+  }
+
+  /** Parked indexes takeIndex may take back now (past the quarantine): runtimes a new session can still get. */
+  private reclaimableParked(): number {
+    let n = 0;
+    for (const p of this.parked.values()) if (p.at + NPC_TILE.FREE_LIST_QUARANTINE_MS <= this.clock) n++;
+    return n;
   }
 
   /**
@@ -1260,7 +1339,8 @@ export class Match {
    */
   parkHuman(rt: PlayerRuntime): void {
     if (!this.tile || rt.isNpc || !rt.entryId) return;
-    this.parked.set(rt.entryId, rt.rosterIndex);
+    this.parked.delete(rt.entryId);
+    this.parked.set(rt.entryId, { i: rt.rosterIndex, at: this.clock });
   }
 
   /** The next runtime index: the session's parked one, a free one past its quarantine (tile rooms), else a fresh one. */
@@ -1268,22 +1348,31 @@ export class Match {
     const own = entryId !== undefined ? this.parked.get(entryId) : undefined;
     if (own !== undefined) {
       this.parked.delete(entryId!);
-      const life = (this.lifeOf[own] ?? 0) + 1;
-      this.lifeOf[own] = life;
-      this.evictIndex(own);
-      return { i: own, life };
+      return this.reuseIndex(own.i);
     }
     if (this.tile) {
       const k = this.freeIdx.findIndex((f) => f.at <= this.clock);
-      if (k >= 0) {
-        const { i } = this.freeIdx.splice(k, 1)[0]!;
-        const life = (this.lifeOf[i] ?? 0) + 1;
-        this.lifeOf[i] = life;
-        this.evictIndex(i);
-        return { i, life };
+      if (k >= 0) return this.reuseIndex(this.freeIdx.splice(k, 1)[0]!.i);
+      // No free index and the next fresh one would pass the live cap: the oldest parked index past its quarantine
+      // comes back (its session, if it ever returns this cycle, gets a fresh index then). Parked indexes otherwise only
+      // grow — every session that leaves through a gate parks one for the rest of the cycle.
+      if (this.ordered.length >= this.vision.n - NPC_TILE.RUNTIME_HEADROOM) {
+        for (const [entry, p] of this.parked) {
+          if (p.at + NPC_TILE.FREE_LIST_QUARANTINE_MS > this.clock) break;
+          this.parked.delete(entry);
+          return this.reuseIndex(p.i);
+        }
       }
     }
     return { i: this.ordered.length, life: 0 };
+  }
+
+  /** Index `i` gets its next life: the old runtime goes (evictIndex). */
+  private reuseIndex(i: number): { i: number; life: number } {
+    const life = (this.lifeOf[i] ?? 0) + 1;
+    this.lifeOf[i] = life;
+    this.evictIndex(i);
+    return { i, life };
   }
 
   private placeRuntime(i: number, rt: PlayerRuntime): void {
@@ -1326,7 +1415,7 @@ export class Match {
     const at = this.clock + NPC_TILE.FREE_LIST_QUARANTINE_MS;
     for (const rt of this.ordered) {
       if (rt.pub.alive || this.releasedRt.has(rt)) continue;
-      if (rt.entryId && this.parked.get(rt.entryId) === rt.rosterIndex) continue;
+      if (rt.entryId && this.parked.get(rt.entryId)?.i === rt.rosterIndex) continue;
       if (!rt.isNpc) {
         // A client still attached (the outcome screen, a spectator) keeps the index.
         if (!rt.outcome || rt.connected) continue;

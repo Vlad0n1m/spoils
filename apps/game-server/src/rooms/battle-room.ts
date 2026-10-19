@@ -4,6 +4,7 @@ import {
   BOSS_KINDS,
   C2S,
   CLOSE_CODES,
+  HOP_CROSSING_CLOSED,
   EVAC,
   SITE_KINDS,
   hexLayout,
@@ -615,6 +616,13 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
           // WP-8 (HW §7.6 step 6): the hop is committed — TRANSIT, then close 4106 (not a lost connection).
           this.sendTransit(this.byRoster.get(ev.to) ?? this.owners.get(ev.userId), ev.msg);
           break;
+        case "hopSettled": {
+          // WP-8 (plan §5 п. 570): W closed the hop with room B before the arrival — the raid is over, no ticket.
+          // After this room's end the end's SETTLED covers it (finish: a frozen raider W did not send to B gets SETTLED).
+          const c = this.byRoster.get(ev.to) ?? this.owners.get(ev.userId);
+          if (c && !this.finishing) this.clock.setTimeout(() => c.leave(CLOSE_CODES.NOT_IN_WORLD, HOP_CROSSING_CLOSED), 0);
+          break;
+        }
         default:
           break;
       }
@@ -736,16 +744,36 @@ export class BattleRoom extends Room<BattleState, unknown, unknown, JoinTicket> 
     // NPCs have no exit report: anything one still lists rides on the end report (leftOnMap).
     const full = withNpcSettlement(report, this.match.settlementRuntimes());
     const ended = reportEnd(full);
-    // WP-8 (HW §7.6): hops W had committed out of this room — their frozen raiders get TRANSIT instead of WIPED.
+    // WP-8 (HW §7.6): hops W had committed out of this room — their frozen raiders get TRANSIT instead of WIPED. A raider
+    // still frozen when SETTLED goes (raids/end slower than SETTLE_WAIT_MS) waits for W's word on its hop: TRANSIT if W
+    // committed it, else SETTLED then — never the end screen first and the crossing after it (plan §5 п. 567).
+    let answered = false;
+    let settledSent = false;
+    const toB = new Set<string>();
+    const held = new Set<string>();
     void ended.then((r) => {
-      if (r.status !== "ok" || this.disposedFlag) return;
-      for (const t of endTransitsOf(r.body)) {
-        this.match.gates.transit.delete(t.hopId);
-        this.sendTransit(this.owners.get(t.userId), t.msg);
+      answered = true;
+      if (this.disposedFlag) return;
+      if (r.status === "ok") {
+        for (const t of endTransitsOf(r.body)) {
+          this.match.gates.transit.delete(t.hopId);
+          toB.add(t.userId);
+          this.sendTransit(this.owners.get(t.userId), t.msg);
+        }
       }
+      if (settledSent) for (const u of held) if (!toB.has(u)) this.owners.get(u)?.send(S2C.SETTLED, summary);
     });
     await Promise.race([ended, new Promise((r) => setTimeout(r, SETTLE_WAIT_MS))]);
-    this.broadcast(S2C.SETTLED, summary);
+    settledSent = true;
+    for (const c of this.clients) {
+      const u = (c.auth as JoinTicket | undefined)?.userId;
+      if (u && toB.has(u)) continue;
+      if (u && !answered && this.match.gates.inTransit(u)) {
+        held.add(u);
+        continue;
+      }
+      c.send(S2C.SETTLED, summary);
+    }
     this.clock.setTimeout(() => void this.disconnect(CLOSE_CODES.WIPED), MATCH.DISPOSE_AFTER_END_MS);
   }
 }

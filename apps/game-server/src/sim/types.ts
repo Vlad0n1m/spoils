@@ -321,6 +321,11 @@ export interface PlayerRuntime {
   bossHits?: LegBossHit[];
   /** The session's gate arrivals so far (TransitSnapshot.arrivals, `<tile>#<cycle>`): GATE.MAX_ARRIVALS locally. */
   arrivals?: string[];
+  /**
+   * The in-raid XP counts of the session's earlier legs (TransitSnapshot.xp): xp.ts caps containers, objectives and the
+   * kills of one victim over the whole session, as the web settles it (plan §5 п. 565).
+   */
+  xpBase?: { containers: number; objectives: number; victims: string[] };
   /** Match clock of the last damage between this human and another human (GATE.COMBAT_LOCK_MS). */
   pvpAt?: number;
   /** C2S.READY seen (the arrival shield counts GATE.SHIELD_READY_MS from it, once). */
@@ -392,6 +397,11 @@ export type MatchEvent =
   | { type: "gatewatch"; to: number; pts: number[] }
   /** Hex world (WP-8): the hop is committed — S2C.TRANSIT to that raider, then close 4106 (battle-room.ts). */
   | { type: "transit"; to: number; userId: string; msg: TransitMsg }
+  /**
+   * Hex world (WP-8, plan §5 п. 570): W closed the hop before room B placed the session (B ended or was voided first,
+   * or the snapshot did not add up) — no ticket; the client is closed NOT_IN_WORLD `crossing_closed` (battle-room.ts).
+   */
+  | { type: "hopSettled"; to: number; userId: string }
   /** Add / remove a `loot` entry to / from one client's StateView (WP-B search sessions). */
   | { type: "view"; to: number; op: "add" | "remove"; key: string }
   | { type: "outcome"; to: number; msg: OutcomeMsg }

@@ -9,8 +9,9 @@ export const dynamic = "force-dynamic";
 /**
  * Host → web, HMAC-signed (WP-8, HW §7.6 step 5): room A froze the raider and sends the TransitSnapshot. The only
  * step that moves items and the session. 200 `{status: "committed", ticket, …route}` (a repeat answers the same,
- * with a fresh one-time ticket); 409 `{status: "refused", reason}` — A unfreezes the raider at the gate. A 5xx or no
- * answer is retried (then abort, which answers the commit if it landed).
+ * with a fresh one-time ticket); 200 `{status: "settled", reason}` — W committed it and then closed it with room B
+ * before the arrival (plan §5 п. 570): A lets the raider go without a ticket; 409 `{status: "refused", reason}` — A
+ * unfreezes the raider at the gate. A 5xx or no answer is retried (then abort, which answers the commit if it landed).
  */
 export async function POST(req: Request) {
   const signed = await readSignedJson(req);

@@ -61,11 +61,18 @@ export function firstCrossingLegsOk(legs: readonly LegRow[], ends: ReadonlyMap<n
   });
 }
 
-/** onMapMs of the session (HW §7.5): Σ (left_at − entered_at) of its legs; an open leg runs to `now`. */
+/**
+ * onMapMs of the session (HW §7.5): Σ (left_at − entered_at) of its legs; an open leg runs to `now`. The legs touch (a
+ * hop's commit closes one and opens the next at the same instant), so the sum is the first entry to the last exit; only
+ * the total is clamped, not each leg: the lobby entry and the exit are stamped by raids/enter and raids/exit, the hop
+ * boundaries by the hop routes on the world clock, and with a dev clock offset (WORLD_DEV_CLOCK_OFFSET_MS) a per-leg
+ * clamp turned the final leg's negative stretch into 0 and added the offset to the session (live run 19.10: a 3-minute
+ * session counted as 32). The two clocks agree in production; the sum is right either way.
+ */
 export function sessionOnMapMs(legs: readonly LegRow[], now: number): number {
   let sum = 0;
-  for (const l of legs) sum += Math.max(0, (l.leftAt ?? now) - l.enteredAt);
-  return Math.min(sum, 2_000_000_000);
+  for (const l of legs) sum += (l.leftAt ?? now) - l.enteredAt;
+  return Math.max(0, Math.min(sum, 2_000_000_000));
 }
 
 const STAT_KEYS = ["shotsFired", "dmgDealt", "containersSearched", "corpsesSearched", "bossKills", "npcKills", "guardKills", "hotContainers", "objectives"] as const;

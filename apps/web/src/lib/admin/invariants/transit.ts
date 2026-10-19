@@ -5,8 +5,8 @@ import type { CheckDef } from "./check";
 /** How far back the nightly transit check reads committed hops (bounded: 20 s per check). */
 export const TRANSIT_CHECK_DAYS = 8;
 
-/** Journal reasons of the commit's moves: a carried row ('hop') or a find whose row the commit created. */
-const MOVED = ["hop", "mint_found", "field_found", "alpha_found", "first_raid"];
+/** Journal reasons of the commit's finds: a row the commit created (journaled under A; a carried row's 'hop' under B). */
+const CREATED = ["mint_found", "field_found", "alpha_found", "first_raid"];
 
 export interface TransitMismatch {
   hopId: string;
@@ -23,23 +23,29 @@ export interface TransitMismatch {
  * dropped ones (item_events hop_dropped) against the commit's journal (item_events ref = the hop: a carried row
  * 'hop', a created find mint_found / field_found / alpha_found / first_raid). Resource seqs join with WP-10's book
  * (resource_units). One row per hop that does not add up.
+ * The journal is read by room — the commit writes a carried row's event under B, a created find's and a dropped uid's
+ * under A — so the lookups use item_events_match_idx (match_id, reason) instead of a scan of the whole journal (it has no
+ * ref_id index; this runs every night over TRANSIT_CHECK_DAYS of hops, and the A-13 loader once more).
  */
 export async function transitMismatches(q: Pick<Db, "execute"> | Pick<Tx, "execute">, since: Date): Promise<TransitMismatch[]> {
   const r = await q.execute<{ hop_id: string; user_id: string; missing: number; extra: number }>(sql`
     with h as (
-      select hop_id, user_id, snapshot from raid_hops
+      select hop_id, user_id, snapshot, from_match, to_match from raid_hops
       where state in ('committed', 'arrived') and committed_at >= ${since} and snapshot is not null
     ),
     carried as (
       select h.hop_id, lower(i->>'uid') as uid from h, jsonb_array_elements(h.snapshot->'items') i
       where coalesce(i->>'uid', '') <> ''
       union
-      select e.ref_id::uuid as hop_id, e.item_id::text as uid from item_events e join h on h.hop_id::text = e.ref_id
-      where e.reason = 'hop_dropped'
+      select h.hop_id, e.item_id::text as uid from h join item_events e
+        on e.match_id = h.from_match and e.reason = 'hop_dropped' and e.ref_id = h.hop_id::text
     ),
     moved as (
-      select e.ref_id::uuid as hop_id, e.item_id::text as uid from item_events e join h on h.hop_id::text = e.ref_id
-      where e.reason in (${sql.join(MOVED.map((x) => sql`${x}`), sql`, `)})
+      select h.hop_id, e.item_id::text as uid from h join item_events e
+        on e.match_id = h.to_match and e.reason = 'hop' and e.ref_id = h.hop_id::text
+      union
+      select h.hop_id, e.item_id::text as uid from h join item_events e
+        on e.match_id = h.from_match and e.reason in (${sql.join(CREATED.map((x) => sql`${x}`), sql`, `)}) and e.ref_id = h.hop_id::text
     )
     select h.hop_id::text as hop_id, h.user_id::text as user_id,
       (select count(*)::int from carried c where c.hop_id = h.hop_id

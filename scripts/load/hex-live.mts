@@ -19,11 +19,17 @@
  *   tsx scripts/load/hex-live.mts phase-hop   WP-8 «Готово, когда»: a fresh database seeded at L1 (two hours ago), the
  *       in-process host, a registered player with T3 gear: PLAY on T1, then through the gates over WebSocket
  *       T1 → T2 → T3 → T2 → T1 (C2S.GATE, TRANSIT + 4106, the transit ticket into B, READY) and an extract on T1;
- *       W's tables say one session, five legs, four arrived hops, one exit, the gear in the stash, transit conserved
+ *       W's tables say one session, five legs, four arrived hops, one exit, the gear in the stash, transit conserved;
+ *       with LIVE_BROWSER=1 then the same through the real web client in a headless browser (PLAY, F in a gate,
+ *       `Crossing…`, switchRoom into B, READY, back, the extract: plan WP-8 «Готово, когда»), and at the end the nightly
+ *       crons on this database: the integrity run's `transit_conservation` detector `ok`, the invariants' transit check
+ *       clean
  *
  * Env: LIVE_WEB (http://127.0.0.1:3101), LIVE_HOST_PORT (2701), LIVE_STATE (a JSON file), LIVE_DB (the
  * web's DATABASE_URL, phase-b sets the test player's credits), CRON_SECRET, GAME_SERVER_HMAC_SECRET and
- * WORLD_DEV_CLOCK_OFFSET_MS as the web has them.
+ * WORLD_DEV_CLOCK_OFFSET_MS as the web has them. The browser part: PLAYWRIGHT_CORE (a directory with
+ * node_modules/playwright-core), CHROMIUM (the browser binary), LIVE_SHOTS (a directory for its screenshots, optional);
+ * the web runs with NEXT_PUBLIC_GAME_SERVER_URL=ws://127.0.0.1:<LIVE_HOST_PORT>.
  */
 
 import { randomUUID } from "node:crypto";
@@ -333,6 +339,47 @@ function hopOffset(): number {
   throw new Error("no offset found");
 }
 
+/**
+ * `next dev` compiles a route on its first call (and drops it again after a minute unused) and serves nothing else
+ * meanwhile: a reserve in flight while any route compiles (19.10: the host's first `admin/replays/ingest`, 4.2 s) times
+ * out — the channel then gives up, as it must without W. Every route the host calls is compiled first and again before
+ * every gate (unsigned calls: 401, nothing happens).
+ */
+async function warm(): Promise<void> {
+  for (const r of ["raids/hop/reserve", "raids/hop/commit", "raids/hop/abort", "raids/hop/arrive", "raids/hop/corrupt", "raids/enter", "raids/exit", "raids/end", "raids/open", "world/heartbeat", "admin/replays/ingest"]) {
+    await fetch(`${WEB}/api/${r}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => null);
+  }
+  await fetch(`${WEB}/api/world/assignment`).catch(() => null);
+}
+
+/**
+ * Every C2S.GATE of `uid` the rooms get and every refusal they send (ev {t:"gate"}), with what a silent no-op checks
+ * (the raider in the gate's half-circle, sheltered, the neighbour data fresh): the log says why a channel did not start.
+ */
+function traceGates(dir: { allRooms(): any[] }, uid: string): void {
+  for (const e of dir.allRooms()) {
+    const gs = e.room.match.gates as any;
+    gs.__traced ??= new Set<string>();
+    if (gs.__traced.has(uid)) continue;
+    gs.__traced.add(uid);
+    const deny = gs.denyEv.bind(gs);
+    gs.denyEv = (r: any, slot: number, d: string, extra: unknown) => {
+      if (r.userId === uid) log(`gate refusal in ${e.key}: slot ${slot} ${d} ${JSON.stringify(extra ?? {})}`);
+      deny(r, slot, d, extra);
+    };
+    const start = gs.start.bind(gs);
+    gs.start = (r: any, slot: number, mapHash: unknown) => {
+      const out = start(r, slot, mapHash);
+      if (r.userId === uid) {
+        const m = e.room.match;
+        const at = gs.gateAt(r.pub.x, r.pub.y);
+        log(`C2S.GATE in ${e.key}: slot ${slot} → ${out ?? (r.gate ? "channel" : "no-op")}; in half-circle of ${at?.slot ?? "none"}, sheltered ${m.isSheltered(r)}, fresh ${gs.fresh(m.now())}, cooldown ${Math.max(0, r.self.gateReadyAt - m.clock)} ms, transit ${!!r.transit}`);
+      }
+      return out;
+    };
+  }
+}
+
 async function phaseHop(): Promise<void> {
   const pg = createRequire(path.join(REPO, "apps/web/package.json"))("pg");
   const pool = new pg.Pool({ connectionString: process.env.LIVE_DB, max: 2 });
@@ -385,6 +432,7 @@ async function phaseHop(): Promise<void> {
   const join = await api(p, "POST", "/api/world/join", { server: "eu1", tile: HOP_ROUTE[0], protocolV: PROTOCOL_V, entries });
   check(join.status === 200 && join.json?.hex?.tileKey === HOP_ROUTE[0], `PLAY on ${HOP_ROUTE[0]} with the gear (${join.status} ${join.json?.error ?? ""})`);
   const entryId = join.json.ticket.entryId as string;
+  traceGates(dir, uid);
   let conn = await connect(join.json);
   check(conn.hello.matchId === join.json.matchId, `JOINED ${HOP_ROUTE[0]} over WebSocket`);
 
@@ -395,21 +443,46 @@ async function phaseHop(): Promise<void> {
     const m = a.room.match;
     const rt = m.currentOf(uid);
     check(!!rt && rt.pub.alive, `leg ${i}: on ${from} (T${L.byKey.get(from)!.tier})`);
-    // The cooldown after an arrival (GATE.COOLDOWN_MS), then into the gate's half-circle (a test does not walk).
-    await until(() => rt.self.gateReadyAt <= m.clock, 30_000);
     const v = m.gates.views.find((g: any) => g.to === to);
-    const cx = m.map.shape.cx;
-    const cy = m.map.shape.cy;
-    const d = Math.hypot(cx - v.x, cy - v.y);
-    rt.pub.x = rt.prevX = v.x + ((cx - v.x) / d) * 120;
-    rt.pub.y = rt.prevY = v.y + ((cy - v.y) / d) * 120;
     let transit: any = null;
     conn.room.onMessage(S2C.TRANSIT, (msg: any) => (transit = msg));
     const closed = new Promise<number>((r) => conn.room.onLeave((code: number) => r(code)));
-    conn.room.send("gate", { slot: v.slot, mapHash: v.mapHash });
-    const code = await Promise.race([closed, sleep(30_000).then(() => -1)]);
-    check(code === shared.CLOSE_CODES.TRANSIT && transit?.tileKey === to, `${from} → ${to}: TRANSIT and close ${code} (hop ${transit?.ticket?.hopId ?? "none"})`);
-    if (!transit) break;
+    // Two tries: on this stand `next dev` under a loaded Mac sometimes leaves a reserve unanswered past the host's 4 s
+    // (the channel then gives up and aborts — nothing may move, checked), and the raider presses the gate again.
+    let code = -1;
+    let tries = 0;
+    for (;;) {
+      tries++;
+      // The cooldown after an arrival (GATE.COOLDOWN_MS), then into the gate's half-circle (a test does not walk).
+      await until(() => rt.self.gateReadyAt <= m.clock, 30_000);
+      await warm();
+      const cx = m.map.shape.cx;
+      const cy = m.map.shape.cy;
+      const d = Math.hypot(cx - v.x, cy - v.y);
+      rt.pub.x = rt.prevX = v.x + ((cx - v.x) / d) * 120;
+      rt.pub.y = rt.prevY = v.y + ((cy - v.y) / d) * 120;
+      conn.room.send("gate", { slot: v.slot, mapHash: v.mapHash });
+      const gaveUp = (async () => {
+        await until(() => !!rt.gate || !!rt.transit || !!rt.hopped, 3_000);
+        await until(() => !rt.gate && !rt.transit && !rt.hopped, 30_000);
+        return -2;
+      })();
+      code = await Promise.race([closed, gaveUp, sleep(35_000).then(() => -1)]);
+      if (code !== -2 || tries >= 2) break;
+      const hs = (await pool.query("select state, reason from raid_hops where entry_id = $1 order by reserved_at", [entryId])).rows;
+      const it = (await pool.query("select state, match_id from items where id = any($1::uuid[])", [ids])).rows;
+      const en = (await pool.query("select match_id, leg_no from raid_entries where entry_id = $1", [entryId])).rows[0];
+      check(
+        it.length === 3 && it.every((x: any) => x.state === "in_raid" && x.match_id === a.matchId) && en?.match_id === a.matchId && Number(en.leg_no) === i,
+        `${from} → ${to}: the channel gave up (try ${tries}, last hop ${hs[hs.length - 1]?.state ?? "none"}/${hs[hs.length - 1]?.reason ?? ""}) — the gear and the session stayed in ${from}`,
+      );
+    }
+    check(code === shared.CLOSE_CODES.TRANSIT && transit?.tileKey === to, `${from} → ${to}: TRANSIT and close ${code} (hop ${transit?.ticket?.hopId ?? "none"}${tries > 1 ? ", second try" : ""})`);
+    if (!transit) {
+      const hs = (await pool.query("select state, reason, from_tile, to_tile from raid_hops where entry_id = $1 order by reserved_at", [entryId])).rows;
+      log(`${from} → ${to} did not go: gate ${JSON.stringify(rt.gate ? { reserve: rt.gate.reserve, slot: rt.gate.slot, startedAt: rt.gate.startedAt } : null)}, clock ${m.clock}, transit ${!!rt.transit}, hops ${JSON.stringify(hs)}`);
+      break;
+    }
     const client = new Client(`ws://127.0.0.1:${HOST_PORT}${transit.hostPath ?? ""}`);
     const room = await client.joinById(transit.roomId, { ticket: transit.ticket, mapHash: v.mapHash });
     for (const t of [S2C.EV, S2C.PARTY, S2C.PONG, "spectate", "inv_err"]) room.onMessage(t, () => {});
@@ -428,8 +501,9 @@ async function phaseHop(): Promise<void> {
     conn = { room, hello, outcome, settled: new Promise(() => {}) };
   }
 
-  // The extract on T1 (the session's extracts armed from its start: ARM_MS may not have passed — armed by hand).
-  const last = roomOf(HOP_ROUTE[HOP_ROUTE.length - 1]!);
+  // The extract on T1 (the session's extracts armed from its start: ARM_MS may not have passed — armed by hand); after a
+  // failed hop, where the raider is.
+  const last = dir.allRooms().find((e: any) => !e.wiped && e.room.match.currentOf(uid)?.pub.alive && !e.room.match.currentOf(uid)?.hopped) ?? roomOf(HOP_ROUTE[HOP_ROUTE.length - 1]!);
   const m = last.room.match;
   const rt = m.currentOf(uid);
   const ext = m.map.extracts.find((x: any) => x.kind !== "paid") ?? m.map.extracts[0];
@@ -454,6 +528,261 @@ async function phaseHop(): Promise<void> {
   check(ent?.status === "exited" && Number(ent.leg_no) === 4, `the entry exited on leg ${ent?.leg_no}`);
   const moved = (await pool.query(`select count(*)::int as n from item_events where reason = 'hop' and ref_id in (select hop_id::text from raid_hops where entry_id = $1)`, [entryId])).rows[0].n;
   check(Number(moved) === 12, `transit conserved: 3 uniques moved by each of 4 hops (${moved} journal rows)`);
+  if (process.env.LIVE_BROWSER === "1") await browserHop(pool, dir, until);
+  await nightlyChecks();
+  await pool.end();
+  dir.stop();
+  setTimeout(() => process.exit(process.exitCode ?? 0), 500);
+}
+
+// ---------------------------------------------------------------- WP-8: the hop in the real web client (headless browser)
+
+/**
+ * A registered veteran with T3 gear (its saved loadout draft) PLAYs from the lobby in a headless browser (the real client:
+ * battle-screen.tsx, gates-system.ts), the host puts its raider in a gate's half-circle (a test does not walk), and the
+ * browser presses F (Interact): C2S.GATE with the client's own map hash, the channel, TRANSIT + 4106, the `Crossing…`
+ * card, the join of B on its host path with the transit ticket (switchRoom), READY after B's first frame — the whole
+ * route of plan WP-8 «Готово, когда» from the T1 the lobby gave: T1 → T2 → T3 → T2 → T1, then the extract on T1.
+ */
+async function browserHop(pool: any, dir: any, until: (cond: () => boolean, ms: number) => Promise<boolean>): Promise<void> {
+  const pwDir = process.env.PLAYWRIGHT_CORE;
+  if (!pwDir || !process.env.CHROMIUM) {
+    check(false, "browser: PLAYWRIGHT_CORE and CHROMIUM must be set");
+    return;
+  }
+  const { chromium } = createRequire(path.join(pwDir, "package.json"))("playwright-core");
+  await warm();
+  const shots = process.env.LIVE_SHOTS ?? "";
+  const p: Session = { cookie: "" };
+  const nick = `wp8web${randomUUID().slice(0, 6)}`;
+  const reg = await api(p, "POST", "/api/auth/register", { email: `${nick}@example.test`, nickname: nick, password: randomUUID() });
+  check(reg.status === 200, `browser: a test player registered (${reg.status} ${reg.json?.error ?? ""})`);
+  const uid = (await pool.query("select id from users where nickname = $1", [nick])).rows[0].id as string;
+  for (let i = 0; i < 10; i++) {
+    await pool.query(`insert into raid_exits (entry_id, match_id, user_id, exit, report, on_map_ms, at) values ($1, $2, $3, 'extract', '{"firstRaid": 4}'::jsonb, 600000, $4)`, [randomUUID(), randomUUID(), uid, new Date(wnow() - 86_400_000)]);
+  }
+  // T3 gear (a T3 gate wants GATE.KIT_CENTS[3] on the raider) in the saved draft: PLAY locks the draft.
+  const kit: Array<{ key: string; def: string; rarity: number }> = [
+    { key: "w1", def: "rifle", rarity: 2 },
+    { key: "armor", def: "armor_3", rarity: 2 },
+    { key: "bp", def: "backpack_2", rarity: 0 },
+  ];
+  const kitIds: string[] = [];
+  for (const g of kit) {
+    const r = await pool.query("insert into items (def_id, rarity, durability, state, owner_id, origin) values ($1, $2, 100, 'in_stash', $3, 'seed') returning id", [g.def, g.rarity, uid]);
+    kitIds.push(r.rows[0].id);
+  }
+  await pool.query("insert into stash_stacks (user_id, def_id, qty) values ($1, 'ammo_light', 120) on conflict (user_id, def_id) do update set qty = 120", [uid]);
+  const draft = [...kit.map((g, i) => ({ key: g.key, itemId: kitIds[i], def: g.def, qty: 1 })), { key: "p0", def: "ammo_light", qty: 60 }];
+  await pool.query("insert into loadout_drafts (user_id, entries) values ($1, $2::jsonb) on conflict (user_id) do update set entries = excluded.entries", [uid, JSON.stringify(draft)]);
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  await ctx.addInitScript(() => {
+    try {
+      localStorage.setItem("spoils.coachDone", "1");
+    } catch {
+      /* no storage */
+    }
+  });
+  const host = new URL(WEB).hostname;
+  await ctx.addCookies(p.cookie.split("; ").filter(Boolean).map((kv) => {
+    const i = kv.indexOf("=");
+    return { name: kv.slice(0, i), value: kv.slice(i + 1), domain: host, path: "/" };
+  }));
+  const page = await ctx.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e: Error) => {
+    errors.push(String(e.message ?? e));
+    log(`browser page error: ${String(e.stack ?? e.message ?? e).slice(0, 1500)}`);
+  });
+  page.on("console", (m: any) => {
+    if (m.type() === "error" || m.type() === "warning") {
+      log(`browser console ${m.type()}: ${m.text().slice(0, m.text().startsWith("DBG") ? 1200 : 300)}`);
+      // An Error argument's stack (console.error("…", err)).
+      for (const a of m.args().slice(1)) void a.evaluate((x: unknown) => (x instanceof Error ? x.stack : null)).then((st: string | null) => st && log(`  stack: ${st.slice(0, 1500)}`)).catch(() => null);
+    }
+  });
+  const shot = async (name: string) => {
+    if (shots) await page.screenshot({ path: path.join(shots, `${name}.jpg`), type: "jpeg", quality: 80 }).catch(() => null);
+  };
+  const text = (): Promise<string> => page.evaluate(() => document.body.innerText).catch(() => "");
+  try {
+    await page.goto(`${WEB}/play`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => [...document.querySelectorAll(".play-btn")].some((b) => b.getClientRects().length > 0 && !b.className.includes("opacity-70")), null, { timeout: 240_000 });
+    await shot("1-lobby");
+    await page.locator(".play-btn:visible").first().click();
+    // The raider on a T1 map, its socket attached (the browser's join).
+    const mine = () => dir.allRooms().find((e: any) => !e.wiped && e.room.match.currentOf(uid)?.pub.alive);
+    const landed = await until(() => !!mine() && mine().room.match.currentOf(uid).connected, 180_000);
+    check(landed, `browser: PLAY → JOINED a T1 room over the client's own socket (${mine()?.key ?? "none"})`);
+    if (!landed) return;
+    const a = mine();
+    const entry = (await pool.query("select entry_id from raid_entries where user_id = $1 and status = 'active'", [uid])).rows[0]?.entry_id as string;
+    await sleep(3_000);
+    await shot("2-in-raid-a");
+    // The route from this T1: a gate toward an open T2 room of this host, from there one toward an open T3, and back.
+    const open = (key: string) => dir.allRooms().find((e: any) => e.key === key && e.registered && !e.wiped && wnow() < e.tc.wipeAt - 6 * 60_000);
+    let route: string[] | null = null;
+    for (const g2 of a.room.match.gates.views.filter((g: any) => g.tier === 2 && open(g.to))) {
+      const g3 = open(g2.to).room.match.gates.views.find((g: any) => g.tier === 3 && open(g.to));
+      if (g3) {
+        route = [a.key, g2.to, g3.to, g2.to, a.key];
+        break;
+      }
+    }
+    check(!!route, `browser: a route T1 → T2 → T3 → T2 → T1 from ${a.key} over open rooms (${route?.join(" → ") ?? "none"})`);
+    if (!route) return;
+    traceGates(dir, uid);
+    const cross = async (from: any, to: string, label: string): Promise<any> => {
+      const m = from.room.match;
+      const rt = m.currentOf(uid);
+      const g = m.gates.views.find((x: any) => x.to === to);
+      let sawCard = false;
+      const dest = () => dir.allRooms().find((e: any) => e.key === to && !e.wiped && e.room.match.currentOf(uid)?.pub.alive);
+      const there = () => !!dest() && dest().room.match.currentOf(uid).connected && dest().room.match.currentOf(uid).readySeen;
+      // Two tries, as in phase-hop: a reserve `next dev` leaves unanswered past the host's 4 s makes the channel give up
+      // (nothing may move, checked) and the player presses F again.
+      for (let tries = 1; ; tries++) {
+        await until(() => rt.self.gateReadyAt <= m.clock, 30_000);
+        const cx = m.map.shape.cx;
+        const cy = m.map.shape.cy;
+        const d = Math.hypot(cx - g.x, cy - g.y);
+        rt.pub.x = rt.prevX = g.x + ((cx - g.x) / d) * 120;
+        rt.pub.y = rt.prevY = g.y + ((cy - g.y) / d) * 120;
+        // The client sees itself in the gate's half-circle, then F (Interact): C2S.GATE with its own map hash.
+        await warm();
+        // As a player does: F once the HUD offers the gate (`F — cross to …`: the client's own gate view says usable —
+        // its clock past the cooldown, the gates string fresh, the raider in the half-circle). 19.10, load average 13–16:
+        // two of five runs pressed F 1.5 s after the room's cooldown ended and the client sent nothing (T2 → T3; the
+        // server saw no C2S.GATE) — the client's view trailing the room's is the likely cause; the log below says more.
+        const hintOf = async () => ((await text()).match(/cross to[^\n]*/i) ?? [""])[0];
+        const t0 = Date.now();
+        while (Date.now() - t0 < 15_000 && !(await hintOf())) await sleep(200);
+        const hint = await hintOf();
+        await shot(`3a-gate-${label}${tries > 1 ? "-retry" : ""}`);
+        check(!!hint, `browser ${label}: the HUD offers the gate (F ${hint || "— nothing"})`);
+        if (!hint) {
+          const lines = (await text()).split("\n").map((l) => l.trim()).filter((l) => l && l.length < 60);
+          log(`${label}: no gate hint after ${Date.now() - t0} ms; the page shows: ${lines.slice(0, 40).join(" | ")}`);
+        }
+        await page.keyboard.press("f");
+        const started = await until(() => !!rt.gate || !!rt.transit || !!rt.hopped, 3_000);
+        if (!started) {
+          // What the client decides on (gates-system.ts gateViews / gatePress) as the server has it: the gates string
+          // and its stamp, the raider's cooldown and flags, the half-circle.
+          const gs = shared.parseGates(m.state.gates, m.clock);
+          const e = gs.gates.find((x: any) => x.slot === g.slot);
+          log(`${label}: F sent nothing the server took — HUD hint "${hint}", gates stamp ${gs.stampS}s at clock ${Math.round(m.clock / 1000)}s (stale ${gs.stale}), slot ${g.slot} st ${e?.st ?? "none"} destWipe ${e?.destWipeS ?? "?"}s, cooldown ${Math.max(0, rt.self.gateReadyAt - m.clock)} ms, flags ${rt.self.gateFlags}, server half-circle ${m.gates.gateAt(rt.pub.x, rt.pub.y)?.slot ?? "none"}, connected ${rt.connected}`);
+        }
+        check(started, `browser ${label}: F in the gate toward ${to} started the channel (C2S.GATE from the client${tries > 1 ? ", second try" : ""})`);
+        let gaveUp = false;
+        const deadline = Date.now() + 40_000;
+        while (Date.now() < deadline && !there()) {
+          if (!sawCard && (await text()).includes("Crossing")) {
+            sawCard = true;
+            await shot(`3-crossing-${label}`);
+          }
+          if (!rt.gate && !rt.transit && !rt.hopped) {
+            gaveUp = true;
+            break;
+          }
+          await sleep(100);
+        }
+        if (!gaveUp || tries >= 2) break;
+        const hs = (await pool.query("select state, reason from raid_hops where user_id = $1 order by reserved_at", [uid])).rows;
+        const it = (await pool.query("select state, match_id from items where id = any($1::uuid[])", [kitIds])).rows;
+        check(
+          it.length === 3 && it.every((x: any) => x.state === "in_raid" && x.match_id === from.matchId),
+          `browser ${label}: the channel gave up (try ${tries}, last hop ${hs[hs.length - 1]?.state ?? "none"}/${hs[hs.length - 1]?.reason ?? ""}) — the gear stayed in ${from.key}`,
+        );
+        await shot(`x-gave-up-${label}`);
+      }
+      const b = dest();
+      const inB = b?.room.match.currentOf(uid);
+      if (!inB) {
+        const hs = (await pool.query("select state, reason, from_tile, to_tile from raid_hops where user_id = $1 order by reserved_at", [uid])).rows;
+        log(`${label} did not arrive: gate ${JSON.stringify(rt.gate ? { reserve: rt.gate.reserve, slot: rt.gate.slot } : null)}, transit ${!!rt.transit}, hopped ${!!rt.hopped}, hops ${JSON.stringify(hs)}`);
+        await shot(`x-failed-${label}`);
+      }
+      check(rt.hopped === true, `browser ${label}: TRANSIT — the runtime left ${from.key} (its index parked)`);
+      check(sawCard, `browser ${label}: the Crossing… card showed between the rooms`);
+      check(!!inB && inB.connected, `browser ${label}: the client joined ${to} with the transit ticket (switchRoom)`);
+      check(!!inB && inB.readySeen === true, `browser ${label}: READY after B's first frame (the arrival shield counts from it)`);
+      await sleep(1_500);
+      check(!(await text()).includes("Crossing"), `browser ${label}: the Crossing… card is gone in ${to}`);
+      // B's world goes on in the client: its HUD clock moves (the room clock of B, not a frozen frame of A).
+      const hud0 = await page.evaluate(() => document.body.innerText.match(/WIPE\s+(\d+:\d+)/i)?.[1] ?? "").catch(() => "");
+      await sleep(2_500);
+      const hud1 = await page.evaluate(() => document.body.innerText.match(/WIPE\s+(\d+:\d+)/i)?.[1] ?? "").catch(() => "");
+      check(!!hud0 && hud0 !== hud1, `browser ${label}: the HUD's wipe timer runs in ${to} (${hud0} → ${hud1})`);
+      await shot(`4-arrived-${label}`);
+      return b;
+    };
+    let back = a;
+    for (let i = 0; i + 1 < route.length; i++) {
+      const next = await cross(back, route[i + 1]!, `hop${i + 1}-T${L.byKey.get(route[i]!)!.tier}-T${L.byKey.get(route[i + 1]!)!.tier}`);
+      if (!next) return;
+      back = next;
+    }
+    const kitRows = (await pool.query("select state, match_id from items where id = any($1::uuid[])", [kitIds])).rows;
+    check(kitRows.length === 3 && kitRows.every((x: any) => x.state === "in_raid" && x.match_id === back.matchId), `browser: the T3 gear rode every hop and is in ${back.key}'s room`);
+    // The extract on T1 (armed by hand: the session may be younger than EVAC.ARM_MS).
+    const m = back.room.match;
+    const rt = m.currentOf(uid);
+    const ext = m.map.extracts.find((x: any) => x.kind !== "paid") ?? m.map.extracts[0];
+    rt.self.extractArmAt = m.clock;
+    rt.self.shieldUntil = 0;
+    rt.pub.x = rt.prevX = ext.x;
+    rt.pub.y = rt.prevY = ext.y;
+    const out = await until(() => !!rt.outcome, 30_000);
+    check(out && rt.outcome?.exit === "extract", `browser: extracted on ${back.key} (${rt.outcome?.exit ?? "still on the map"})`);
+    await sleep(4_000);
+    await shot("5-extracted");
+    const hops = (await pool.query("select state, from_tile, to_tile from raid_hops where entry_id = $1 and to_match is not null order by reserved_at", [entry])).rows;
+    check(hops.length === route.length - 1 && hops.every((h: any) => h.state === "arrived"), `browser: raid_hops ${hops.map((h: any) => `${h.from_tile}→${h.to_tile} ${h.state}`).join(", ")}`);
+    const legs = (await pool.query("select count(*)::int as n from raid_legs where entry_id = $1", [entry])).rows[0].n;
+    check(Number(legs) === route.length, `browser: ${route.length} legs (${legs})`);
+    const kitBack = (await pool.query("select state, owner_id = $2 as mine, match_id from items where id = any($1::uuid[])", [kitIds, uid])).rows;
+    check(kitBack.length === 3 && kitBack.every((x: any) => x.state === "in_stash" && x.mine && !x.match_id), `browser: the gear is back in the stash (${kitBack.map((x: any) => x.state).join(", ")})`);
+    const moved = (await pool.query(`select count(*)::int as n from item_events where reason = 'hop' and ref_id in (select hop_id::text from raid_hops where entry_id = $1)`, [entry])).rows[0].n;
+    check(Number(moved) === 3 * (route.length - 1), `browser: transit conserved: 3 uniques moved by each of ${route.length - 1} hops (${moved} journal rows)`);
+    const ex = (await pool.query("select exit from raid_exits where entry_id = $1", [entry])).rows;
+    check(ex.length === 1 && ex[0].exit === "extract", `browser: one exit of the session (${ex.map((x: any) => x.exit).join(", ")})`);
+    check(errors.length === 0, `browser: no page errors (${errors.slice(0, 3).join(" | ")})`);
+  } finally {
+    await browser.close();
+  }
+}
+
+/** The nightly crons on this database (plan WP-8 «Готово, когда»): integrity A-13 `transit_conservation` ok, invariants clean. */
+async function nightlyChecks(): Promise<void> {
+  const inv = await cron("invariants");
+  const failed: Array<{ key: string; status: string }> = inv.json?.failed ?? [];
+  log(`invariants: ok=${inv.json?.ok} failed=${JSON.stringify(failed)}`);
+  check(inv.status === 200 && !failed.some((f) => f.key === "transit_conservation" || f.key === "loadout_match"), `nightly invariants: transit_conservation and loadout_match clean (${inv.status})`);
+  const run = await cron("integrity");
+  const det = (run.json?.detectors ?? []).find((d: any) => d.name === "transit_conservation");
+  log(`integrity: ok=${run.json?.ok} transit_conservation=${JSON.stringify(det)}`);
+  check(run.status === 200 && det?.status === "ok" && det?.drafts === 0, `nightly integrity: A-13 transit_conservation status ${det?.status ?? "missing"}, ${det?.drafts ?? "?"} flag(s) (not waiting / loader_missing)`);
+}
+
+/** The browser part alone (a fresh in-process host on the stand phase-hop left; its rooms reopen empty). */
+async function phaseBrowser(): Promise<void> {
+  const pg = createRequire(path.join(REPO, "apps/web/package.json"))("pg");
+  const pool = new pg.Pool({ connectionString: process.env.LIVE_DB, max: 2 });
+  await import("../../apps/game-server/src/index.js");
+  const { activeAdmitter } = await import("../../apps/game-server/src/world/admission.js");
+  const dir = activeAdmitter() as unknown as { kind: string; allRooms(): any[]; stop(): void; poll(): Promise<void> };
+  const until = async (cond: () => boolean, ms: number) => {
+    const t = Date.now() + ms;
+    while (!cond() && Date.now() < t) await sleep(100);
+    return cond();
+  };
+  check(await until(() => dir.allRooms().some((e: any) => e.registered && L.byKey.get(e.key)!.tier === 1) && dir.allRooms().some((e: any) => e.registered && L.byKey.get(e.key)!.tier === 2), 90_000), "phase-browser: T1 and T2 rooms open and registered");
+  await dir.poll();
+  await sleep(SERVER.HEARTBEAT_MS + 1_000);
+  await browserHop(pool, dir, until);
+  await nightlyChecks();
   await pool.end();
   dir.stop();
   setTimeout(() => process.exit(process.exitCode ?? 0), 500);
@@ -466,8 +795,9 @@ else if (cmd === "after-crash") await afterCrash();
 else if (cmd === "phase-b") await phaseB();
 else if (cmd === "hop-offset") console.log(String(hopOffset()));
 else if (cmd === "phase-hop") await phaseHop();
+else if (cmd === "phase-browser") await phaseBrowser();
 else {
-  console.error("usage: hex-live.mts pick-offset <changeAtWorldMs> | phase-a | after-crash | phase-b | hop-offset | phase-hop");
+  console.error("usage: hex-live.mts pick-offset <changeAtWorldMs> | phase-a | after-crash | phase-b | hop-offset | phase-hop | phase-browser");
   process.exitCode = 2;
 }
-if (cmd !== "phase-b" && cmd !== "phase-hop") setTimeout(() => process.exit(process.exitCode ?? 0), 200).unref();
+if (cmd !== "phase-b" && cmd !== "phase-hop" && cmd !== "phase-browser") setTimeout(() => process.exit(process.exitCode ?? 0), 200).unref();

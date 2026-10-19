@@ -369,16 +369,22 @@ function enterRaidTx(db: Db, req: EntryRequest, now: Date, notes: MetricNote[]):
   });
 }
 
-/** The stored response of an entry (replay); a row of another user / shard is never replayed. */
+/**
+ * The stored response of an entry (replay); a row of another user / shard is never replayed. Nor is one of a session
+ * that crossed a gate (WP-8, leg_no > 0): raids/enter is the lobby's leg 0 only — after a hop W may have committed the
+ * session back into its first room, and replaying its lobby answer there (a stale lobby or rejoin ticket) would hand the
+ * host the entry's original loadout for a second runtime (`already_active`: the host answers in_raid).
+ */
 async function storedResponse(tx: Tx, req: EntryRequest): Promise<EntryResponse | null> {
-  const r = await tx.execute<{ user_id: string; match_id: string; response: EntryResponse | null }>(
-    sql`select user_id, match_id, response from raid_entries where entry_id = ${req.entryId}`,
+  const r = await tx.execute<{ user_id: string; match_id: string; leg_no: number | null; response: EntryResponse | null }>(
+    sql`select user_id, match_id, leg_no, response from raid_entries where entry_id = ${req.entryId}`,
   );
   const row = r.rows[0];
   if (!row?.response) return null;
   if (row.user_id !== req.userId || row.match_id !== req.matchId) {
     return rejected("wrong_user", row.response.autosellMult);
   }
+  if (Number(row.leg_no ?? 0) > 0) return rejected("already_active", row.response.autosellMult);
   return row.response;
 }
 

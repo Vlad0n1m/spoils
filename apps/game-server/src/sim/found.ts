@@ -65,6 +65,25 @@ export function onFungibleDropped(rt: PlayerRuntime, def: string, qty: number): 
 }
 
 /**
+ * Hex hop (WP-8, HW §7.5): the find marks of the session's lines across a gate. `lineFoundQty` gives a carried line its
+ * TransitItem.foundQty out of `left` (a copy of the book's `have`, allocated in line order like markFound); room B puts
+ * them back with `carryFound`, so junk found in an earlier leg is still the session's find at the exit (GS P-2). Units
+ * the raider dropped in A stay with A (`dropped` does not cross: a re-pick there in a later leg is not a find again).
+ */
+export function lineFoundQty(left: Map<string, number>, def: string, qty: number): number {
+  if (!foundTracked(def)) return 0;
+  const f = Math.min(qty, left.get(def) ?? 0);
+  if (f > 0) left.set(def, (left.get(def) ?? 0) - f);
+  return Math.max(0, f);
+}
+
+/** Room B: `qty` units of a carried line of `def` were this session's finds in an earlier leg (TransitItem.foundQty). */
+export function carryFound(rt: PlayerRuntime, def: string, qty: number): void {
+  if (rt.isNpc || !(qty > 0) || !foundTracked(def)) return;
+  add(bookOf(rt).have, def, Math.floor(qty));
+}
+
+/**
  * The exit report's extracted lines with `foundQty` on every tracked fungible line (0 when none of it was found here),
  * allocated from the book in line order. Lines of other kinds pass unchanged.
  */

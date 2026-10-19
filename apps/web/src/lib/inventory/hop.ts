@@ -35,6 +35,7 @@ import {
   arriveVerdict,
   commitVerdict,
   gateKitCents,
+  hopClosedReason,
   hexLayout,
   itemDef,
   itemsHashOf,
@@ -56,6 +57,7 @@ import {
   type HopCommitResponse,
   type HopCommitted,
   type HopRefusal,
+  type HopSettled,
   type HopReserveRequest,
   type HopReserveResponse,
   type HopRoute,
@@ -442,6 +444,17 @@ function utcDayOf(now: number): Date {
   return new Date(Math.floor(now / 86_400_000) * 86_400_000);
 }
 
+/**
+ * A snapshot line as W stores it for B after the commit: every unique has its row in B now (origin `loadout`), and its
+ * `bound` is the row's — a find created at this commit may have been bound by W (the daily soft cap), which A could not
+ * know; B builds its bound set (stake, find classes) from this flag.
+ */
+function keptItem(it: TransitItem, bound: boolean): TransitItem {
+  const { bound: _b, ...rest } = it;
+  void _b;
+  return { ...rest, origin: "loadout", ...(bound ? { bound: true } : {}) };
+}
+
 /** stakeCentsOf of a snapshot's equipped gear (W's own reading at the commit; guests have none). */
 export function snapshotStakeCents(s: Pick<TransitSnapshot, "items" | "guest">): number {
   if (s.guest) return 0;
@@ -462,6 +475,18 @@ export function snapshotStakeCents(s: Pick<TransitSnapshot, "items" | "guest">):
   }
   const bound = new Set(s.items.filter((i) => i.uid && (i.bound || i.mintClass === "worn" || i.origin === "first_raid")).map((i) => i.uid!));
   return stakeCentsOf(stakeItemsOf(store as never, (it) => !!it.uid && bound.has(it.uid), true));
+}
+
+/** The first uid a snapshot lists more than once across `items` and `destroyed` (case-insensitive), or null. */
+export function repeatedUid(s: Pick<TransitSnapshot, "items" | "destroyed">): string | null {
+  const seen = new Set<string>();
+  for (const it of [...s.items, ...(s.destroyed ?? [])]) {
+    if (!it.uid) continue;
+    const uid = it.uid.toLowerCase();
+    if (seen.has(uid)) return uid;
+    seen.add(uid);
+  }
+  return null;
 }
 
 export interface CommitOutcome {
@@ -488,8 +513,10 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
     const rooms = await lockRooms(tx, [p.from_match, ...(p.to_match ? [p.to_match] : [])]);
     const hop = await lockHop(tx, req.hopId);
     if (!hop || hop.from_match !== p.from_match || hop.to_match !== p.to_match) return refused("unknown_hop");
-    const v = commitVerdict({ state: hop.state, reservedAt: ms(hop.reserved_at) }, now);
+    const v = commitVerdict({ state: hop.state, reservedAt: ms(hop.reserved_at), reason: hop.reason ?? null }, now);
     if (v === "replay") return { res: withFreshTicket(hop.response!), status: 200 };
+    // Committed, then closed with B before the arrival (plan §5 п. 570): settled there — no ticket into a room that is gone.
+    if (v === "settled") return { res: settledOf(hop), status: 200 };
     if (v === "expire") {
       await expireHopTx(tx, hop, "ttl", now);
       return refused("expired");
@@ -516,6 +543,13 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
     ) {
       return close("bad_snapshot");
     }
+    // One uid in two places (twice in items, or in items and destroyed) is a broken host: refused cleanly, not left to
+    // applyMoves' throw and an 8 s run of 500s until the abort (plan §5 п. 574).
+    const twice = repeatedUid(s);
+    if (twice) {
+      alerts.push(`hop ${hop.hop_id}: snapshot from ${hop.from_match} lists uid ${twice} twice — refused (bad_snapshot)`);
+      return close("bad_snapshot");
+    }
     if ((s.guildId ?? null)?.toLowerCase() !== (entry.guild_id ?? null)?.toLowerCase()) return close("guild_mismatch");
     if (!snapshotHashOk(s)) return close("hash_mismatch");
     const bt = b.layout_id && b.tile_key ? layoutTile(hexLayout(b.layout_id), b.tile_key) : null;
@@ -540,7 +574,8 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
       const row = isUuid(uid) ? rows.get(uid) : undefined;
       if (row && row.state === "in_raid" && row.matchId === a.match_id) {
         moves.push({ it: row, patch: { state: "in_raid", matchId: b.match_id }, ev: { reason: "hop", refId: hop.hop_id } });
-        kept.push({ ...it, origin: "loadout" });
+        // B reads `bound` off the snapshot (its stake and find classes, HW §10.2/§10.8): W's row says it.
+        kept.push(keptItem(it, row.bound || it.bound === true));
         continue;
       }
       if (!row && isUuid(uid) && (it.origin === "mint" || it.origin === "alpha" || it.origin === "first_raid")) {
@@ -591,18 +626,22 @@ export async function commitHop(db: Db, req: HopCommitRequest, now: number): Pro
             reason: FIND_REASON[isMint ? (it.src === "field" ? "field" : "mint") : it.origin === "first_raid" ? "first_raid" : "alpha"],
             refId: hop.hop_id,
           }).onConflictDoNothing();
-          kept.push({ ...it, origin: "loadout" });
+          // The row's class as W decided it (a mint past BUDGET.DAILY_TRADABLE_SOFT_CAP is bound): B must not count it in
+          // the stake (the gates' kit, the class of its own finds) as A did not know it yet.
+          kept.push(keptItem(it, bound));
           continue;
         }
       }
       // HW §7.6 step 5: a uid that does not check out is dropped from the hop, journaled and alerted.
       dropped.push(uid);
       if (row) {
+        // Journaled under A (the room whose snapshot claimed it; the row stays where it is): the nightly transit check
+        // finds a hop's drops by room (lib/admin/invariants/transit.ts).
         await tx.insert(itemEvents).values({
           itemId: uid,
           fromState: row.state,
           toState: row.state,
-          matchId: row.matchId,
+          matchId: a.match_id,
           reason: "hop_dropped",
           refId: hop.hop_id,
         }).onConflictDoNothing();
@@ -730,16 +769,27 @@ export async function insertLegBossHits(
 // ============================================================================ abort
 
 /**
+ * The answer for a hop W committed and then closed before B placed the session (hopClosedReason: B's end or void, a
+ * corrupt snapshot; plan §5 п. 563, 568, 570): what the raider carried moved to B at the commit and was settled there, so
+ * A lets the runtime go without a ticket (a late commit retry or abort of a still-frozen A).
+ */
+function settledOf(hop: Pick<HopRow, "state" | "reason">): HopSettled {
+  return { status: "settled", reason: hopClosedReason({ state: hop.state, reason: hop.reason ?? null }) ?? "room_end" };
+}
+
+/**
  * POST /api/raids/hop/abort (HW §7.6 step 6) under the hop's lock: reserved → aborted (claims dropped); aborted /
  * expired → `aborted` again; committed / arrived → the commit's answer (A moves the raider to B instead of
- * unfreezing). An abort of a reserve W never saw leaves a tombstone, so that reserve is refused if it lands late.
+ * unfreezing) — or `settled` when the committed hop closed with B before the arrival (п. 570). An abort of a reserve W
+ * never saw leaves a tombstone, so that reserve is refused if it lands late.
  */
 export async function abortHop(db: Db, req: HopAbortRequest, now: number): Promise<HopAbortResponse> {
   if (!isUuid(req.hopId)) return { status: "aborted" };
   return db.transaction(async (tx) => {
     const hop = await lockHop(tx, req.hopId);
-    const v = abortVerdict(hop);
+    const v = abortVerdict(hop ? { state: hop.state, reason: hop.reason ?? null } : null);
     if (v === "replay") return withFreshTicket(hop!.response!);
+    if (v === "settled") return settledOf(hop!);
     if (v === "aborted") return { status: "aborted" } as const;
     if (v === "abort") {
       await tx.execute(sql`
@@ -761,7 +811,9 @@ export async function abortHop(db: Db, req: HopAbortRequest, now: number): Promi
       await tx.execute(sql`update raid_hops set state = 'aborted', closed_at = ${new Date(now)}, reason = 'abort' where hop_id = ${req.hopId}`);
       await dropHopClaims(tx, again);
     }
-    if (again && (again.state === "committed" || again.state === "arrived")) return withFreshTicket(again.response!);
+    const late = again ? abortVerdict({ state: again.state, reason: again.reason ?? null }) : "aborted";
+    if (late === "replay") return withFreshTicket(again!.response!);
+    if (late === "settled") return settledOf(again!);
     return { status: "aborted" } as const;
   });
 }

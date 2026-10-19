@@ -6,10 +6,13 @@ import {
   canonicalItemList,
   commitVerdict,
   fnv1aHex,
+  HOP_CLOSED_REASONS,
+  hopClosedReason,
   hopReserveExpired,
   itemsHashOf,
   rejoinVerdict,
   snapshotHashOk,
+  transitRefOf,
   transitTicketFresh,
 } from "./hop.js";
 import { decodeFirstCrossing, encodeFirstCrossing } from "./quests.js";
@@ -44,6 +47,9 @@ test("commit verdicts: reserved → commit; past RESERVE_TTL_MS → expire; clos
   assert.deepEqual(commitVerdict({ state: "expired", reservedAt: t0 }, t0), { refuse: "expired" });
   assert.equal(commitVerdict({ state: "committed", reservedAt: t0 }, t0 + 999_999), "replay");
   assert.equal(commitVerdict({ state: "arrived", reservedAt: t0 }, t0), "replay");
+  assert.equal(commitVerdict({ state: "arrived", reservedAt: t0, reason: null }, t0), "replay");
+  // Plan §5 п. 570: a hop closed before B placed the session answers `settled`, never a ticket into a room that is gone.
+  for (const reason of HOP_CLOSED_REASONS) assert.equal(commitVerdict({ state: "arrived", reservedAt: t0, reason }, t0), "settled");
   assert.deepEqual(commitVerdict(null, t0), { refuse: "unknown_hop" });
   assert.ok(hopReserveExpired(t0, t0 + HOP.RESERVE_TTL_MS));
 });
@@ -54,7 +60,33 @@ test("abort verdicts: only reserved aborts; committed answers with the commit; u
   assert.equal(abortVerdict({ state: "expired" }), "aborted");
   assert.equal(abortVerdict({ state: "committed" }), "replay");
   assert.equal(abortVerdict({ state: "arrived" }), "replay");
+  for (const reason of HOP_CLOSED_REASONS) assert.equal(abortVerdict({ state: "arrived", reason }), "settled");
+  // The reasons of aborted / expired hops never make them `settled`.
+  assert.equal(abortVerdict({ state: "expired", reason: "room_void" }), "aborted");
   assert.equal(abortVerdict(null), "tombstone");
+});
+
+test("closed hops (plan §5 п. 563, 568): only an `arrived` hop with a closing reason", () => {
+  assert.equal(hopClosedReason({ state: "arrived", reason: "room_end" }), "room_end");
+  assert.equal(hopClosedReason({ state: "arrived", reason: "corrupt" }), "corrupt");
+  assert.equal(hopClosedReason({ state: "arrived", reason: null }), null);
+  assert.equal(hopClosedReason({ state: "arrived" }), null);
+  assert.equal(hopClosedReason({ state: "expired", reason: "room_end" }), null);
+  assert.equal(hopClosedReason({ state: "committed", reason: "mia_unarrived" }), null);
+});
+
+test("transit refs (plan WP-8 «От WP-7»): a tile key keeps its <tileKey>@<tileCycle>#<lockId>, nothing else crosses", () => {
+  assert.equal(transitRefOf("key_t3", "2,-1@4711#1"), "2,-1@4711#1");
+  assert.equal(transitRefOf("key_t2", "1,0@0#0"), "1,0@0#0");
+  assert.equal(transitRefOf("key_t4", "-2,2@123#12"), "-2,2@123#12");
+  assert.equal(transitRefOf("key_t3", ""), undefined);
+  assert.equal(transitRefOf("key_t3", undefined), undefined);
+  assert.equal(transitRefOf("key_t3", "2,-1@4711"), undefined, "no lock");
+  assert.equal(transitRefOf("key_t3", "2,-1@x#1"), undefined, "the cycle is a number");
+  assert.equal(transitRefOf("key_t3", "toolong-key@1#1"), undefined);
+  assert.equal(transitRefOf("note_cache", "cache:1:2:3:4"), undefined, "a clue note's ref is room-local");
+  assert.equal(transitRefOf("junk_dogtag", "x1"), undefined, "dog tags carry userIds, not refs");
+  assert.equal(transitRefOf("key_zarya", "1,0@1#0"), undefined, "a Steppe key has no ref");
 });
 
 test("arrive verdicts: committed once, then already_arrived; wrong room and open states refused", () => {

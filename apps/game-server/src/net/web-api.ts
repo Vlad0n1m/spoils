@@ -331,19 +331,23 @@ export async function postHopReserve(req: HopReserveRequest): Promise<HopReserve
   return b;
 }
 
-/** POST /api/raids/hop/commit: 200 committed, 409 refused, null — retry (then abort). */
+/**
+ * POST /api/raids/hop/commit: 200 committed, 200 settled (committed, then closed with B before the arrival: plan §5
+ * п. 570), 409 refused, null — retry (then abort).
+ */
 export async function postHopCommit(req: HopCommitRequest): Promise<HopCommitResponse | null> {
   const a = await hopCall<HopCommitResponse>("/api/raids/hop/commit", req);
   const b = a?.body;
-  if (!a || !b || (b.status !== "committed" && b.status !== "refused")) return null;
+  if (!a || !b || (b.status !== "committed" && b.status !== "refused" && b.status !== "settled")) return null;
+  if (b.status === "settled" && a.code !== 200) return null;
   return b;
 }
 
-/** POST /api/raids/hop/abort: `aborted`, or the commit's stored answer; null — retry. */
+/** POST /api/raids/hop/abort: `aborted`, the commit's stored answer or `settled` (п. 570); null — retry. */
 export async function postHopAbort(req: HopAbortRequest): Promise<HopAbortResponse | null> {
   const a = await hopCall<HopAbortResponse>("/api/raids/hop/abort", req);
   const b = a?.body;
-  if (!a || a.code !== 200 || !b || (b.status !== "aborted" && b.status !== "committed")) return null;
+  if (!a || a.code !== 200 || !b || (b.status !== "aborted" && b.status !== "committed" && b.status !== "settled")) return null;
   return b;
 }
 

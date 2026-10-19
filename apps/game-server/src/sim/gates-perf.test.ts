@@ -6,6 +6,11 @@
  * the commit: the raider unfreezes at the gate and goes again after the cooldown), the neighbours re-stamped every
  * 2 s as the assignment does. Match.step stays inside PERF_BUDGET, GateSystem.step is a sliver of it, nothing
  * throws, the ledger never loses a uid.
+ *
+ * The budget is asserted on the main thread's CPU time per step (process.threadCpuUsage), as planner.test.ts does: the
+ * default `pnpm test` runs every file at once, and a Mac shared with another agent (load average 9–10) stretched the
+ * wall-clock p99 of a 0.5 ms step past 10 ms by preemption alone (plan §5 п. 575). Wall time is measured and printed
+ * too; `pnpm test:perf` (PERF_WALL=1, one file at a time) asserts it as well.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,6 +22,15 @@ import type { PlayerRuntime } from "./types.js";
 
 /** GateSystem.step may take at most this share of the tick's simulation time (avg). */
 const GATES_SHARE_MAX = 0.1;
+/** Also assert the wall-clock budget (a solo run: `pnpm test:perf`). */
+const WALL = process.env.PERF_WALL === "1";
+
+/** This thread's CPU time in ms since `from` (process-wide on a Node without threadCpuUsage). */
+const cpuUsage = process.threadCpuUsage?.bind(process) ?? process.cpuUsage.bind(process);
+const cpuMs = (from: NodeJS.CpuUsage): number => {
+  const c = cpuUsage(from);
+  return (c.user + c.system) / 1e3;
+};
 
 const L = hexLayout();
 const T0 = 1_900_000_000_000;
@@ -40,8 +54,13 @@ interface GateRun {
   ticks: number;
   humans: number;
   npcs: number;
+  /** Main-thread CPU time of Match.step, ms. */
   stepAvg: number;
   stepP99: number;
+  /** Wall-clock time of Match.step, ms (stretched by whatever else the host runs). */
+  wallAvg: number;
+  wallP99: number;
+  /** CPU time of GateSystem.step inside it, ms. */
   gatesAvg: number;
   gatesP99: number;
   channels: number;
@@ -85,11 +104,12 @@ function runGates(o: { key: string; minutes: number; seed: number; traffic: bool
   const orig = m.gates.step.bind(m.gates);
   let gateT = 0;
   m.gates.step = () => {
-    const t0 = performance.now();
+    const c0 = cpuUsage();
     orig();
-    gateT = performance.now() - t0;
+    gateT = cpuMs(c0);
   };
   const ms: number[] = [];
+  const wallMs: number[] = [];
   const errors: unknown[] = [];
   const ticks = Math.round((o.minutes * 60_000) / SERVER_TICK_MS);
   let nextBeat = wall.t + 2_000;
@@ -121,30 +141,34 @@ function runGates(o: { key: string; minutes: number; seed: number; traffic: bool
     }
     gateT = 0;
     const t0 = performance.now();
+    const c0 = cpuUsage();
     try {
       m.step(SERVER_TICK_MS);
     } catch (e) {
       errors.push(e);
     }
-    ms.push(performance.now() - t0);
+    ms.push(cpuMs(c0));
+    wallMs.push(performance.now() - t0);
     gatesMs.push(gateT);
     m.drainEvents();
   }
-  const sorted = [...ms].sort((a, b) => a - b);
-  const gs = [...gatesMs].sort((a, b) => a - b);
   const avg = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / Math.max(1, xs.length);
+  const p99 = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length * 0.99)] ?? 0;
+  const gs = gatesMs;
   gatesMs = [];
   return {
     ticks, humans: people.length, npcs: m.npcs.runtimes().length,
-    stepAvg: avg(ms), stepP99: sorted[Math.floor(sorted.length * 0.99)] ?? 0,
-    gatesAvg: avg(gs), gatesP99: gs[Math.floor(gs.length * 0.99)] ?? 0,
+    stepAvg: avg(ms), stepP99: p99(ms),
+    wallAvg: avg(wallMs), wallP99: p99(wallMs),
+    gatesAvg: avg(gs), gatesP99: p99(gs),
     channels, freezes, errors, m,
   };
 }
 
 const describe = (r: GateRun) =>
-  `${r.humans} raiders + ${r.npcs} NPCs, ${r.ticks} ticks: step avg ${r.stepAvg.toFixed(3)} ms, p99 ${r.stepP99.toFixed(3)} ms; ` +
-  `GateSystem.step avg ${r.gatesAvg.toFixed(4)} ms, p99 ${r.gatesP99.toFixed(4)} ms; ${r.channels} channels, ${r.freezes} freezes`;
+  `${r.humans} raiders + ${r.npcs} NPCs, ${r.ticks} ticks: step CPU avg ${r.stepAvg.toFixed(3)} ms, p99 ${r.stepP99.toFixed(3)} ms ` +
+  `(wall avg ${r.wallAvg.toFixed(3)} ms, p99 ${r.wallP99.toFixed(3)} ms); ` +
+  `GateSystem.step CPU avg ${r.gatesAvg.toFixed(4)} ms, p99 ${r.gatesP99.toFixed(4)} ms; ${r.channels} channels, ${r.freezes} freezes`;
 
 test("perf: a T2 tile at its seat cap with every raider channelling gates stays inside PERF_BUDGET; GateSystem.step is a sliver", () => {
   const key = "2,0";
@@ -155,8 +179,12 @@ test("perf: a T2 tile at its seat cap with every raider channelling gates stays 
   assert.deepEqual(busy.errors, [], "no exceptions");
   assert.ok(busy.channels > busy.humans * 3, `gate traffic (${busy.channels} channels)`);
   assert.ok(busy.freezes > busy.humans, `freezes (${busy.freezes})`);
-  assert.ok(busy.stepAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `step avg ${busy.stepAvg}`);
-  assert.ok(busy.stepP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `step p99 ${busy.stepP99}`);
+  assert.ok(busy.stepAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `step CPU avg ${busy.stepAvg}`);
+  assert.ok(busy.stepP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `step CPU p99 ${busy.stepP99}`);
+  if (WALL) {
+    assert.ok(busy.wallAvg < PERF_BUDGET.SERVER_STEP_AVG_MS, `step wall avg ${busy.wallAvg}`);
+    assert.ok(busy.wallP99 < PERF_BUDGET.SERVER_STEP_P99_MS, `step wall p99 ${busy.wallP99}`);
+  }
   assert.ok(busy.gatesAvg <= Math.max(0.02, busy.stepAvg * GATES_SHARE_MAX), `GateSystem.step avg ${busy.gatesAvg} vs step avg ${busy.stepAvg}`);
   assert.equal(busy.m.ledger.anomalies.length, 0, "the ledger saw nothing odd");
 });
