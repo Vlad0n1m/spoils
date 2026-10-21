@@ -40,6 +40,7 @@ import type { GameContext, GameSystem } from "./systems";
 import { EventToast, eventToastY, type ToastMsg } from "./world-events";
 import { compactScreen } from "./notice-lanes";
 import { CLUE_COLOR, LOCK_COLOR, worldEventsView, type ClueMark, type LockMark } from "./world-events-marks";
+import { clearDrawn } from "./gfx-clear";
 
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
 /** Gate tags show within this distance of the local player (world px). */
@@ -233,9 +234,9 @@ class ObjectivesSystem implements GameSystem {
     const g = this.gfx;
     const t = this.topGfx;
     const b = this.litGfx;
-    g.clear();
-    t.clear();
-    b.clear();
+    clearDrawn(g);
+    clearDrawn(t);
+    clearDrawn(b);
     for (const tag of this.tags) tag.root.visible = false;
     if (!on) return;
     const cam = ctx.camera();

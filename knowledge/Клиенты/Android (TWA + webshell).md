@@ -20,7 +20,7 @@
 APK 0.4.0: `dist-mobile/spoils-0.4.0-release.apk` (2,3 МБ, подписан тем же ключом, SHA-256 сертификата `4a2cdd28…3f31` — как у 0.3.0). Обновления игры приходят с веб-деплоем сами; новый APK (versionCode+1, тот же ключ, ревью) нужен только при смене обёртки: иконка, имя, URL, разрешения, ориентация, версия webshell.
 
 ### Что сделать Владу, чтобы опубликовать 0.4.0
-1. Выкатить веб с входом кошельком (миграция 042 до веба) — без этого новая версия ничего нового не покажет.
+1. Выкатить веб с входом кошельком (миграция 043 до веба) — без этого новая версия ничего нового не покажет.
 2. Проверить APK на Seeker: `adb install -r dist-mobile/spoils-0.4.0-release.apk` (ставится поверх 0.3.0 — тот же ключ и id) → Connect Seeker wallet → Seed Vault → вход.
 3. Publisher Portal Solana Mobile (тот же аккаунт, что для 0.3.0; инструкция — docs.solanamobile.com/dapp-store) → приложение SPOILS → новая версия → загрузить APK, release notes (EN: «Sign in and sign up with your Seeker wallet (Seed Vault). Email stays as an option.»), отправить на ревью.
 4. После одобрения — положить тот же файл на `spoils.gg/spoils.apk` (`docs/OPERATIONS.md` → «Android APK download»).
@@ -32,6 +32,13 @@ APK 0.4.0: `dist-mobile/spoils-0.4.0-release.apk` (2,3 МБ, подписан т
 - В APK / на Seeker главная кнопка — **«Connect Seeker wallet»**: один тап → Seed Vault → подпись (не транзакция) → вход; новый кошелёк = новый аккаунт, сразу окно выбора ника. Email — вторым вариантом («Or use email»), гость — тоже. Блок «код из iDos» в APK скрыт.
 - Как веб понимает, что он в APK: `apps/web/src/lib/app-client.ts` — UA webshell `Solana Mobile Web Shell`, модель Seeker/Saga в UA или в cookie-подсказке `sp_pf`, display-mode TWA. Те же признаки, что у аналитики платформ.
 - На spoils.gg в браузере — «Sign in with wallet» рядом с email (Phantom, Solflare, Backpack). Внутри iDos — без изменений, вход через iDos.
-- Сервер: `/api/auth/wallet/nonce` → `/api/auth/wallet` (+ `/api/auth/wallet/nickname`), таблица `wallet_login_nonces`, колонка `users.nickname_pick_until` (миграция 042). Один кошелёк = один аккаунт; аккаунт кошелька не может отвязать кошелёк, пока не добавит email. Подробно — `docs/OPERATIONS.md` → «Вход: email, кошелёк Solana (SIWS), iDos».
+- Сервер: `/api/auth/wallet/nonce` → `/api/auth/wallet` (+ `/api/auth/wallet/nickname`), таблица `wallet_login_nonces`, колонка `users.nickname_pick_until` (миграция 043). Один кошелёк = один аккаунт; аккаунт кошелька не может отвязать кошелёк, пока не добавит email. Подробно — `docs/OPERATIONS.md` → «Вход: email, кошелёк Solana (SIWS), iDos».
 - Seeker-перк (SGT/SKR) проверяется сразу после входа: кошелёк уже привязан к аккаунту.
 - Скриншоты: `docs/screens/wallet-login/`.
+
+## Производительность (21.10)
+Отзыв с Seeker «лагает после того, как поиграешь» → разбор клиента: `docs/perf/2026-10-21-lag.md`.
+- Главное: со второго рейда рендерер мог нарисовать Степь вместо гекс-тайла (гонка с первым состоянием комнаты) → откаты позиции весь рейд; ошибка при выходе из рейда оставляла старую комнату подключённой; вся сцена Pixi перестраивалась каждый кадр. Исправлено (ветка не выкачена).
+- **Battery saver** (Audio settings, `extract.power.v1`): на экранах ≥ 100 Гц рисуем 60 FPS. По умолчанию включён на Android (Seeker, webshell, TWA). `?fps=max` — выключить для замера.
+- `?perf=1` — FPS / p95 кадра на экране; замер долгой сессии на стенде — `scripts/perf/long-session.mjs`.
+

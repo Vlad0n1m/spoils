@@ -409,6 +409,9 @@ interface Stick {
   pointerId: number | null;
   ox: number;
   oy: number;
+  /** The zone's page origin, measured once per press (a move must not read layout: perf 21.10). */
+  zx: number;
+  zy: number;
   /** Rest mark in zone px (stickRest). */
   rx: number;
   ry: number;
@@ -431,6 +434,8 @@ interface TouchButtonEls {
   badge: HTMLSpanElement | null;
   /** Cooldown clock around the disc (roll, grenade); hidden while ready. */
   rim: HTMLDivElement | null;
+  /** The rim's last drawn sweep in whole degrees (-1 hidden): the HUD sync runs ~30 Hz, the style changes far less. */
+  rimDeg?: number;
 }
 
 
@@ -643,18 +648,28 @@ export class TouchControls {
     if (!cd) {
       if (!this.coolingDown.has(id) && b.rim.style.display === "none") return;
       this.coolingDown.delete(id);
+      b.rimDeg = -1;
       b.rim.style.display = "none";
       b.disc.style.opacity = "";
       b.el.setAttribute("aria-disabled", "false");
       return;
     }
-    const deg = Math.round(cd.swept * 360);
-    b.rim.style.display = "block";
-    b.rim.style.background = `conic-gradient(${CD_RIM} ${deg}deg, ${CD_REST} ${deg}deg)`;
-    b.disc.style.opacity = CD_DIM;
-    if (cd.blocksTap) this.coolingDown.add(id);
-    else this.coolingDown.delete(id);
-    b.el.setAttribute("aria-disabled", cd.blocksTap ? "true" : "false");
+    // 4° steps: 90 repaints over a full sweep, each a style write the HUD sync would otherwise make ~30 times a second.
+    const deg = Math.round(cd.swept * 90) * 4;
+    if (b.rimDeg !== deg) {
+      if (b.rimDeg === undefined || b.rimDeg < 0) {
+        b.rim.style.display = "block";
+        b.disc.style.opacity = CD_DIM;
+      }
+      b.rimDeg = deg;
+      b.rim.style.background = `conic-gradient(${CD_RIM} ${deg}deg, ${CD_REST} ${deg}deg)`;
+    }
+    const blocks = this.coolingDown.has(id);
+    if (cd.blocksTap !== blocks || b.el.getAttribute("aria-disabled") !== (cd.blocksTap ? "true" : "false")) {
+      if (cd.blocksTap) this.coolingDown.add(id);
+      else this.coolingDown.delete(id);
+      b.el.setAttribute("aria-disabled", cd.blocksTap ? "true" : "false");
+    }
   }
 
   /**
@@ -794,7 +809,7 @@ export class TouchControls {
     knob.textContent = label;
     zone.append(base, knob);
     root.appendChild(zone);
-    return { side, zone, base, knob, pointerId: null, ox: 0, oy: 0, rx: 0, ry: 0 };
+    return { side, zone, base, knob, pointerId: null, ox: 0, oy: 0, zx: 0, zy: 0, rx: 0, ry: 0 };
   }
 
   private releaseStick(s: Stick | null, onEnd: () => void) {
@@ -820,6 +835,8 @@ export class TouchControls {
       }
       s.pointerId = e.pointerId;
       const r = s.zone.getBoundingClientRect();
+      s.zx = r.left;
+      s.zy = r.top;
       s.ox = e.clientX - r.left;
       s.oy = e.clientY - r.top;
       place(s.base, s.ox, s.oy);
@@ -832,8 +849,9 @@ export class TouchControls {
     });
     s.zone.addEventListener("pointermove", (e) => {
       if (e.pointerId !== s.pointerId) return;
-      const r = s.zone.getBoundingClientRect();
-      const v = stickVector(e.clientX - r.left - s.ox, e.clientY - r.top - s.oy);
+      // The origin measured at the press: reading the rect here forced a layout of the whole HUD on every move event
+      // (two per frame with both thumbs down), since the knob had just been written.
+      const v = stickVector(e.clientX - s.zx - s.ox, e.clientY - s.zy - s.oy);
       place(s.knob, s.ox + v.x * STICK_RADIUS, s.oy + v.y * STICK_RADIUS);
       onMove(v.x, v.y);
     });

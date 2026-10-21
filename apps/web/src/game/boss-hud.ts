@@ -29,6 +29,7 @@ import {
 } from "./boss";
 import { skullContext } from "./boss-icons";
 import type { GameContext, GameSystem } from "./systems";
+import { clearDrawn } from "./gfx-clear";
 
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
 /** state.players scan period (sightings, bar target). */
@@ -290,7 +291,7 @@ class BossHudSystem implements GameSystem {
   private drawTells(ctx: GameContext, now: number) {
     const g = this.tells;
     if (!g) return;
-    g.clear();
+    clearDrawn(g);
     const state = ctx.state();
     if (!state) return;
     const pulse = 0.5 + 0.5 * Math.sin(now / 70);

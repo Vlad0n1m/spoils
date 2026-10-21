@@ -703,6 +703,9 @@ class CinematicSystem implements GameSystem {
 
     if (this.desat && this.world) {
       this.desat.alpha = p.desat;
+      // A filter at alpha 0 still renders the whole view into an offscreen texture every frame (the death replay,
+      // a watched mate): off until there is grey to show.
+      this.desat.enabled = p.desat > 0.003;
       // Filter only the visible part of the world (bounds of the whole map would be huge).
       const z = cam.zoom > 0 ? cam.zoom : 1;
       const hw = w / 2 / z + 64;

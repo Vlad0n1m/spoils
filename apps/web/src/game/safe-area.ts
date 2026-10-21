@@ -7,8 +7,10 @@
  *
  * The values come from a hidden probe element padded by the same --safe-* variables, so the DOM and
  * the canvas always agree (overriding the variables on :root simulates a notched phone on desktop).
- * Measured again whenever the window size changes (a turn of the phone), otherwise cached: cheap
- * enough to call every frame.
+ * Measured again after the window is resized (a turn of the phone), otherwise cached: cheap enough to
+ * call every frame. The resize event marks the cache stale: reading window.innerWidth / innerHeight on
+ * every call (as before 21.10) forced a synchronous layout several times a frame once the HUD had
+ * written to the DOM (docs/perf/2026-10-21-lag.md).
  */
 
 export interface SafeInsets {
@@ -21,7 +23,12 @@ export interface SafeInsets {
 export const NO_INSETS: Readonly<SafeInsets> = Object.freeze({ left: 0, right: 0, top: 0, bottom: 0 });
 
 let probe: HTMLDivElement | null = null;
-let measuredFor = "";
+/** Set by the resize listeners (installed with the first measure); a fresh page starts stale. */
+let stale = true;
+let listening = false;
+const markStale = () => {
+  stale = true;
+};
 let current: SafeInsets = { ...NO_INSETS };
 
 function px(v: string): number {
@@ -51,15 +58,21 @@ export function refreshSafeInsets(): SafeInsets {
     });
     document.body.appendChild(probe);
   }
+  if (!listening) {
+    listening = true;
+    window.addEventListener("resize", markStale);
+    window.addEventListener("orientationchange", markStale);
+    window.visualViewport?.addEventListener?.("resize", markStale);
+  }
   const cs = getComputedStyle(probe);
   current = { left: px(cs.paddingLeft), right: px(cs.paddingRight), top: px(cs.paddingTop), bottom: px(cs.paddingBottom) };
-  measuredFor = `${window.innerWidth}x${window.innerHeight}`;
+  stale = false;
   return current;
 }
 
 /** Current safe-area insets (CSS px); all 0 on desktops and phones without a cutout. */
 export function safeInsets(): SafeInsets {
   if (typeof window === "undefined") return current;
-  if (measuredFor !== `${window.innerWidth}x${window.innerHeight}`) return refreshSafeInsets();
+  if (stale || !probe?.isConnected) return refreshSafeInsets();
   return current;
 }

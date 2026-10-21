@@ -12,6 +12,7 @@
 
 import { Container, Graphics, Text } from "pixi.js";
 import { FIGHT, RES_EVENTS, WEV_STATE, bandMid, decodeHeat, eventPillLabel, fightCellCentre, heldByLabel, sectorAngle, type Band, type MapData, type Rect, type ResEventKind } from "@extract/shared";
+import { clearDrawn } from "./gfx-clear";
 
 export const DROP_COLOR = 0xffb020;
 /** WP-10: the tile's resource event (the pump zone, valves, objects). */
@@ -227,7 +228,7 @@ export class MinimapWorldMarks {
 
   update(win: Win, base: number, nowMs: number, self: { x: number; y: number } | null): void {
     const g = this.root;
-    g.clear();
+    clearDrawn(g);
     const v = worldEventsView;
     const s = base / win.w;
     const toMini = (x: number, y: number) => ({ x: (x - win.x) * s, y: (y - win.y) * s });
@@ -364,7 +365,7 @@ export class FullmapWorldMarks {
 
   update(map: Pick<MapData, "width">, k: number, nowMs: number, fontScale: number): void {
     const g = this.g;
-    g.clear();
+    clearDrawn(g);
     const v = worldEventsView;
     const pulse = 0.5 + 0.5 * Math.sin(nowMs / 260);
     const cell = FIGHT.HEAT_CELL * k;

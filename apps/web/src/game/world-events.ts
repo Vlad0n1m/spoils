@@ -68,11 +68,14 @@ import {
   type WevHotView,
 } from "./world-events-marks";
 import { COMPACT_SCALE, bottomLaneBottom, bottomLaneBusy, compactScreen } from "./notice-lanes";
+import { clearDrawn } from "./gfx-clear";
 
 const FONT = "ui-rounded, 'Trebuchet MS', system-ui, sans-serif";
 
 /** Event toast timing (ms); HOLD_COMPACT on a short phone (notice-lanes.ts). */
 const TOAST = { IN: 220, HOLD: 3600, HOLD_COMPACT: 2600, OUT: 600 } as const;
+/** Toasts waiting their turn: the newest this many. */
+const TOAST_QUEUE_MAX = 4;
 
 export interface ToastMsg {
   title: string;
@@ -280,6 +283,8 @@ export class EventToast {
 
   push(m: ToastMsg) {
     this.queue.push(m);
+    // A backgrounded tab queues without showing: on return only the newest few play, not a backlog.
+    if (this.queue.length > TOAST_QUEUE_MAX) this.queue.splice(0, this.queue.length - TOAST_QUEUE_MAX);
   }
 
   private show(m: ToastMsg, now: number) {
@@ -490,7 +495,7 @@ class WorldEventsSystem implements GameSystem {
    */
   private drawCrashSmoke(e: WorldEvent | undefined, now: number, ctx: GameContext) {
     const g = this.crashSmoke;
-    g.clear();
+    clearDrawn(g);
     if (!e || resEventOfWevKind(e.kind) !== "crash" || e.state !== WEV_STATE.ACTIVE) return;
     const cam = ctx.camera();
     const at = crashSmokeAnchor(ctx.toScreen(e.x, e.y), cam.width, cam.height);
@@ -512,7 +517,7 @@ class WorldEventsSystem implements GameSystem {
   /** OIL.SPOTLIGHT: a pulsing ring over each holder the server showed (screen space: the fog never hides it). */
   private drawSpot(now: number, ctx: GameContext) {
     const g = this.spotRings;
-    g.clear();
+    clearDrawn(g);
     const marks = worldEventsView.spot.filter((m) => m.until > now);
     if (marks.length === 0) return;
     const cam = ctx.camera();
@@ -530,7 +535,7 @@ class WorldEventsSystem implements GameSystem {
   /** The resource event's rings on the ground: the pump zone, the valves (their holder's colour), the convoy truck. */
   private drawRes(e: WorldEvent | undefined, map: MapData, now: number, me: { x: number; y: number }) {
     const g = this.resRings;
-    g.clear();
+    clearDrawn(g);
     const kind = e ? resEventOfWevKind(e.kind) : null;
     worldEventsView.res = null;
     if (!e || !kind || e.state === WEV_STATE.DONE) return;
@@ -595,7 +600,7 @@ class WorldEventsSystem implements GameSystem {
 
   private drawGround(drops: readonly WevDropView[], hots: readonly WevHotView[], now: number) {
     const g = this.ground;
-    g.clear();
+    clearDrawn(g);
     const pulse = 0.5 + 0.5 * Math.sin(now / 260);
     for (const h of hots) {
       if (h.state === WEV_STATE.DONE || !h.rect) continue;
@@ -630,7 +635,7 @@ class WorldEventsSystem implements GameSystem {
   /** Flare glow + smoke column over landed crates while the flare burns (only near the camera). */
   private drawFlares(drops: readonly WevDropView[], now: number, dtMs: number, ctx: GameContext) {
     const f = this.flare;
-    f.clear();
+    clearDrawn(f);
     const cam = ctx.camera();
     const halfW = cam.width / (2 * cam.zoom) + 600;
     const halfH = cam.height / (2 * cam.zoom) + 900;

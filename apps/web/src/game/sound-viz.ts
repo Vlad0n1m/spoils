@@ -24,6 +24,7 @@ import {
   type RingIcon,
 } from "./sound-ring";
 import type { GameContext, GameSystem } from "./systems";
+import { clearDrawn } from "./gfx-clear";
 
 /** Outline under every arc so white footsteps stay readable on sand, concrete and snow. */
 const HALO = { color: 0x000000, alpha: 0.5, extra: 4 } as const;
@@ -164,7 +165,7 @@ export class SoundVizSystem implements GameSystem {
     const cam = c.camera();
     const R = ringRadius(cam.width, cam.height);
     const aim = c.aim();
-    g.clear();
+    clearDrawn(g);
     this.used = 0;
     for (const m of this.model.list) {
       const st = indicatorStyle(m, now, aim);
