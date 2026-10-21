@@ -6,7 +6,7 @@
 --   users.nickname_pick_until  an account made by a wallet sign-up got a generated nickname; until this time
 --                              it may pick its own once (POST /api/auth/wallet/nickname). NULL = no free pick.
 -- Additive and idempotent; names match the Drizzle schema, so `db:check` shows no diff afterwards.
---   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/042_wallet_login.sql
+--   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/web/migrations/043_wallet_login.sql
 
 begin;
 

@@ -246,7 +246,7 @@ docker compose logs -f web web2 cron
   | `GET /api/cron/spoils-price` | cron (Bearer `CRON_SECRET`), every minute (loot v2: the intent price guard's samples) |
   | `POST /api/trader/repair`, `GET`/`POST /api/trader/cosmetic` | registered players (loot v2: repair for CR, CR cosmetics) |
   | `GET /api/cron/integrity` | cron (Bearer `CRON_SECRET`), daily 03:00 UTC, up to 120 s (WP-13) |
-  | `POST /api/auth/wallet/nonce`, `POST /api/auth/wallet` | anyone not signed in to a registered account (wallet sign-in / sign-up, SIWS; per-IP limits; migration 042) |
+  | `POST /api/auth/wallet/nonce`, `POST /api/auth/wallet` | anyone not signed in to a registered account (wallet sign-in / sign-up, SIWS; per-IP limits; migration 043) |
   | `POST /api/auth/wallet/nickname` | registered players, once, within 24 h of a wallet sign-up |
   | `POST /api/integrity/device`, `POST /api/account/{logout-all,reauth,payout-dest}`, `GET /api/account/payout-dest`, `GET/POST /api/account/sanctions` | registered players (WP-13) |
   | `GET /api/admin/integrity[/flags,links,dossier,sanctions,payouts]`, `POST /api/admin/integrity/{flags,sanctions,sessions,replays,run}` | admins read; writes only `INTEGRITY_WRITERS` (WP-13) |
@@ -1422,7 +1422,7 @@ Colyseus и протокол не меняются; старая оболочк�
 пост в X — публичный oEmbed (`publish.twitter.com/oembed`) должен содержать код игрока (`SPOILS-XXXXXX`),
 id поста и автор X не могут повторяться между аккаунтами.
 
-### Вход: email, кошелёк Solana (SIWS), iDos (миграция 042)
+### Вход: email, кошелёк Solana (SIWS), iDos (миграция 043)
 
 Три способа войти в один аккаунт (`users`):
 
@@ -1464,7 +1464,7 @@ id поста и автор X не могут повторяться между 
 «Sign in with wallet» под email-кнопками и карточкой над формой на `/auth/login` и `/auth/register`. Внутри iDos
 кнопок кошелька нет.
 
-Выкатка: миграция `apps/web/migrations/042_wallet_login.sql` (расширяющая, идемпотентная) до веба; на сервере должен
+Выкатка: миграция `apps/web/migrations/043_wallet_login.sql` (расширяющая, идемпотентная) до веба; на сервере должен
 быть задан `SIWS_ALLOWED_HOSTS=spoils.gg` (уже нужен для привязки кошелька). Тесты:
 `TEST_DATABASE_URL=postgresql://localhost:5432/extract_test_walletauth apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/wallet/login.test.ts`
 и из `apps/web`: `../game-server/node_modules/.bin/tsx --test src/lib/wallet/login-routes.test.ts`. Скриншоты —

@@ -157,7 +157,7 @@ export const users = pgTable(
     // --- WP-8 --- (migration 035, HW §8.5): `First crossing` done and its bound evac flare granted (once a player).
     firstCrossingAt: timestamp("first_crossing_at", { withTimezone: true }),
     /**
-     * Wallet sign-up (lib/wallet/login.ts, migration 042): the account got a generated nickname and may pick
+     * Wallet sign-up (lib/wallet/login.ts, migration 043): the account got a generated nickname and may pick
      * its own once until this time (POST /api/auth/wallet/nickname). NULL = no free pick.
      */
     nicknamePickUntil: timestamp("nickname_pick_until", { withTimezone: true }),
@@ -254,7 +254,7 @@ export const walletLinkNonces = pgTable(
 );
 
 /**
- * Sign-In with Solana challenges of the wallet sign-in (lib/wallet/login.ts, migration 042): issued to
+ * Sign-In with Solana challenges of the wallet sign-in (lib/wallet/login.ts, migration 043): issued to
  * whoever asks (the signer may have no account yet), valid 10 minutes, single use (used_at is set by the
  * first verify attempt that carries it, whatever its outcome). Separate from wallet_link_nonces, so a link
  * signature can never be replayed as a sign-in. Rows an hour past expiry are pruned when new ones are issued.
