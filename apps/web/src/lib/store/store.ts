@@ -2,11 +2,11 @@
  * SPOILS store (Shop · Store; docs/SPOILS_ECONOMY_V2.md «Сделано: магазин»). The catalog and its USD
  * prices live in @extract/shared store.ts; this module quotes it in SPOILS at the live rate and starts
  * a purchase as a payment intent of the SPOILS rails (reason "store", ref `<product>.<request id>`,
- * default splits 50 % owner / 50 % season pool). The client then pays the intent (wallet, or the iDos
+ * default splits: all to the owner wallet since 21.10). The client then pays the intent (wallet, or the iDos
  * balance inside the iDos client) and the grant (./grant.ts) delivers once. No daily limits (Vlad).
  */
 import { sql } from "drizzle-orm";
-import { SHOP_GUARD, STORE, STORE_PRODUCTS, storeProduct, type StoreProduct } from "@extract/shared";
+import { SHOP_GUARD, STORE, STORE_PRODUCTS, kitPartsUsdCents, storeProduct, type StoreProduct } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { isUuid } from "../inventory/transition";
 import { createIntent, type CreateDeps, type IntentDto } from "../spoils-pay/ledger";
@@ -24,6 +24,8 @@ export interface StoreQuote {
   icon: string;
   tier: number | null;
   usdCents: number;
+  /** A starter pack: what its gear costs bought one by one (US cents), for "$1.75 separately"; null otherwise. */
+  partsUsdCents: number | null;
   /** Whole SPOILS at the live rate (rounded up to 1 000 like the payment); null without a price. */
   spoils: number | null;
   onSale: boolean;
@@ -65,6 +67,7 @@ export function quoteStoreProducts(usdPerSpoils: number | null, owned: ReadonlyS
     icon: p.icon,
     tier: p.tier ?? null,
     usdCents: p.usdCents,
+    partsUsdCents: kitPartsUsdCents(p),
     spoils: usdPerSpoils === null ? null : usdCentsToSpoils(p.usdCents, usdPerSpoils),
     onSale: p.onSale,
     items: (p.items ?? []).map((i) => ({ def: i.def, rarity: i.rarity })),

@@ -3,11 +3,9 @@ import { skewedTrades, tileCoEntries, type CoEntryPair, type SkewedTrade } from 
 import { INTEGRITY, guildSanctionAllowed, type GuildEvidence, type LinkSignal, type SanctionKind } from "@extract/shared";
 import type { AccountLinkEvidence } from "../../db/schema";
 import type { Db } from "../inventory/db";
-import type { SeasonInfo } from "../season/config";
 import { listFlags, type FlagDto } from "./flags";
 import { crowdedFunders, lateFundingPairs } from "./roots";
 import { replayDiskStatus, type DiskStatus } from "./replay-pins";
-import { faucetSummary, type FaucetSummary } from "../spoils-pay/faucet";
 import { sharedMarks } from "./signals";
 import { sisterPairs } from "./sisters";
 
@@ -285,23 +283,4 @@ async function flagsOfUsers(db: Pick<Db, "execute">, ids: readonly string[]): Pr
   const out: FlagDto[] = [];
   for (const id of ids.slice(0, 40)) out.push(...(await listFlags(db as Db, { status: "all", userId: id, limit: 20 })));
   return out;
-}
-
-export interface PayoutsDto {
-  faucet: FaucetSummary;
-  /** Z-6 flags: payout addresses set or changed after T−14 (payout held). */
-  held: FlagDto[];
-  destinations: { sol: number; idos: number; none: number };
-}
-
-export async function payoutsView(db: Db, season: Pick<SeasonInfo, "id">): Promise<PayoutsDto> {
-  const [faucet, held, d] = await Promise.all([
-    faucetSummary(db, season.id),
-    listFlags(db, { status: "all", rule: "Z-6", limit: 200 }),
-    db.execute<{ sol: number; idos: number; none: number }>(sql`
-      select count(*) filter (where payout_dest like 'sol:%')::int as sol, count(*) filter (where payout_dest like 'idos:%')::int as idos,
-        count(*) filter (where payout_dest is null and merged_into is null)::int as none
-      from users`),
-  ]);
-  return { faucet, held, destinations: { sol: Number(d.rows[0]?.sol ?? 0), idos: Number(d.rows[0]?.idos ?? 0), none: Number(d.rows[0]?.none ?? 0) } };
 }

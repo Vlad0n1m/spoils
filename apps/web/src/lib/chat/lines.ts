@@ -119,8 +119,6 @@ export interface ChatLineDto {
   mine?: true;
   /** Server badge by role (HW §11.3): STAFF. */
   staff?: true;
-  /** Season pass holder (✓). */
-  verified?: true;
   /** The line @mentions the viewer. */
   mention?: true;
   /** A feed line's kind. */
@@ -138,7 +136,6 @@ export function lineDto(l: RingLine, v: Viewer): ChatLineDto | null {
   const dto: ChatLineDto = { id: l.id, rev: l.rev, kind: l.kind, nick: l.nick, tag: l.tag, text: l.body, at: l.at };
   if (mine) dto.mine = true;
   if (l.meta?.staff === true) dto.staff = true;
-  if (l.meta?.verified === true) dto.verified = true;
   if (l.kind === "feed" && typeof l.meta?.feed === "string") dto.feed = l.meta.feed as FeedKind;
   if (l.mentions?.includes(me) && !mine) dto.mention = true;
   if (l.state === "hidden") {

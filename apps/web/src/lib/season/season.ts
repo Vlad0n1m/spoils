@@ -1,18 +1,12 @@
 /**
- * The season page and the lobby's Season tab (GET /api/season, GET /api/season/me): season info, the
- * live prize pool (lib/spoils-pay seasonPool), the guild leaderboard (board.ts, v1 engine) and the
- * caller's standing. The v1 board itself is GET /api/season/board (board.ts boardDto).
+ * The guild leaderboard page and the lobby's Season tab (GET /api/season, GET /api/season/me): season info,
+ * the guild leaderboard (board.ts, v1 engine) and the caller's standing. The v1 board itself is
+ * GET /api/season/board (board.ts boardDto). No prizes, no pool (pivot 21.10): points only rank guilds.
  */
 import { GUILD, SEASON, SEASON_RULES, XP } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { membershipOf } from "../guild/guild";
-import { seasonPool } from "../spoils-pay/ledger";
-import { payWallets } from "../spoils-pay/config";
-import { poolTotal } from "./pool-balance";
-import { poolSpendPct } from "./format";
-import { spoilsSpot } from "../spoils-pay/spot-price";
 import { seasonDays, seasonNow, seasonOpen, type SeasonInfo } from "./config";
-import { passStatus } from "./verified";
 import { guildSeasonStanding, seasonLeaderboard } from "./board";
 import { sharedSeasonBoard } from "./views";
 import type { SeasonInfoDto, SeasonMeDto, SeasonPublicDto } from "./types";
@@ -39,12 +33,8 @@ export function seasonRulesDto(s?: Pick<SeasonInfo, "startsAt" | "endsAt" | "pre
     pvp: r.PVP_POINTS[1],
     pvpKillerDaily: r.PVP.KILLER_DAILY,
     pvpGuildMinHours: r.PVP.VICTIM_GUILD_MIN_AGE_MS / HOUR_MS,
-    verifiedDaily: r.VERIFIED_DAILY,
-    verifiedTenureHours: r.VERIFIED_TENURE_MS / HOUR_MS,
-    passUsdCents: SEASON.PASS_USD_CENTS,
     seasonDays: s ? seasonDays(s) : r.LENGTH_DAYS,
-    guildUsdCents: GUILD.CREATE_USD_CENTS,
-    poolSpendPct: poolSpendPct(),
+    guildCr: GUILD.CREATE_CR,
   };
 }
 
@@ -58,17 +48,11 @@ export interface SeasonReadOpts {
 
 export async function seasonPublic(db: Db, me: string | null, now: number, seasonIn?: SeasonInfo, opts: SeasonReadOpts = {}): Promise<SeasonPublicDto> {
   const season = seasonIn ?? (await seasonNow(db, now));
-  const wallet = payWallets()?.pool ?? null;
   const ranked = opts.memo ? await sharedSeasonBoard(db, season, now) : undefined;
-  const [pool, board, price] = await Promise.all([
-    seasonPool(db, season.id),
-    seasonLeaderboard(db, season, me, SEASON.LEADERBOARD_SIZE, now, ranked),
-    spoilsSpot.get().catch(() => null),
-  ]);
+  const board = await seasonLeaderboard(db, season, me, SEASON.LEADERBOARD_SIZE, now, ranked);
   return {
     serverTime: now,
     season: seasonInfoDto(season, now),
-    pool: { total: await poolTotal(pool, wallet), usdPerSpoils: price?.usd ?? null, wallet },
     leaderboard: board.rows,
     mine: board.mine,
     rules: seasonRulesDto(season),
@@ -77,7 +61,6 @@ export async function seasonPublic(db: Db, me: string | null, now: number, seaso
 
 export async function seasonMe(db: Db, me: string, now: number, seasonIn?: SeasonInfo, opts: SeasonReadOpts = {}): Promise<SeasonMeDto> {
   const season = seasonIn ?? (await seasonNow(db, now));
-  const pass = await passStatus(db, me, season.id);
   const m = await membershipOf(db, me);
   let guild: SeasonMeDto["guild"] = null;
   let myPoints = 0;
@@ -95,7 +78,6 @@ export async function seasonMe(db: Db, me: string, now: number, seasonIn?: Seaso
       points: st.points,
       week: {
         points: st.weekPoints,
-        bonus: st.weekBonus,
         counted: st.weekCounted,
         knee: SEASON_RULES.KNEE_K,
         resetsAt: st.weekEnd,
@@ -106,7 +88,6 @@ export async function seasonMe(db: Db, me: string, now: number, seasonIn?: Seaso
   return {
     serverTime: now,
     season: seasonInfoDto(season, now),
-    pass: { has: pass.has, since: pass.since, usdCents: SEASON.PASS_USD_CENTS },
     guild,
     myPoints,
   };

@@ -3,36 +3,24 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import {
-  S1,
-  cosmeticPlacesLabel,
-  lootPointsLabel,
-  minRaidLabel,
-  prizePlaceShareLabel,
-  prizeSplitLabel,
-  prizeTopLabel,
-  topPlacesLabel,
-} from "@extract/shared";
-import { countdownParts, spendShareHeading, spoilsText } from "@/lib/season/format";
+import { lootPointsLabel, minRaidLabel } from "@extract/shared";
+import { countdownParts } from "@/lib/season/format";
 import type { BoardDto, SeasonPublicDto } from "@/lib/season/types";
 import { panelHref } from "@/lib/lobby/panels";
 import { usePageVisible } from "@/lib/lobby/use-world";
-import { SEASON_SEED, seedTxUrl } from "@/lib/season/seed";
-import { SeasonWhatIf } from "@/components/season/season-what-if";
 import { PreseasonNote } from "@/components/season/preseason-note";
 import { GuildBoard } from "@/components/season/guild-board";
 import { DailyStandings } from "@/components/season/daily-standings";
 
 /**
- * Everything live on /season: the hero countdown (ticks every second; hidden without an end), the
- * prize pool in SPOILS and dollars, the podium shares, refreshed from GET /api/season every 20 s while the browser
- * tab is visible (and at once when it turns visible again — phones: no poll in a background tab); the
- * guild board v1 (components/season/guild-board.tsx, GS §6.1: Season | This week | Last week, the prize
- * column, what counted and what did not; its own poll of GET /api/season/board), the daily standings and
- * the public journals (server-rendered, `journals`). While the preseason runs (GS §1) the hero says so and
- * carries the preseason banner. Numbers of the rules come from the rules book's builders (prizeSplitLabel,
- * prizeTopLabel, cosmeticPlacesLabel, …) or the season DTO, never typed here (ui-numbers.test.ts).
- * Look: the SPOILS toon language (black outlines, hard shadows, lime), staged big.
+ * Everything live on /season, the plain guild leaderboard (pivot 21.10: no prizes, no pool, no pass): the hero with
+ * the season and its countdown (ticks every second; hidden without an end), refreshed from GET /api/season every 20 s
+ * while the browser tab is visible (and at once when it turns visible again — phones: no poll in a background tab);
+ * the guild board v1 (components/season/guild-board.tsx, GS §6.1: Season | This week | Last week, what counted and
+ * what did not; its own poll of GET /api/season/board), how guilds score, the daily standings and the public journals
+ * (server-rendered, `journals`). While the preseason runs (GS §1) the hero carries the preseason banner. Numbers of
+ * the rules come from the rules book's builders (lootPointsLabel, minRaidLabel) or the season DTO, never typed here
+ * (ui-numbers.test.ts). Look: the SPOILS toon language (black outlines, hard shadows, lime).
  */
 export function SeasonLive({
   initial,
@@ -80,24 +68,13 @@ export function SeasonLive({
 
   const s = data.season;
   const left = s.endsAt !== null ? s.endsAt - now : null;
-  const poolSpoils = Number(data.pool.total) || 0;
-  const usd = data.pool.usdPerSpoils !== null ? poolSpoils * data.pool.usdPerSpoils : null;
-  const passUsd = data.rules.passUsdCents / 100;
-  /** "Season 1" of "Season 1 — Founders" (the preseason promotes Season 1). */
-  const short = s.preseason ? S1.NAME : (s.name.split("—")[0] ?? s.name).trim();
 
   return (
     <main>
-      <Hero name={s.name} endsAt={s.endsAt} left={left} poolSpoils={poolSpoils} usd={usd} preseason={s.preseason} days={data.rules.seasonDays} />
-      <Ticker days={data.rules.seasonDays} name={s.preseason ? `${S1.NAME} — ${S1.TITLE}` : s.name} />
-      <PoolBlock poolSpoils={poolSpoils} usd={usd} wallet={data.pool.wallet} poolPct={data.rules.poolSpendPct} />
-      <section className="mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">
-        <SeasonWhatIf passUsd={passUsd} poolUsd={usd} poolPct={data.rules.poolSpendPct} prizeTop={prizeTopLabel("guilds").toLowerCase()} />
-      </section>
-      <Podium usd={usd} poolSpoils={poolSpoils} />
-      <HowItWorks passUsd={passUsd} rules={data.rules} />
+      <Hero name={s.name} endsAt={s.endsAt} left={left} preseason={s.preseason} days={data.rules.seasonDays} />
       <Board initial={board} signedIn={data.mine !== null} />
-      <section aria-labelledby="journals" className="mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">
+      <HowItWorks rules={data.rules} />
+      <section aria-labelledby="journals" className="mx-auto w-full max-w-6xl px-4 py-20 md:px-8 md:py-28">
         <SectionTitle kicker="Transparency">
           <span id="journals">
             Everything is <span className="text-zooa-lime">public</span>
@@ -109,15 +86,11 @@ export function SeasonLive({
         {journals && <div className="mt-5">{journals}</div>}
         {economy && <div className="mt-5">{economy}</div>}
       </section>
-      <FinalCta passUsd={passUsd} name={short} />
     </main>
   );
 }
 
 /* ------------------------------------------------------------------ pieces */
-
-const fmtUsd = (v: number) =>
-  v >= 1000 ? `$${Math.round(v).toLocaleString("en-US")}` : v >= 1 ? `$${v.toFixed(2)}` : v > 0 ? `$${v.toFixed(4)}` : "$0";
 
 function Kicker({ children, className }: { children: React.ReactNode; className?: string }) {
   return <p className={clsx("font-body text-xs font-extrabold uppercase leading-relaxed tracking-wider text-white/70 md:text-[13px]", className)}>{children}</p>;
@@ -132,114 +105,60 @@ function SectionTitle({ kicker, children }: { kicker: string; children: React.Re
   );
 }
 
-function Medal({ kind, className }: { kind: "gold" | "silver" | "bronze"; className?: string }) {
-  return (
-    // eslint-disable-next-line @next/next/no-img-element -- static art on a black ground, blended into the page
-    <img
-      src={`/season/medal-${kind}.jpg`}
-      alt={`${kind} Founders medal`}
-      draggable={false}
-      className={clsx("season-medal pointer-events-none select-none", className)}
-    />
-  );
-}
-
-function Hero({
-  name,
-  endsAt,
-  left,
-  poolSpoils,
-  usd,
-  preseason,
-  days,
-}: {
-  name: string;
-  endsAt: number | null;
-  left: number | null;
-  poolSpoils: number;
-  usd: number | null;
-  preseason: boolean;
-  /** Season length in days (rules.seasonDays). */
-  days: number;
-}) {
-  const [first, ...rest] = name.split("—").map((x) => x.trim());
-  const title2 = rest.join(" — ") || "Founders";
+function Hero({ name, endsAt, left, preseason, days }: { name: string; endsAt: number | null; left: number | null; preseason: boolean; days: number }) {
   const cd = left !== null ? countdownParts(left) : null;
   return (
-    <section className="relative isolate flex min-h-[calc(100dvh-64px)] flex-col overflow-hidden border-b-[3px] border-black">
+    <section className="relative isolate flex flex-col overflow-hidden border-b-[3px] border-black">
       <video className="absolute inset-0 -z-20 h-full w-full scale-110 object-cover blur-[6px] motion-reduce:hidden" autoPlay muted loop playsInline poster="/landing/hero-poster.jpg" aria-hidden>
         <source src="/landing/hero-loop.webm" type="video/webm" />
         <source src="/landing/hero-loop.mp4" type="video/mp4" />
       </video>
       <div className="absolute inset-0 -z-20 hidden bg-cover bg-center motion-reduce:block" style={{ backgroundImage: "url(/landing/hero-poster.jpg)" }} aria-hidden />
-      <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_60%_55%_at_72%_45%,rgba(204,255,0,0.16)_0%,transparent_60%),linear-gradient(180deg,rgba(11,15,20,0.55)_0%,rgba(11,15,20,0.82)_60%,#0b0f14_100%)]" aria-hidden />
-      <div className="season-grain absolute inset-0 -z-10 opacity-[0.07]" aria-hidden />
+      <div className="absolute inset-0 -z-10 bg-[linear-gradient(180deg,rgba(11,15,20,0.6)_0%,rgba(11,15,20,0.85)_60%,#0b0f14_100%)]" aria-hidden />
 
       <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 pt-6 md:px-8">
-        <Kicker>{`Guild season · ${days} days`}</Kicker>
+        <Kicker>{`${name} · ${days} days`}</Kicker>
         <Kicker className="text-right">{endsAt ? `Ends ${new Date(endsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}` : "Live now"}</Kicker>
       </div>
 
-      <div className="mx-auto grid w-full max-w-6xl flex-1 items-center gap-6 px-4 py-10 md:grid-cols-[1.15fr_0.85fr] md:px-8">
-        <div className="relative z-10">
-          <p className="toon-chip inline-flex items-center gap-2 px-3 py-1 font-body text-xs font-extrabold uppercase tracking-wider text-zooa-lime">
-            <span className="season-live-dot h-2 w-2 rounded-full bg-zooa-lime" /> {preseason ? "Preseason is live" : "Season is live"}
-          </p>
-          <h1 className="mt-5 font-display leading-[0.9] tracking-wide">
-            <span className="toon-text block text-[clamp(3.2rem,9vw,7.5rem)] text-white">{first}</span>
-            <span className="toon-text season-tilt mt-2 block text-[clamp(4rem,13vw,11rem)] text-zooa-lime drop-shadow-[0_8px_0_#000] md:mt-4">{title2}</span>
-          </h1>
-          <p className="font-body mt-6 max-w-md text-base leading-relaxed text-white/80 md:text-lg">
-            {days} days. Guilds only. The {prizeTopLabel().toLowerCase()} split a prize pool that grows with every SPOILS spent in the game — and every eligible verified member of those guilds walks away with a Founders NFT.
-          </p>
-          {preseason && <PreseasonNote size="lg" className="mt-5 max-w-md" />}
-        </div>
-        <div className="relative mx-auto aspect-square w-[min(78vw,460px)]">
-          <div className="absolute inset-[12%] rounded-full bg-zooa-lime/25 blur-3xl" aria-hidden />
-          <Medal kind="silver" className="season-float-b absolute left-0 top-[46%] w-[40%] opacity-90" />
-          <Medal kind="bronze" className="season-float-c absolute right-[6%] top-[56%] w-[32%] opacity-90" />
-          <Medal kind="gold" className="season-float-a absolute left-[14%] top-[2%] w-[72%]" />
-        </div>
-      </div>
-
-      <div className="border-t-[3px] border-black bg-black/45 backdrop-blur-sm">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:flex-row md:items-center md:justify-between md:px-8">
-          <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
-            {cd && left! > 0 ? (
-              <div aria-live="off">
-                <Kicker>Ends in</Kicker>
-                <div className="mt-1 flex gap-1.5">
-                  {[
-                    [cd.d, "d"],
-                    [cd.h, "h"],
-                    [cd.m, "m"],
-                    [cd.s, "s"],
-                  ].map(([v, u]) => (
-                    <span key={u as string} className="toon-chip flex min-w-[3.2rem] items-baseline justify-center gap-0.5 px-2 py-1 font-display text-2xl tabular-nums">
-                      {String(v).padStart(2, "0")}
-                      <span className="text-xs text-white/50">{u}</span>
-                    </span>
-                  ))}
-                </div>
+      <div className="mx-auto w-full max-w-6xl px-4 py-12 md:px-8 md:py-16">
+        <h1 className="font-display leading-[0.9] tracking-wide">
+          <span className="toon-text block text-[clamp(3rem,9vw,7rem)] text-white">Guild</span>
+          <span className="toon-text mt-2 block text-[clamp(3.4rem,11vw,8.5rem)] text-zooa-lime drop-shadow-[0_8px_0_#000]">leaderboard</span>
+        </h1>
+        <p className="font-body mt-6 max-w-xl text-base leading-relaxed text-white/80 md:text-lg">
+          Every raid of every member feeds the guild: extracts, boss kills, raids on rival guilds and resource events for the guild base. The board shows who
+          runs the world this season.
+        </p>
+        {preseason && <PreseasonNote size="lg" className="mt-5 max-w-xl" />}
+        <div className="mt-8 flex flex-wrap items-center gap-x-8 gap-y-4">
+          {cd && left! > 0 ? (
+            <div aria-live="off">
+              <Kicker>Season ends in</Kicker>
+              <div className="mt-1 flex gap-1.5">
+                {[
+                  [cd.d, "d"],
+                  [cd.h, "h"],
+                  [cd.m, "m"],
+                  [cd.s, "s"],
+                ].map(([v, u]) => (
+                  <span key={u as string} className="toon-chip flex min-w-[3.2rem] items-baseline justify-center gap-0.5 px-2 py-1 font-display text-2xl tabular-nums">
+                    {String(v).padStart(2, "0")}
+                    <span className="text-xs text-white/50">{u}</span>
+                  </span>
+                ))}
               </div>
-            ) : cd ? (
-              <p className="font-display text-2xl">Season ended</p>
-            ) : null}
-            <div>
-              <Kicker>Prize pool</Kicker>
-              <p className="mt-1 font-display text-3xl tabular-nums text-zooa-lime">
-                {spoilsText(poolSpoils)} <span className="text-base text-white/70">SPOILS</span>
-                {usd !== null && <span className="ml-2 font-body text-base text-white/60">≈ {fmtUsd(usd)}</span>}
-              </p>
             </div>
-          </div>
+          ) : cd ? (
+            <p className="font-display text-2xl">Season ended</p>
+          ) : null}
           <div className="flex flex-wrap gap-3">
-            <Link href={panelHref({ panel: "guild", tab: "season" })} className="toon-btn min-h-12 font-display text-lg">
-              <span className="optical-center">Get the pass</span>
-            </Link>
-            <Link href={panelHref({ panel: "guild", tab: "guild" })} className="toon-btn-ghost min-h-12 font-display text-lg">
+            <Link href={panelHref({ panel: "guild", tab: "guild" })} className="toon-btn min-h-12 font-display text-lg">
               <span className="optical-center">Find a guild</span>
             </Link>
+            <Link href="/play" className="toon-btn-ghost min-h-12 font-display text-lg">
+              <span className="optical-center">Play now</span>
+            </Link>
           </div>
         </div>
       </div>
@@ -247,123 +166,26 @@ function Hero({
   );
 }
 
-function Ticker({ days, name }: { days: number; name: string }) {
-  const items = [name, "Prize pool is live", `${prizeTopLabel("guilds")} split the pool`, prizeSplitLabel(), "Gold · Silver · Bronze NFT", "Guilds only", `${days} days`];
-  const row = items.map((t, i) => (
-    <span key={i} className="mx-6 inline-flex items-center gap-6">
-      {t}
-      <span className="text-black/50">✦</span>
-    </span>
-  ));
+function Board({ initial, signedIn }: { initial: BoardDto | null; signedIn: boolean }) {
   return (
-    <div className="season-ticker-wrap -rotate-1 border-y-[3px] border-black bg-zooa-lime py-3 font-display text-xl uppercase tracking-wide text-black md:text-2xl" aria-hidden>
-      <div className="season-ticker flex w-max whitespace-nowrap">
-        <div>{row}</div>
-        <div>{row}</div>
-      </div>
-    </div>
-  );
-}
-
-function PoolBlock({ poolSpoils, usd, wallet, poolPct }: { poolSpoils: number; usd: number | null; wallet: string | null; poolPct: number }) {
-  return (
-    <section className="mx-auto w-full max-w-6xl px-4 py-20 md:px-8 md:py-28">
-      <div className="toon-panel relative overflow-hidden bg-[#141a24] p-6 md:p-12">
-        <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-zooa-lime/15 blur-3xl" aria-hidden />
-        <Kicker>
-          <span className="season-live-dot mr-2 inline-block h-2 w-2 rounded-full bg-red-500 align-middle" />
-          Prize pool · live
-        </Kicker>
-        <p className="toon-text mt-4 break-all font-display text-[clamp(3rem,11vw,8rem)] leading-none tabular-nums text-zooa-lime">{spoilsText(poolSpoils)}</p>
-        <p className="mt-2 font-display text-2xl text-white md:text-3xl">
-          SPOILS {usd !== null && <span className="text-white/60">≈ {fmtUsd(usd)}</span>}
-        </p>
-        <SeedNote />
-        <div className="mt-8 grid gap-4 md:grid-cols-3">
-          {[
-            [spendShareHeading(poolPct), `Guilds, season passes, the store, market fees: ${poolPct}% of every SPOILS spent in the game lands here.`],
-            ["Grows all season", `The more the server plays and spends, the bigger the pool the ${prizeTopLabel().toLowerCase()} split on the last day.`],
-            ["On chain, in the open", "The pool is a public Solana wallet. Check it any time — nobody has to trust a number on a page."],
-          ].map(([h, t]) => (
-            <div key={h} className="rounded-2xl border-[3px] border-black bg-black/30 p-4">
-              <p className="font-display text-xl text-white">{h}</p>
-              <p className="font-body mt-1 text-sm leading-relaxed text-white/70">{t}</p>
-            </div>
-          ))}
-        </div>
-        {wallet && (
-          <a
-            href={`https://solscan.io/account/${wallet}`}
-            target="_blank"
-            rel="noreferrer"
-            className="toon-chip mt-6 inline-flex max-w-full items-center gap-2 px-4 py-2 font-body text-sm font-bold text-white/85 hover:text-zooa-lime"
-          >
-            <span className="truncate">Pool wallet {wallet.slice(0, 6)}…{wallet.slice(-4)}</span> <span aria-hidden>↗</span>
-          </a>
-        )}
-      </div>
-    </section>
-  );
-}
-
-/** "The dev seeded the first 1,000,000 SPOILS", linking to the transaction. */
-export function SeedNote({ className }: { className?: string }) {
-  return (
-    <a
-      href={seedTxUrl()}
-      target="_blank"
-      rel="noreferrer"
-      className={clsx("mt-4 inline-flex max-w-full items-center gap-2 rounded-full border-[3px] border-black bg-zooa-lime px-4 py-1.5 font-display text-base text-black shadow-[0_3px_0_#000] transition-transform hover:-translate-y-0.5 md:text-lg", className)}
-    >
-      <span aria-hidden>🚀</span>
-      <span className="truncate">The dev seeded the first {SEASON_SEED.spoils.toLocaleString("en-US")} SPOILS</span>
-      <span className="shrink-0 font-body text-xs font-bold text-black/60">tx ↗</span>
-    </a>
-  );
-}
-
-function Podium({ usd, poolSpoils }: { usd: number | null; poolSpoils: number }) {
-  // The prize places (SEASON_RULES.PRIZE.POOL_BPS) on a podium: second, first, third.
-  const places = [
-    { place: 2, kind: "silver" as const, label: "Silver", lift: "md:mt-16", color: "text-zinc-200" },
-    { place: 1, kind: "gold" as const, label: "Gold", lift: "", color: "text-amber-300" },
-    { place: 3, kind: "bronze" as const, label: "Bronze", lift: "md:mt-24", color: "text-orange-300" },
-  ].map((p) => ({ ...p, share: prizePlaceShareLabel(p.place), pct: parseFloat(prizePlaceShareLabel(p.place)) || 0 }));
-  return (
-    <section className="relative mx-auto w-full max-w-6xl px-4 pb-20 md:px-8 md:pb-28">
-      <SectionTitle kicker="Prizes">
-        {prizeTopLabel()} take <span className="text-zooa-lime">everything</span>
+    <section aria-labelledby="board" className="mx-auto w-full max-w-6xl px-4 py-16 md:px-8 md:py-24">
+      <SectionTitle kicker="Leaderboard · updates live">
+        <span id="board">
+          Who&apos;s on <span className="text-zooa-lime">top</span>
+        </span>
       </SectionTitle>
-      <div className="grid gap-5 md:grid-cols-3 md:items-start">
-        {places.map((p) => (
-          <div key={p.place} className={clsx("toon-panel group relative bg-[#141a24] p-5 text-center transition-transform duration-200 hover:-translate-y-1", p.lift, p.place === 1 && "order-first md:order-none ring-4 ring-zooa-lime/40")}>
-            <span className="toon-chip absolute left-4 top-4 px-3 py-1 font-display text-lg">#{p.place}</span>
-            <Medal kind={p.kind} className="mx-auto w-[70%] transition-transform duration-300 group-hover:-rotate-6 group-hover:scale-105" />
-            <p className={clsx("toon-text font-display text-7xl leading-none", p.color)}>{p.share}</p>
-            <p className="font-body mt-1 text-sm text-white/70">
-              of the pool{usd !== null && poolSpoils > 0 ? ` · ≈ ${fmtUsd((usd * p.pct) / 100)} now` : ""}
-            </p>
-            <p className="font-display mt-4 text-xl">{p.label} Founders NFT</p>
-            <p className="font-body text-sm text-white/70">for every eligible verified member</p>
-          </div>
-        ))}
-      </div>
-      <div className="toon-panel mt-5 flex flex-col items-center justify-between gap-2 bg-[#141a24] px-6 py-4 text-center md:flex-row md:text-left">
-        <p className="font-display text-2xl">
-          Places <span className="text-zooa-lime">{cosmeticPlacesLabel(true)}</span>
-        </p>
-        <p className="font-body text-white/75">{`Season cosmetics for every eligible member. Finish in the ${topPlacesLabel()} and it shows forever.`}</p>
-      </div>
+      <GuildBoard variant="page" initial={initial} signedIn={signedIn} />
+      <p className="font-body mt-3 text-xs text-white/55">Tap a guild to see what counted and what did not.</p>
     </section>
   );
 }
 
-function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDto["rules"] }) {
+function HowItWorks({ rules }: { rules: SeasonPublicDto["rules"] }) {
+  const cr = `${rules.guildCr.toLocaleString("en-US")} CR`;
   const steps = [
-    { n: "01", h: "Join or found a guild", t: `Only guilds compete. Found one for $${rules.guildUsdCents / 100} in SPOILS or join a crew that is already climbing.` },
-    { n: "02", h: "Get the season pass", t: `$${passUsd} in SPOILS makes you verified ✓ — eligible for the pool and the NFT. Guildmasters see who is verified when they recruit.` },
-    { n: "03", h: "Raid and score", t: "Every raid of every member feeds the guild. Extract, kill bosses, hunt rival guilds." },
-    { n: "04", h: "Take the pool", t: `After ${rules.seasonDays} days the ${prizeTopLabel().toLowerCase()} split the pool ${prizeSplitLabel()}. Inside a guild it goes by personal contribution.` },
+    { n: "01", h: "Join or found a guild", t: `Only guilds are ranked. Found one for ${cr} in game credits or join a crew that is already climbing.` },
+    { n: "02", h: "Raid and score", t: "Every raid of every member feeds the guild. Extract, kill bosses, hunt rival guilds, haul resources to the base." },
+    { n: "03", h: "Climb the board", t: `The season runs ${rules.seasonDays} days. The guild's best weeks make its season score.` },
   ];
   const points = [
     [`${rules.extract}–${rules.extractMax}`, `Extract (${minRaidLabel()})`, `${lootPointsLabel()}, more for depth`],
@@ -373,15 +195,14 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
       "Raider of another guild",
       `counts when you extract · PvP anti-farm rules apply · their guild ${rules.pvpGuildMinHours} h+ old · each raider once a day · up to ${rules.pvpKillerDaily} a day`,
     ],
-    [`+${rules.verifiedDaily}`, "Per verified member", `who plays a raid of ${rules.raidMinMinutes}+ min that day`],
   ];
   return (
-    <section className="border-y-[3px] border-black bg-[#10151d] py-20 md:py-28">
+    <section id="how" className="scroll-mt-24 border-y-[3px] border-black bg-[#10151d] py-20 md:py-28">
       <div className="mx-auto w-full max-w-6xl px-4 md:px-8">
         <SectionTitle kicker="How it works">
-          Four steps to the <span className="text-zooa-lime">pool</span>
+          How guilds <span className="text-zooa-lime">score</span>
         </SectionTitle>
-        <ol className="grid gap-5 md:grid-cols-4">
+        <ol className="grid gap-5 md:grid-cols-3">
           {steps.map((s) => (
             <li key={s.n} className="toon-panel relative bg-[#141a24] p-5">
               <p className="toon-text font-display text-6xl leading-none text-zooa-lime">{s.n}</p>
@@ -392,7 +213,7 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
         </ol>
         <div className="mt-12">
           <Kicker>Season points</Kicker>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
             {points.map(([v, h, t]) => (
               <div key={h} className="rounded-2xl border-[3px] border-black bg-black/30 p-4">
                 <p className="font-display text-4xl tabular-nums text-zooa-lime">{v}</p>
@@ -403,63 +224,9 @@ function HowItWorks({ passUsd, rules }: { passUsd: number; rules: SeasonPublicDt
           </div>
           <p className="font-body mt-4 text-sm text-white/60">
             A guild&apos;s first {rules.weekKnee.toLocaleString("en-US")} points of a week count in full, the rest at {rules.weekKneePct}% (the week resets Monday, midnight UTC) —
-            nobody runs away in two days, no guild is stuck at a cap, and the race stays open all {rules.seasonDays} days.
+            nobody runs away in two days, no guild is stuck at a cap, and the race stays open all {rules.seasonDays} days. Farming or exploits void a guild&apos;s points.
           </p>
         </div>
-      </div>
-    </section>
-  );
-}
-
-function Board({ initial, signedIn }: { initial: BoardDto | null; signedIn: boolean }) {
-  return (
-    <section aria-labelledby="board" className="mx-auto w-full max-w-6xl px-4 py-20 md:px-8 md:py-28">
-      <SectionTitle kicker="Leaderboard · updates live">
-        <span id="board">
-          Who&apos;s <span className="text-zooa-lime">winning</span>
-        </span>
-      </SectionTitle>
-      <GuildBoard variant="page" initial={initial} signedIn={signedIn} />
-      <p className="font-body mt-3 text-xs text-white/55">✓ = verified members (season pass holders): only they receive prizes. Tap a guild to see what counted and what did not.</p>
-      <div className="mt-6 flex flex-wrap gap-3">
-        <Link href={panelHref({ panel: "guild", tab: "guild" })} className="toon-btn min-h-12 font-display text-lg">
-          <span className="optical-center">Start a guild</span>
-        </Link>
-        <Link href="/season/rules" className="toon-btn-ghost min-h-12 font-display text-lg">
-          <span className="optical-center">How points work</span>
-        </Link>
-      </div>
-    </section>
-  );
-}
-
-function FinalCta({ passUsd, name }: { passUsd: number; name: string }) {
-  return (
-    <section className="relative overflow-hidden border-t-[3px] border-black bg-zooa-lime py-20 text-black md:py-28">
-      <div className="season-float-a pointer-events-none absolute -right-10 top-8 hidden h-72 w-72 items-center justify-center rounded-full border-[4px] border-black bg-[#0b0f14] shadow-[0_8px_0_#000] md:right-16 md:flex lg:h-80 lg:w-80" aria-hidden>
-        <Medal kind="gold" className="w-[88%]" />
-      </div>
-      <div className="relative mx-auto w-full max-w-6xl px-4 md:px-8">
-        <p className="font-body text-xs font-extrabold uppercase tracking-wider text-black/65 md:text-sm">Founders are made once</p>
-        <h2 className="mt-4 max-w-3xl font-display text-5xl leading-[0.95] md:text-7xl">
-          {name} NFTs are never minted again.
-        </h2>
-        <p className="font-body mt-5 max-w-xl text-lg text-black/75">{`Grab the $${passUsd} pass, get your guild in the ${prizeTopLabel().toLowerCase()}, and own the proof forever.`}</p>
-        <div className="mt-8 flex flex-wrap gap-3">
-          <Link href={panelHref({ panel: "guild", tab: "season" })} className="toon-btn-ghost min-h-14 font-display text-xl">
-            <span className="optical-center">Get the season pass</span>
-          </Link>
-          <Link href="/play" className="inline-flex min-h-14 items-center justify-center rounded-2xl border-[3px] border-black bg-[#141a24] px-6 font-display text-xl text-white shadow-[0_5px_0_#000] transition-transform active:translate-y-[3px] active:shadow-[0_2px_0_#000]">
-            <span className="optical-center">Play now</span>
-          </Link>
-        </div>
-        <p className="font-body mt-10 max-w-3xl text-xs leading-relaxed text-black/60">
-          Prizes go only to verified members of the winning guilds who pass the prize check (time in the guild, activity in the season, no sanctions, one prize per person); a guild&apos;s share is split by each member&apos;s personal contribution after their pass. The top is checked by hand before the payout (raids and replays) — farming or exploits void a guild&apos;s points. Pass and pool are in SPOILS on Solana. Paid entry and prizes follow the{" "}
-          <Link href="/season/rules#official" className="font-bold underline underline-offset-4">
-            Official Season Rules
-          </Link>
-          .
-        </p>
       </div>
     </section>
   );

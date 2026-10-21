@@ -13,7 +13,6 @@ import { rationDefOf } from "./item-defs.js";
 import type { AmmoType } from "./items.js";
 import { RES_EVENTS, RES_EVENT_KINDS, RESOURCE_KEYS, RESOURCE_NAME, type ResourceKey } from "./resource-events.js";
 import { SEASON_RULES, type MembershipSpan } from "./season-rules.js";
-import { SHOP_GUARD } from "./tile-loot.js";
 import { fmtThousands } from "./world-rules.js";
 
 const MIN = 60_000;
@@ -204,9 +203,9 @@ export function disbandScheduledLabel(): string {
   return `Disbanding is scheduled in ${BASE.DISBAND_DELAY_MS / HOUR} h. Any officer can cancel.`;
 }
 
-/** Board row (GS §6.1, M-1): members of the BASE.SEATS seats and the verified ones: "Members 18/20 · ✓ 9". */
-export function membersLabel(members: number, verified: number): string {
-  return `Members ${fmtThousands(members)}/${BASE.SEATS} · ✓ ${fmtThousands(verified)}`;
+/** Board row (GS §6.1, M-1): members of the BASE.SEATS seats: "Members 18/20". */
+export function membersLabel(members: number): string {
+  return `Members ${fmtThousands(members)}/${BASE.SEATS}`;
 }
 
 // ---------------------------------------------------------------- BP arithmetic
@@ -782,11 +781,6 @@ export function tenureMs(spans: readonly MembershipSpan[], guildId: string, from
 }
 
 // ---------------------------------------------------------------- guild texts with a rule number (guild-panel.tsx)
-
-/** Create box: the order holds the name and tag while the SPOILS intent lives (SHOP_GUARD.INTENT.TTL_MS). */
-export function createHoldLabel(): string {
-  return `The name and tag are held for you for ${SHOP_GUARD.INTENT.TTL_MS / MIN} minutes while you pay.`;
-}
 
 /** Leave button hint (GUILD.LEAVE_COOLDOWN_MS): "You can join another guild 12 hours after leaving". */
 export function leaveCooldownLabel(): string {

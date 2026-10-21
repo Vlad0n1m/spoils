@@ -1,13 +1,16 @@
 /**
- * Rules book, guild season (docs/GUILD_SEASON_RULES.md §1–§3, §5, §7): every number of the season
- * points and prizes and the deciding functions — extract, donate, trophy, boss, PvP and verified
- * points, the weekly knee, the season score, the strict guild order, score / prize holders, prize
- * eligibility (Z-1…Z-7) and the prize split. The web (lib/season), the board, the `You` checklist
- * and /season/rules import these; no number is written in the UI by hand (ui-numbers.test.ts).
+ * Rules book, guild season (docs/GUILD_SEASON_RULES.md §1–§3, §5): every number of the season points and
+ * the deciding functions — extract, donate, trophy, boss and PvP points, the weekly knee, the season
+ * score, the strict guild order, score holders. The web (lib/season) and the board import these; no
+ * number is written in the UI by hand (ui-numbers.test.ts).
+ *
+ * Pivot 21.10 (knowledge «Решения Влада»): the season only ranks guilds — the season pass, the verified
+ * bonus (P-8), the prize pool, the NFTs, the prize right (Z-1…Z-8), the split, the review and the payouts
+ * are gone with their numbers and functions. P-8's zero reasons and its row cap stay for the journal's
+ * old `verified_daily` rows.
  *
  * Fractional points (×0.5 multipliers, boss share, trophies) are summed per row and rounded down
- * once on the row. Money is in token base units (bigint) and is always rounded down; what cannot be
- * paid goes to the next season pool as explicit lines.
+ * once on the row.
  *
  * WP-11 moved the v0 copies of season.ts here (the web engine is apps/web lib/season/{award,board,
  * week-close}.ts); `extractPoints` is exported from the package root under its own name (and the WP-2
@@ -17,7 +20,7 @@ import { XP } from "./economy.js";
 import { itemDef } from "./item-defs.js";
 import { RES_EVENTS, OIL, eventCapMax, eventCapUnits, tierEventBpMax, type ResAcq, type ResEventKind } from "./resource-events.js";
 import { rvCents } from "./tile-loot.js";
-import { SERVER, fmtMonthDay, fmtOrdinal, fmtPct, fmtThousands, gateKitCents, type DeepTier, type TileTier } from "./world-rules.js";
+import { SERVER, fmtPct, fmtThousands, gateKitCents, type DeepTier, type TileTier } from "./world-rules.js";
 
 /** Bump on any change of a season rule (with a public changelog line once frozen). */
 export const SEASON_RULES_V = "1.0-draft";
@@ -26,9 +29,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-/** Season pool to the top 3 guilds: 50 / 30 / 20 % (Vlad) — one place per entry. */
-const POOL_BPS = [5_000, 3_000, 2_000] as const;
-/** "Top 10" (SEASON_RULES.TOP_PLACES): the last place with a season reward. */
+/** "Top 10" (SEASON_RULES.TOP_PLACES): the places whose roster rules are stricter (GS §5.3–§5.7). */
 const TOP_PLACES = 10;
 
 export const SEASON_RULES = {
@@ -38,7 +39,7 @@ export const SEASON_RULES = {
   /** Weeks count from starts_at: week = floor((at − starts_at) / 7 d) + 1; 15 weeks, the 15th lasts 2 days. */
   WEEK_DAYS: 7,
   WEEKS: 15,
-  /** Roster lock (T−21), wallet deadline (T−14), re-auth for guild actions from T−30. */
+  /** Roster lock (T−21), the old payout-address deadline (T−14, Z-6 records only), re-auth for guild actions from T−30. */
   ROSTER_LOCK_DAYS: 21,
   WALLET_LOCK_DAYS: 14,
   REAUTH_FROM_DAYS: 30,
@@ -46,15 +47,10 @@ export const SEASON_RULES = {
   REAUTH_FRESH_MS: 10 * MIN,
   /** Donations count until the end of the extract week + this (and after T). */
   DONATE_GRACE_MS: 24 * HOUR,
-  /** Provisional at T+5 d, 72 h for appeals, Final and payout at T+8 d. */
+  /** Provisional standings at T+5 d, Final (the board frozen) at T+8 d; a sanction may be appealed within 72 h. */
   REVIEW_DAYS: 5,
   APPEAL_MS: 72 * HOUR,
   FINAL_DAYS: 8,
-  /**
-   * GS §7.4 p. 4: a guild's score mix is compared with the median of the week's top 20 — ranked before any admin hold
-   * or void (§8.7: a voided member does not give up the place).
-   */
-  REVIEW_MEDIAN_TOP: 20,
   /** Cron season-week-close runs at the week end + 24 h 10 min. */
   WEEK_CLOSE_AFTER_MS: 24 * HOUR + 10 * MIN,
   // ---- §2 sources
@@ -107,9 +103,11 @@ export const SEASON_RULES = {
     KILLER_DAILY: 10,
     PAIR_DAILY: 10,
   },
-  /** P-8: +5 per UTC day per verified member with a ≥ 8 min session; ≤ 20 per guild per day; tenure ≥ 24 h. */
+  /**
+   * P-8 (removed 21.10 with the season pass): the verified daily bonus was +5 per UTC day with a 24 h tenure. No new
+   * row is written; the numbers stay for the old rows' cap and zero-reason label.
+   */
   VERIFIED_DAILY: 5,
-  VERIFIED_DAILY_MAX: 20,
   VERIFIED_TENURE_MS: 24 * HOUR,
   /**
    * P-10: row ceilings — extract EXTRACT.MAX (a row is one exit), boss 4 × 60 and PvP 10 × 20 per
@@ -129,10 +127,9 @@ export const SEASON_RULES = {
   BEST_WEEKS: 10,
   // (A legit victim guild for P-7 — 1 000 non-PvP points in 7 days — is PVP.LEGIT_MIN_POINTS / LEGIT_WINDOW_DAYS.)
   /**
-   * "Top 10" of GS §5.3, §5.4, §5.7, §7.4, §8.5: the places with a season reward (prizes 1–3,
-   * cosmetics 4–10). After T−21 their kicks, leader transfers and disbands run BASE.TOP10_ACTION_DELAY_MS
-   * late; a guild ever placed in it does not disband before Final; its members do not merge accounts
-   * from T−21 to the payout; the review checks it (REVIEW_CHECKS) and pins its replays.
+   * "Top 10" of GS §5.3, §5.4, §5.7, §8.5: after T−21 their kicks, leader transfers and disbands run
+   * BASE.TOP10_ACTION_DELAY_MS late; a guild ever placed in it does not disband before Final; its members do not
+   * merge accounts from T−21 to Final; their weekly replays stay pinned.
    */
   TOP_PLACES,
   // ---- §6 board
@@ -140,30 +137,12 @@ export const SEASON_RULES = {
   BOARD: { TOP: 100, CACHE_MS: 60_000, API_MEMO_MS: 30_000, TOP_CONTRIBUTORS_PUBLIC: 5, HONOR_PLACES: 3, HONOR_DAYS: 7, APPEAL_MAX_CHARS: 1_000 },
   /** Territory (phase 3, prestige only): weekly weight by tier. */
   TERRITORY_WEIGHT: { 1: 0, 2: 1, 3: 2, 4: 3 } as Readonly<Record<TileTier, number>>,
-  // ---- §7 prizes
-  PRIZE: {
-    /** Season pool to the top 3 guilds: 50 / 30 / 20 % (Vlad). */
-    POOL_BPS,
-    /** NFT of the place for every recipient (Vlad 14.10). */
-    NFT: ["gold", "silver", "bronze"],
-    /** Places 4–10 (after the prize places, up to TOP_PLACES): season cosmetics to recipients by the same Z list. */
-    COSMETIC_PLACES: [POOL_BPS.length + 1, TOP_PLACES],
-    /** Cap per person = max(25 %, 1/n) of S_g (Vlad: default). */
-    CAP_SHARE: 0.25,
-    /** Unclaimed payouts go to the next pool after this; an NFT waits this long for a wallet, then `returned`. */
-    UNCLAIMED_DAYS: 30,
-    NFT_WALLET_WAIT_DAYS: 30,
-  },
-  /** Z-3: tenure ≥ 14 days in the guild; level ≥ 10; ≥ 10 sessions of ≥ 8 min this season, ≥ 5 of them extracts. */
-  Z: { TENURE_DAYS: 14, MIN_LEVEL: 10, MIN_SESSIONS: 10, MIN_EXTRACTS: 5 },
   /**
-   * Z-9 sister guilds (GS §7.2), any one is enough: ≥ 15 % of the sessions of either guild in squads
-   * mixed with the other; ≥ 3 account pairs across them with `handoff` (§8.3); ≥ 1 shared wallet
-   * funding root (`wallet_root`). At the review only the better placed of the two keeps its prize.
+   * Z-9 sister guilds (GS §8, the admin dossier), any one is enough: ≥ 15 % of the sessions of either guild in squads
+   * mixed with the other; ≥ 3 account pairs across them with `handoff` (§8.3); ≥ 1 shared wallet funding root
+   * (`wallet_root`). An integrity hint only since the prizes went (21.10).
    */
   Z9: { MIXED_SQUAD_SHARE: 0.15, HANDOFF_PAIRS: 3, WALLET_ROOTS: 1 },
-  /** Board text of the pass window (Z-1). */
-  PASS_SHARE_NOTE: "Your prize share counts points from the day you get the pass.",
 } as const;
 
 export type PointSource = "extract" | "donate" | "trophy" | "boss" | "pvp" | "verified_daily";
@@ -599,16 +578,6 @@ export function pvpCounts(i: PvpKillInput): PointsResult {
   return { raw, points: raw, reason: null };
 }
 
-/** P-8: the verified daily bonus of one member for one UTC day. */
-export function verifiedDaily(i: { session8m: boolean; passAtEntry: boolean; tenureMsAtEntry: number; guildVerifiedToday: number }): PointsResult {
-  const raw = SEASON_RULES.VERIFIED_DAILY;
-  if (!i.session8m) return { raw, points: 0, reason: "short_session" };
-  if (!i.passAtEntry) return { raw, points: 0, reason: "verified_no_pass" };
-  if (!(i.tenureMsAtEntry >= SEASON_RULES.VERIFIED_TENURE_MS)) return { raw, points: 0, reason: "verified_tenure" };
-  if (cnt(i.guildVerifiedToday) >= SEASON_RULES.VERIFIED_DAILY_MAX) return { raw, points: 0, reason: "verified_guild_max" };
-  return { raw, points: raw, reason: null };
-}
-
 /**
  * P-10: ceiling of one row; a row above it is written with 0 and an alert. donate / trophy: the
  * event cap × w × DONATE_PTS_PER_BP of THAT event (`kind`; `cap` — its world_events.cap, else the
@@ -718,54 +687,6 @@ export function seasonScore(weeks: readonly number[]): number {
   return [...weeks].map(cnt).sort((a, b) => b - a).slice(0, SEASON_RULES.BEST_WEEKS).reduce((s, v) => s + v, 0);
 }
 
-/**
- * Contribution P_u of a member to the guild prize, in milli-points (integer, deterministic):
- * Σ_w c(u, g, w) × W(g, w) / S(g, w) over rows with at ≥ pass_at (the caller passes those c).
- */
-export function contributionMilli(weeks: ReadonlyArray<{ c: number; s: number; w: number }>): number {
-  let p = 0;
-  for (const wk of weeks) {
-    const s = cnt(wk.s);
-    if (s === 0) continue;
-    p += Math.floor((cnt(wk.c) * cnt(wk.w) * 1000) / s);
-  }
-  return p;
-}
-
-/** One counted point row of a member for the prize contribution (season_points). */
-export interface ContributionRow {
-  /** Row time (the Z-1 pass filter compares it with pass_at). */
-  at: number;
-  /** Counted points of the row (compensations negative). */
-  points: number;
-  /** Season week the row counts in (a donation counts in its extract week, P-4 p. 4). */
-  week: number;
-  /**
-   * A compensating row (`voids_id`, §8.7): the time of the row it voids. The pass filter reads it
-   * instead of `at` — a P-11 / P-12 / review cut written after pass_at for points earned before it
-   * must not take P away for points that never were in P.
-   */
-  voidsAt?: number | null;
-}
-
-/**
- * P_u of a member in milli-points from their rows in guild g (GS §7.3, Z-1): only rows with
- * at ≥ pass_at count (a compensating row by the time of the row it voids, `voidsAt`) — a late pass
- * gives the NFT, but the SPOILS share only from points after it;
- * c(u, g, w) is summed per week and weighted by W / S of g that week (contributionMilli). No pass — 0.
- */
-export function prizeContributionMilli(rows: readonly ContributionRow[], passAt: number | null, guildWeeks: Readonly<Record<number, { s: number; w: number }>>): number {
-  if (passAt === null) return 0;
-  const byWeek = new Map<number, number>();
-  for (const r of rows) if ((r.voidsAt ?? r.at) >= passAt) byWeek.set(r.week, (byWeek.get(r.week) ?? 0) + fin(r.points));
-  const weeks: Array<{ c: number; s: number; w: number }> = [];
-  for (const [week, c] of [...byWeek].sort((a, b) => a[0] - b[0])) {
-    const g = guildWeeks[week];
-    if (g) weeks.push({ c, s: g.s, w: g.w });
-  }
-  return contributionMilli(weeks);
-}
-
 /** A guild on the board (P-15). */
 export interface GuildStanding {
   guildId: string;
@@ -812,7 +733,7 @@ export function tieStep(a: GuildStanding, b: GuildStanding): TieStep | null {
   return "guild_id";
 }
 
-// ---------------------------------------------------------------- §5.5 score and prize holders
+// ---------------------------------------------------------------- §5.5 score holders
 
 /** How a membership ended: left (own will, account deletion, merge), kicked (incl. recruit term), disbanded. */
 export type MemberEnd = "left" | "kicked" | "disbanded";
@@ -829,7 +750,7 @@ export interface MembershipSpan {
  * Holder of g at t by the LATEST membership in g that began by t: open at t — a member; ended by a
  * kick — a holder until the user joins another guild (by t); ended by leaving or a disband — not a
  * holder. An earlier kick does not survive a later return and voluntary leave (M-4: the leaver's
- * points leave the score and the prize right goes).
+ * points leave the score).
  */
 function holderAt(spans: readonly MembershipSpan[], guildId: string, t: number): boolean {
   let last: MembershipSpan | null = null;
@@ -853,13 +774,6 @@ export function isScoreHolder(spans: readonly MembershipSpan[], guildId: string,
   return holderAt(spans, guildId, at < lockAt ? at : lockAt);
 }
 
-/** M-8 prize holder: a score holder who did not leave g of their own will (a kick keeps the right). */
-export function isPrizeHolder(spans: readonly MembershipSpan[], guildId: string, at: number, lockAt: number): boolean {
-  if (at < lockAt) return holderAt(spans, guildId, at);
-  if (!holderAt(spans, guildId, lockAt)) return false;
-  return !spans.some((s) => s.guildId === guildId && s.end === "left" && s.endedAt !== null && s.endedAt >= lockAt && s.endedAt <= at);
-}
-
 function byUser(spans: readonly MembershipSpan[]): Map<string, MembershipSpan[]> {
   const m = new Map<string, MembershipSpan[]>();
   for (const s of spans) {
@@ -875,172 +789,15 @@ export function scoreHolders(spans: readonly MembershipSpan[], guildId: string, 
   return [...byUser(spans)].filter(([, s]) => isScoreHolder(s, guildId, at, lockAt)).map(([u]) => u).sort();
 }
 
-/** Prize holders of guild g at `at` (sorted user ids). */
-export function prizeHolders(spans: readonly MembershipSpan[], guildId: string, at: number, lockAt: number): string[] {
-  return [...byUser(spans)].filter(([, s]) => isPrizeHolder(s, guildId, at, lockAt)).map(([u]) => u).sort();
-}
+// ---------------------------------------------------------------- §8.4 sanctions, Z-9 sister guilds
 
-// ---------------------------------------------------------------- §7.1 prize eligibility
-
+/** `no_prize` exists only on sanctions issued before the 21.10 pivot (the season prizes are gone). */
 export type SanctionKind =
   | "warn" | "strike" | "chat_hide" | "chat_mute" | "chat_shadow" | "chat_ban" | "name_reset" | "reports_ignored"
   | "no_points" | "no_prize" | "ban";
 export const SANCTION_KINDS: readonly SanctionKind[] = [
   "warn", "strike", "chat_hide", "chat_mute", "chat_shadow", "chat_ban", "name_reset", "reports_ignored", "no_points", "no_prize", "ban",
 ];
-/** Sanctions that remove the prize right (Z-5). */
-export const PRIZE_BLOCKING_SANCTIONS: readonly SanctionKind[] = ["no_prize", "ban"];
-
-export type PrizeCheckKey = "pass" | "roster" | "tenure" | "level" | "sessions" | "extracts" | "sanctions" | "staff" | "wallet" | "one_prize";
-export interface PrizeCheck {
-  key: PrizeCheckKey;
-  rule: "Z-1" | "Z-2" | "Z-3" | "Z-5" | "Z-6" | "Z-7";
-  ok: boolean;
-  have: number | string | boolean | null;
-  need: number | string | boolean | null;
-}
-
-export interface PrizeEligibilityInput {
-  userId: string;
-  seasonStartsAt: number;
-  /** Pass purchase time (preseason pass: the S1 start); null = no pass. */
-  passAt: number | null;
-  /** isPrizeHolder at the season end (Z-2: in the T−21 roster or kicked from it, did not leave). */
-  prizeHolder: boolean;
-  /** The account's single season claim is with another guild (season_claims). */
-  claimElsewhere?: boolean;
-  /** Days in the guild this season (kicks and returns add up). */
-  tenureDays: number;
-  level: number;
-  /** Sessions ≥ 8 min this season and extracts among them. */
-  sessions: number;
-  extracts: number;
-  sanctions: readonly SanctionKind[];
-  staff: boolean;
-  /** When a payout destination was linked: a Solana wallet (NFT and SPOILS) or an iDos account (SPOILS only). */
-  solanaWalletAt: number | null;
-  idosAccountAt: number | null;
-  /** Own contribution and pass time, and those of directly linked accounts (Z-7). */
-  p: number;
-  linked: readonly LinkedPrizeAccount[];
-}
-
-/** A directly linked account (GS §8.2) as Z-7 sees it. */
-export interface LinkedPrizeAccount {
-  userId: string;
-  p: number;
-  passAt: number | null;
-  /**
-   * The linked account holds the prize right itself: it passes Z-1…Z-5 in its own guild and no
-   * account linked to IT outranks it and holds the right. Only such an account takes the right
-   * away — an alt without a pass, sanctioned, off a top-3 roster or itself outranked does not block
-   * the real candidate (links are not transitive, GS §8.2). prizeEligibleLinked resolves it for a batch.
-   */
-  eligible: boolean;
-}
-
-export interface PrizeEligibility {
-  /**
-   * Holds the prize right — the NFT of the place (top 3) or the season cosmetics (4–10): Z-1 pass,
-   * Z-2 roster, Z-3 tenure and activity, Z-5 sanctions and staff, Z-7 one person one prize.
-   */
-  ok: boolean;
-  /** Also gets a SPOILS share (top 3): the right plus a payout destination by T−14 (Z-6). */
-  spoils: boolean;
-  /** A Solana wallet is linked by T−14: the NFT mints right away (else it waits NFT_WALLET_WAIT_DAYS for one). */
-  nftWallet: boolean;
-  checks: PrizeCheck[];
-}
-
-/** Checks that decide the prize right; Z-6 (the payout destination) decides only the SPOILS share. */
-const RIGHT_CHECKS: ReadonlySet<PrizeCheckKey> = new Set(["pass", "roster", "tenure", "level", "sessions", "extracts", "sanctions", "staff", "one_prize"]);
-
-/**
- * The prize right and the SPOILS share of a candidate (Vlad 14.10: the NFT goes to every verified
- * member of a top-3 guild who passes the anti-abuse check — pass, roster, tenure, activity, no
- * sanctions, one person one prize; SPOILS split among them by contribution). Z-6 — a Solana wallet
- * or an iDos account by T−14 — is not an anti-abuse check: without it the member keeps the right and
- * the NFT (it waits NFT_WALLET_WAIT_DAYS for a wallet; a wallet linked after T−14 is `held` for the
- * manual check, §8.8) but gets no SPOILS share (`spoils = false`, HEX_WORLD_PLAN §5 p. 76). No
- * contribution threshold (Z-4 removed) and no recipient limit (Z-8 removed); a late pass still gives
- * the NFT (its SPOILS share counts points after pass_at only).
- */
-export function prizeEligible(i: PrizeEligibilityInput): PrizeEligibility {
-  const z = SEASON_RULES.Z;
-  const s = seasonSchedule(i.seasonStartsAt);
-  const passOk = i.passAt !== null && i.passAt < s.endsAt;
-  const walletAt = [i.solanaWalletAt, i.idosAccountAt].filter((v): v is number => v !== null).sort((a, b) => a - b)[0] ?? null;
-  const walletOk = walletAt !== null && walletAt <= s.walletLockAt;
-  const blocked = i.sanctions.filter((k) => PRIZE_BLOCKING_SANCTIONS.includes(k));
-  // Z-7: among directly linked accounts that hold the right (Z-1…Z-5) only the one with the largest P
-  // (tie: the earlier pass, then the smaller user id) holds it.
-  const better = i.linked.find((o) => o.eligible && o.userId !== i.userId && outranks(o, i));
-  const checks: PrizeCheck[] = [
-    { key: "pass", rule: "Z-1", ok: passOk, have: i.passAt !== null, need: true },
-    { key: "roster", rule: "Z-2", ok: i.prizeHolder && !i.claimElsewhere, have: i.prizeHolder, need: true },
-    { key: "tenure", rule: "Z-3", ok: i.tenureDays >= z.TENURE_DAYS, have: Math.floor(fin(i.tenureDays)), need: z.TENURE_DAYS },
-    { key: "level", rule: "Z-3", ok: i.level >= z.MIN_LEVEL, have: cnt(i.level), need: z.MIN_LEVEL },
-    { key: "sessions", rule: "Z-3", ok: i.sessions >= z.MIN_SESSIONS, have: cnt(i.sessions), need: z.MIN_SESSIONS },
-    { key: "extracts", rule: "Z-3", ok: i.extracts >= z.MIN_EXTRACTS, have: cnt(i.extracts), need: z.MIN_EXTRACTS },
-    { key: "sanctions", rule: "Z-5", ok: blocked.length === 0, have: blocked.join(",") || null, need: null },
-    { key: "staff", rule: "Z-5", ok: !i.staff, have: i.staff, need: false },
-    { key: "wallet", rule: "Z-6", ok: walletOk, have: walletAt, need: s.walletLockAt },
-    { key: "one_prize", rule: "Z-7", ok: !better, have: better ? better.userId : null, need: null },
-  ];
-  const ok = checks.every((c) => c.ok || !RIGHT_CHECKS.has(c.key));
-  return {
-    ok,
-    spoils: ok && walletOk,
-    nftWallet: i.solanaWalletAt !== null && i.solanaWalletAt <= s.walletLockAt,
-    checks,
-  };
-}
-
-/** Z-7 order of two linked accounts: larger P, then the earlier pass (no pass is last), then the smaller user id. */
-function outranks(a: { userId: string; p: number; passAt: number | null }, b: { userId: string; p: number; passAt: number | null }): boolean {
-  if (a.p !== b.p) return a.p > b.p;
-  const pa = a.passAt ?? Infinity;
-  const pb = b.passAt ?? Infinity;
-  if (pa !== pb) return pa < pb;
-  return a.userId < b.userId;
-}
-
-/**
- * prizeEligible for a batch (every candidate of the top-3 guilds at once). Z-1…Z-5 first; then Z-7
- * greedily in the Z-7 order (larger P, earlier pass, smaller id): a candidate holds the right unless
- * a directly linked account already holds it. Links are pairs, not components (GS §8.2): with links
- * A–B and B–C only, A and C both hold the right when A outranks B. A linked account outside the
- * batch blocks with the `eligible` flag the caller gave, if it outranks. Result by user id.
- */
-export function prizeEligibleLinked(inputs: readonly PrizeEligibilityInput[]): Map<string, PrizeEligibility> {
-  const byId = new Map(inputs.map((i) => [i.userId, i] as const));
-  // A link is a pair (GS §8.2): when only one side of a pair in the batch lists it, both still see
-  // it — else the account that does not list its linked one would keep a second prize.
-  const links = new Map<string, Map<string, LinkedPrizeAccount>>(inputs.map((i) => [i.userId, new Map()] as const));
-  for (const i of inputs) {
-    for (const o of i.linked) {
-      if (o.userId === i.userId) continue;
-      links.get(i.userId)!.set(o.userId, o);
-      const back = links.get(o.userId);
-      if (back && !back.has(i.userId)) back.set(i.userId, { userId: i.userId, p: i.p, passAt: i.passAt, eligible: false });
-    }
-  }
-  const linkedOf = (u: string): LinkedPrizeAccount[] => [...links.get(u)!.values()];
-  const baseOk = new Set(inputs.filter((i) => prizeEligible({ ...i, linked: [] }).ok).map((i) => i.userId));
-  const order = inputs.filter((i) => baseOk.has(i.userId)).sort((a, b) => (outranks(a, b) ? -1 : outranks(b, a) ? 1 : 0));
-  const holds = new Set<string>();
-  const view = (o: LinkedPrizeAccount): LinkedPrizeAccount => {
-    const b = byId.get(o.userId);
-    return b ? { userId: b.userId, p: b.p, passAt: b.passAt, eligible: holds.has(b.userId) } : o;
-  };
-  for (const c of order) {
-    if (!linkedOf(c.userId).some((o) => view(o).eligible && outranks(view(o), c))) holds.add(c.userId);
-  }
-  const out = new Map<string, PrizeEligibility>();
-  for (const i of inputs) out.set(i.userId, prizeEligible({ ...i, linked: linkedOf(i.userId).map(view) }));
-  return out;
-}
-
 /** Z-9: are two guilds sisters (any one condition of SEASON_RULES.Z9)? `mixedSquadShare` — the larger of the two guilds' shares. */
 export function sisterGuilds(i: { mixedSquadShare: number; handoffPairs: number; sharedWalletRoots: number }): boolean {
   const z = SEASON_RULES.Z9;
@@ -1048,10 +805,8 @@ export function sisterGuilds(i: { mixedSquadShare: number; handoffPairs: number;
 }
 
 /**
- * Z-9 at the review: guilds removed from the prizes (`Removed: rule Z-9`). `ranked` — guild ids in
- * board order (compareGuilds), `pairs` — sister pairs confirmed at the review. Pairs, like Z-7: a
- * guild is removed when one of its sisters stands above it (removed or not — the lower guild of a
- * pair never takes a prize while the pair holds), so in A–B–C only the best of each pair keeps it.
+ * Z-9 of the admin dossier: of each confirmed sister pair the lower placed guild (`ranked` — guild ids in board
+ * order, compareGuilds). Pairs, not components: in A–B–C only the best of each pair stays unmarked.
  */
 export function sisterRemoved(ranked: readonly string[], pairs: ReadonlyArray<readonly [string, string]>): Set<string> {
   const pos = new Map(ranked.map((g, k) => [g, k] as const));
@@ -1065,143 +820,15 @@ export function sisterRemoved(ranked: readonly string[], pairs: ReadonlyArray<re
   return out;
 }
 
-// ---------------------------------------------------------------- §7.3 prize split
-
-export interface PrizeShare {
-  userId: string;
-  /** SPOILS base units. */
-  amount: bigint;
-  /** Cut by the per-person cap. */
-  capped: boolean;
-  /** Every recipient of a top-3 place gets the NFT, even with P = 0 or without a payout destination. */
-  nft: boolean;
-  /** Takes part in the SPOILS split; false — NFT only (no payout destination by T−14, Z-6). */
-  spoils: boolean;
-}
-
-export interface PrizeSplit {
-  place: 1 | 2 | 3;
-  /** S_g = fund × POOL_BPS[place] / 10 000. */
-  sg: bigint;
-  /** max(25 %, 1/n) of S_g. */
-  capAmount: bigint;
-  shares: PrizeShare[];
-  /** Everything not paid, by reason (each a public manifest line to the next season pool). */
-  unallocated: { capCut: bigint; leftAfterLock: bigint; noRecipients: bigint; noPoints: bigint; rounding: bigint; total: bigint };
-}
-
-/**
- * GS §7.3: share_u = S_g × P_u / (Σ P recipients + Σ P of those who left after T−21), capped at
- * max(25 %, 1/n) of S_g; amounts round down in base units. Cap cuts, shares of leavers after the
- * lock, a place without recipients and rounding go to the next pool as separate lines; the sum paid
- * never exceeds S_g. `p` are integers (contributionMilli). `recipients` — prizeEligible `spoils`;
- * `nftOnly` — the right without a payout destination (Z-6): an NFT share with 0 SPOILS, outside the
- * split (not in n, not in Σ P).
- */
-export function prizeSplit(i: {
-  fund: bigint;
-  place: 1 | 2 | 3;
-  recipients: ReadonlyArray<{ userId: string; p: number }>;
-  leftAfterLock?: ReadonlyArray<{ userId: string; p: number }>;
-  nftOnly?: ReadonlyArray<{ userId: string }>;
-}): PrizeSplit {
-  // One person, one line: a user listed twice (a join that duplicated a row, a leaver who is also a
-  // recipient) would be paid twice or counted twice in Σ P — refuse the manifest instead.
-  const seen = new Set<string>();
-  for (const r of [...i.recipients, ...(i.leftAfterLock ?? []), ...(i.nftOnly ?? [])]) {
-    if (seen.has(r.userId)) throw new Error(`prizeSplit: user ${r.userId} is listed more than once`);
-    seen.add(r.userId);
-  }
-  const pr = SEASON_RULES.PRIZE;
-  const fund = i.fund > 0n ? i.fund : 0n;
-  const sg = (fund * BigInt(pr.POOL_BPS[i.place - 1]!)) / 10_000n;
-  const n = i.recipients.length;
-  const un = { capCut: 0n, leftAfterLock: 0n, noRecipients: 0n, noPoints: 0n, rounding: 0n, total: 0n };
-  const big = (p: number): bigint => BigInt(cnt(p));
-  const nftOnly: PrizeShare[] = (i.nftOnly ?? []).map((r) => ({ userId: r.userId, amount: 0n, capped: false, nft: true, spoils: false }));
-  if (n === 0) {
-    un.noRecipients = sg;
-    un.total = sg;
-    return { place: i.place, sg, capAmount: 0n, shares: nftOnly, unallocated: un };
-  }
-  const capBps = BigInt(Math.round(pr.CAP_SHARE * 10_000));
-  const capA = (sg * capBps) / 10_000n;
-  const capB = sg / BigInt(n);
-  const capAmount = capA > capB ? capA : capB;
-  const left = i.leftAfterLock ?? [];
-  const denom = [...i.recipients, ...left].reduce((s, r) => s + big(r.p), 0n);
-  const shares: PrizeShare[] = [];
-  let paid = 0n;
-  if (denom === 0n) {
-    for (const r of i.recipients) shares.push({ userId: r.userId, amount: 0n, capped: false, nft: true, spoils: true });
-    un.noPoints = sg;
-    un.total = sg;
-    return { place: i.place, sg, capAmount, shares: [...shares, ...nftOnly], unallocated: un };
-  }
-  for (const r of i.recipients) {
-    const raw = (sg * big(r.p)) / denom;
-    const amount = raw > capAmount ? capAmount : raw;
-    if (raw > capAmount) un.capCut += raw - capAmount;
-    shares.push({ userId: r.userId, amount, capped: raw > capAmount, nft: true, spoils: true });
-    paid += amount;
-  }
-  for (const r of left) un.leftAfterLock += (sg * big(r.p)) / denom;
-  un.total = sg - paid;
-  un.rounding = un.total - un.capCut - un.leftAfterLock;
-  return { place: i.place, sg, capAmount, shares: [...shares, ...nftOnly], unallocated: un };
-}
-
-// ---------------------------------------------------------------- §7.4 review, §7.5 payouts
-
-/** season_payouts.kind (GS §7.5): unique (season_id, user_id, kind). */
-export type PayoutKind = "spoils" | "nft" | "cosmetic";
-export const PAYOUT_KINDS: readonly PayoutKind[] = ["spoils", "nft", "cosmetic"];
-/** season_payouts.status (GS §7.5). */
-export type PayoutStatus = "draft" | "approved" | "sent" | "held" | "returned";
-export const PAYOUT_STATUSES: readonly PayoutStatus[] = ["draft", "approved", "sent", "held", "returned"];
-
-export type ReviewCheckKey =
-  | "flags" | "eligibility" | "links" | "score_mix" | "pvp" | "resources" | "replays" | "bot_telemetry" | "membership" | "payout";
-/**
- * GS §7.4 review checklist in the document's order (item n = index + 1), for every guild of the top
- * TOP_PLACES: the prize places check all of them, the cosmetic places only those with `cosmetic`
- * (items 1, 3, 4, 6, 9). Marks go to admin_audit.
- */
-export const REVIEW_CHECKS: ReadonlyArray<{ key: ReviewCheckKey; cosmetic: boolean }> = [
-  { key: "flags", cosmetic: true },
-  { key: "eligibility", cosmetic: false },
-  { key: "links", cosmetic: true },
-  { key: "score_mix", cosmetic: true },
-  { key: "pvp", cosmetic: false },
-  { key: "resources", cosmetic: true },
-  { key: "replays", cosmetic: false },
-  { key: "bot_telemetry", cosmetic: false },
-  { key: "membership", cosmetic: true },
-  { key: "payout", cosmetic: false },
-];
-
-/** Review checks a guild at board place `place` gets (none outside the top TOP_PLACES). */
-export function reviewChecksFor(place: number): ReviewCheckKey[] {
-  const p = Math.floor(place);
-  if (!(p >= 1) || p > SEASON_RULES.TOP_PLACES) return [];
-  const prize = p <= SEASON_RULES.PRIZE.POOL_BPS.length;
-  return REVIEW_CHECKS.filter((c) => prize || c.cosmetic).map((c) => c.key);
-}
-
 // ---------------------------------------------------------------- §1, §5, §6 UI labels (numbers from the rules)
 
 /**
- * Preseason plate (GS §1) on /season, the Season tab and the pass window: "Preseason — points reset
- * when the hex world launches; Season 1 runs 100 days from launch. Your pass stays valid for Season 1."
+ * Preseason plate (GS §1) on /season and the Season tab: "Preseason — points reset when the hex world
+ * launches; Season 1 runs 100 days from launch."
  * `season` — the season's name from the `seasons` row.
  */
 export function preseasonBannerLabel(season: string): string {
-  return `Preseason — points reset when the hex world launches; ${season} runs ${SEASON_RULES.LENGTH_DAYS} days from launch. Your pass stays valid for ${season}.`;
-}
-
-/** Board header prize split (GS §6.1) from PRIZE.POOL_BPS: "Prize: 1st 50% · 2nd 30% · 3rd 20%". */
-export function prizePoolLabel(): string {
-  return `Prize: ${SEASON_RULES.PRIZE.POOL_BPS.map((bps, k) => `${fmtOrdinal(k + 1)} ${fmtPct(bps / 10_000)}`).join(" · ")}`;
+  return `Preseason — points reset when the hex world launches; ${season} runs ${SEASON_RULES.LENGTH_DAYS} days from launch.`;
 }
 
 /** Board column of the season score (GS §6.1, P-14): "Season (best 10 of 15)". */
@@ -1229,85 +856,19 @@ export function weeklyAccountLimitLabel(points: number): string {
   return `Weekly account limit ${fmtThousands(points)}/${fmtThousands(SEASON_RULES.ACCOUNT_WEEK_MAX)}`;
 }
 
-/** `You` block (GS §6.3): "Your share: 7.4% of the guild prize (if the season ended now)" — a share of S_g, one decimal. */
-export function prizeShareLabel(share: number): string {
-  const pct = Math.round(Math.max(0, fin(share)) * 1000) / 10;
-  return `Your share: ${pct}% of the guild prize (if the season ended now)`;
-}
-
 /**
  * Leave confirmation (GS §5.2, M-4): before the roster lock "Your 1,240 points leave [ABC]'s score",
- * after it "Roster is locked: your points stay in [ABC]'s score, but you lose your prize share".
+ * after it "Roster is locked: your points stay in [ABC]'s score".
  */
 export function leaveGuildLabel(i: { tag: string; points: number; rosterLocked: boolean }): string {
   return i.rosterLocked
-    ? `Roster is locked: your points stay in [${i.tag}]'s score, but you lose your prize share`
+    ? `Roster is locked: your points stay in [${i.tag}]'s score`
     : `Your ${fmtThousands(i.points)} points leave [${i.tag}]'s score`;
 }
 
-/** Item of the prize checklist (GS §6.3) from a prizeEligible check: "✓ Season Pass", "✓ 18/14 days in guild", "✗ 7/10 raids", "✗ Link a wallet by Jan 8". */
-export function prizeCheckLabel(c: PrizeCheck): string {
-  const mark = c.ok ? "✓" : "✗";
-  const ratio = (): string => `${c.have ?? 0}/${c.need ?? 0}`;
-  switch (c.key) {
-    case "pass":
-      return `${mark} ${c.ok ? "Season Pass" : "Get the Season Pass"}`;
-    case "roster":
-      return `${mark} ${c.ok ? "On the prize roster" : "Not on the prize roster"}`;
-    case "tenure":
-      return `${mark} ${ratio()} days in guild`;
-    case "level":
-      return `${mark} Level ${ratio()}`;
-    case "sessions":
-      return `${mark} ${ratio()} raids`;
-    case "extracts":
-      return `${mark} ${ratio()} extracts`;
-    case "sanctions":
-      return `${mark} ${c.ok ? "No sanctions" : "Sanctioned"}`;
-    case "staff":
-      return `${mark} ${c.ok ? "Not staff" : "Staff account"}`;
-    case "wallet":
-      return `${mark} ${c.ok ? "Payout linked" : `Link a wallet by ${fmtMonthDay(typeof c.need === "number" ? c.need : 0)}`}`;
-    case "one_prize":
-      return `${mark} ${c.ok ? "One prize per person" : "A linked account holds the prize"}`;
-  }
-}
+// ---------------------------------------------------------------- §6 season pages (WP-15)
 
-// ---------------------------------------------------------------- §6 season pages, pass window, /season/rules (WP-15)
-
-/** Season length (GS §1, LENGTH_DAYS): "100 days" — the /season hero, the home page teaser, the ticker. */
-export function seasonLengthLabel(): string {
-  return `${SEASON_RULES.LENGTH_DAYS} days`;
-}
-
-/** The prize places' split of the pool (GS §7.3, PRIZE.POOL_BPS) in whole percents: "50 / 30 / 20". */
-export function prizeSplitLabel(): string {
-  return SEASON_RULES.PRIZE.POOL_BPS.map((bps) => fmtPct(bps / 10_000).replace("%", "")).join(" / ");
-}
-
-/** One prize place's share of the pool (GS §7.3): place 1 → "50%"; "" outside the prize places. */
-export function prizePlaceShareLabel(place: number): string {
-  const bps = SEASON_RULES.PRIZE.POOL_BPS[Math.trunc(place) - 1];
-  return bps === undefined ? "" : fmtPct(bps / 10_000);
-}
-
-/** The prize places (GS §7.2): "Top 3", with a noun "Top 3 guilds". */
-export function prizeTopLabel(noun?: string): string {
-  return `Top ${SEASON_RULES.PRIZE.POOL_BPS.length}${noun ? ` ${noun}` : ""}`;
-}
-
-/** The places with season cosmetics (GS §7.3, PRIZE.COSMETIC_PLACES): "Places 4–10" (`bare` — "4–10"). */
-export function cosmeticPlacesLabel(bare = false): string {
-  const [from, to] = SEASON_RULES.PRIZE.COSMETIC_PLACES;
-  return bare ? `${from}–${to}` : `Places ${from}–${to}`;
-}
-
-/** The places with a season reward (GS §3, TOP_PLACES): "top 10". */
-export function topPlacesLabel(): string {
-  return `top ${SEASON_RULES.TOP_PLACES}`;
-}
-
-/** The shortest counted raid (GS P-3, P-8, MIN_SESSION_MS): "8+ min". */
+/** The shortest counted raid (GS P-3, MIN_SESSION_MS): "8+ min". */
 export function minRaidLabel(): string {
   return `${SEASON_RULES.MIN_SESSION_MS / MIN}+ min`;
 }
@@ -1315,14 +876,4 @@ export function minRaidLabel(): string {
 /** Loot points of an extract (GS P-3): "A point per 100 CR of loot found in that raid (up to 25)". */
 export function lootPointsLabel(): string {
   return `A point per ${fmtThousands(SEASON_RULES.LOOT_PER_POINT)} CR of loot found in that raid (up to ${SEASON_RULES.EXTRACT.LOOT_MAX})`;
-}
-
-/** The appeal window of the provisional standings (GS §1, §6.5, APPEAL_MS): "72 h". */
-export function appealWindowLabel(): string {
-  return `${SEASON_RULES.APPEAL_MS / HOUR} h`;
-}
-
-/** An appeal's length limit (GS §6.5, BOARD.APPEAL_MAX_CHARS): "Up to 1,000 characters". */
-export function appealLimitLabel(): string {
-  return `Up to ${fmtThousands(SEASON_RULES.BOARD.APPEAL_MAX_CHARS)} characters`;
 }

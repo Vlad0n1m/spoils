@@ -12,7 +12,9 @@ export const dynamic = "force-dynamic";
  *   POST { kind: "sol" | "idos" } → the linked Solana wallet or the linked iDos account becomes the
  *        destination. Needs a fresh sign-in (403 reauth_required); after T−14 the payout is held for a
  *        manual check (`held`).
- * Registered users only.
+ * Registered users only. Pivot 21.10: no season payouts and no UI for it any more; the route stays only because the
+ * wallet link (app/api/wallet/link, owned by the sign-in work) and the re-auth tests (lib/integrity/routes.test.ts)
+ * still drive the same Z-6 records. Remove it together with lib/integrity/payout-dest.ts once those move on.
  */
 export async function GET() {
   const c = await caller();

@@ -304,10 +304,10 @@ export async function tagHeld(q: Q, tag: string, now: number): Promise<boolean> 
 }
 
 /**
- * Whether a new guild may take `name` and `tag` at `now` — one answer for the SPOILS order (create-pay.ts
- * startGuildCreate, before anyone pays) and the founding (guild.ts foundGuild, the grant). The tag is taken
- * by a live guild, by a guild disbanded less than GUILD.TAG_HOLD_MS ago, and by a guild_tag_holds row (M-7:
- * a guild with season points until Final + 90 days, a prize winner's forever); the name only by a live guild.
+ * Whether a new guild may take `name` and `tag` at `now` — one answer for the CR founding (guild.ts createGuild)
+ * and the legacy SPOILS grant (guild.ts foundGuild). The tag is taken by a live guild, by a guild disbanded less
+ * than GUILD.TAG_HOLD_MS ago, and by a guild_tag_holds row (M-7: a guild with season points until Final + 90 days,
+ * an old prize winner's forever); the name only by a live guild.
  */
 export async function nameTagTaken(q: Q, name: string, tag: string, now: number): Promise<{ tag: boolean; name: boolean }> {
   const r = await q.execute<{ tag_taken: boolean; name_taken: boolean }>(sql`

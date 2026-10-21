@@ -281,7 +281,6 @@ const ctx = (o: Partial<ChatContext> = {}): ChatContext => ({
   partyId: null,
   level: 10,
   createdAt: 0,
-  verified: false,
   feedHideName: false,
   restrictions: NO_RESTRICTIONS,
   blocked: new Set(),
@@ -292,11 +291,11 @@ const ctx = (o: Partial<ChatContext> = {}): ChatContext => ({
 describe("who writes where (HW §11.4)", () => {
   const NOW = 30 * DAY;
   const S = { slowMs: 0, locked: false, autoSlowMs: 0 };
-  test("Global: account ≥ 24 h AND level ≥ 3, or verified; guests and the feed never", () => {
-    assert.equal(globalUnlocked({ createdAt: NOW - CHAT.GLOBAL_WRITE.ACCOUNT_AGE_MS, level: CHAT.GLOBAL_WRITE.MIN_LEVEL, verified: false, admin: false }, NOW), true);
-    assert.equal(globalUnlocked({ createdAt: NOW - 1_000, level: 50, verified: false, admin: false }, NOW), false);
-    assert.equal(globalUnlocked({ createdAt: 0, level: CHAT.GLOBAL_WRITE.MIN_LEVEL - 1, verified: false, admin: false }, NOW), false);
-    assert.equal(globalUnlocked({ createdAt: NOW, level: 1, verified: true, admin: false }, NOW), true);
+  test("Global: account ≥ 24 h AND level ≥ 3 (no season-pass shortcut since 21.10); guests and the feed never", () => {
+    assert.equal(globalUnlocked({ createdAt: NOW - CHAT.GLOBAL_WRITE.ACCOUNT_AGE_MS, level: CHAT.GLOBAL_WRITE.MIN_LEVEL, admin: false }, NOW), true);
+    assert.equal(globalUnlocked({ createdAt: NOW - 1_000, level: 50, admin: false }, NOW), false);
+    assert.equal(globalUnlocked({ createdAt: 0, level: CHAT.GLOBAL_WRITE.MIN_LEVEL - 1, admin: false }, NOW), false);
+    assert.equal(globalUnlocked({ createdAt: NOW, level: 1, admin: true }, NOW), true, "admins always");
     assert.deepEqual(writeState(ctx({ createdAt: NOW - 1_000 }), "g:eu1", S, NOW), { ok: false, why: "locked_new" });
     assert.deepEqual(writeState(ctx({ createdAt: NOW - 1_000 }), "guild:g1", S, NOW), { ok: true }, "the guild needs no age");
     assert.deepEqual(writeState(ctx({ guest: true }), "g:eu1", S, NOW), { ok: false, why: "guest" });

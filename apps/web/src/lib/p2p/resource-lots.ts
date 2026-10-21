@@ -3,20 +3,22 @@
  * WP-10). The market (./market.ts) sells uniques only; resources are units of the book (resource_units, HW §9.9), so a
  * resource lot names `units` units of one def of its seller instead of an item:
  *
- * - List: RES_MARKET.LOT_MIN…LOT_MAX in_stash units of one resource at a whole-SPOILS price (the seller needs a linked
- *   wallet, the market unlock level and fewer than P2P.MAX_ACTIVE open lots — unique and resource lots together). The
+ * - List: RES_MARKET.LOT_MIN…LOT_MAX in_stash units of one resource at a whole price in CR or in SPOILS (pivot 21.10;
+ *   a SPOILS lot needs the seller's linked wallet; both need the market unlock level and fewer than P2P.MAX_ACTIVE open
+ *   lots — unique and resource lots together). The
  *   units that would NOT score for the seller go first (bought, gifted, carried for nobody, stored), then the latest
  *   extracts: a seller keeps his own guild's units for the base. They move in_stash → `listed` (listing_id = the lot).
- * - Buy: the same rails as a unique (reserve → a SPOILS intent `p2p_res` with ref `<lot>.<reserve_n>`, 95 % to the
- *   seller's wallet, 5 % fee 50/50 owner / pool); on the verified payment `grantResourceLot` moves the lot's units to the
- *   buyer's stash once, `clean = false` — a bought unit builds a base but never scores (GS P-4 p. 2: «единицы с рынка»;
- *   the handler lives in ./grant.ts, which the ledger's grant table imports without a cycle).
+ * - Buy a SPOILS lot: the same rails as a unique (reserve → a SPOILS intent `p2p_res` with ref `<lot>.<reserve_n>`, 95 %
+ *   to the seller's wallet, the 5 % fee to the owner); on the verified payment `grantResourceLot` moves the lot's units to
+ *   the buyer's stash once, `clean = false` — a bought unit builds a base but never scores (GS P-4 p. 2: «единицы с
+ *   рынка»; the handler lives in ./grant.ts, which the ledger's grant table imports without a cycle).
+ * - Buy a CR lot (buyCrResourceLot): at once on the CR ledger (./cr.ts), the units move the same way (`clean = false`).
  * - Cancel / expiry (7 days, lazy on browse): the units go back to the seller's stash.
- * No custody, no CR, no price band. Inside the iDos client the rails refuse (idos_unsupported), as for a unique.
+ * No custody, no price band. Inside the iDos client the SPOILS rails refuse (idos_unsupported), as for a unique.
  */
 import { randomUUID } from "node:crypto";
 import { sql, type SQL } from "drizzle-orm";
-import { RES_MARKET, RESOURCE_KEYS, resDefId, resourceOfDef, type ResourceKey } from "@extract/shared";
+import { RES_MARKET, RESOURCE_KEYS, resDefId, resourceOfDef, type MarketCurrency, type ResourceKey } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { isUuid } from "../inventory/transition";
 import { PARAM, pausedParam } from "../economy/params";
@@ -25,6 +27,7 @@ import { isWholeSpoils, p2pSplits } from "../spoils-pay/rules";
 import { P2P } from "./market";
 import { P2P_RES_REASON, p2pRefId } from "./grant";
 import { journalUnits, unitKeys } from "../world/resource-journal";
+import { isCrPrice, settleCrLot } from "./cr";
 
 export { P2P_RES_REASON } from "./grant";
 
@@ -64,11 +67,12 @@ export type ResLotListResult = { ok: true; listingId: string; expiresAt: number;
 export async function createResourceLot(
   db: Db,
   sellerId: string,
-  body: { resource: string; units: number; price: number },
+  body: { resource: string; units: number; price: number; currency?: MarketCurrency },
   opts: { sellUnlockLevel: number; now?: Date },
 ): Promise<ResLotListResult> {
   const now = opts.now ?? new Date();
-  if (!isWholeSpoils(body.price)) return { ok: false, code: "bad_price" };
+  const currency: MarketCurrency = body.currency ?? "spoils";
+  if (currency === "cr" ? !isCrPrice(body.price) : !isWholeSpoils(body.price)) return { ok: false, code: "bad_price" };
   if (!lotUnitsOk(body.units)) return { ok: false, code: "bad_units" };
   if (!(RESOURCE_KEYS as readonly string[]).includes(body.resource)) return { ok: false, code: "bad_resource" };
   if (!isUuid(sellerId)) return { ok: false, code: "no_user" };
@@ -79,7 +83,7 @@ export async function createResourceLot(
       const u = await tx.execute<{ level: number; wallet_pubkey: string | null }>(sql`select level, wallet_pubkey from users where id = ${sellerId} for update`);
       const user = u.rows[0];
       if (!user) throw new Abort<ResLotListErr>("no_user");
-      if (!user.wallet_pubkey) throw new Abort<ResLotListErr>("no_wallet");
+      if (currency === "spoils" && !user.wallet_pubkey) throw new Abort<ResLotListErr>("no_wallet");
       if (Number(user.level) < opts.sellUnlockLevel) throw new Abort<ResLotListErr>("level_locked");
       const open = await tx.execute<{ n: number }>(sql`
         select (select count(*) from spoils_listings where seller_id = ${sellerId} and status = 'active')
@@ -98,8 +102,8 @@ export async function createResourceLot(
       const expires = new Date(now.getTime() + P2P.TTL_MS);
       const bp = pick.rows.reduce((s, r) => s + Number(r.w), 0);
       await tx.execute(sql`
-        insert into resource_listings (id, seller_id, def, units, bp, price_spoils, status, created_at, expires_at)
-        values (${listingId}::uuid, ${sellerId}::uuid, ${def}, ${body.units}, ${bp}, ${body.price}, 'active', ${now}, ${expires})`);
+        insert into resource_listings (id, seller_id, def, units, bp, price_spoils, currency, status, created_at, expires_at)
+        values (${listingId}::uuid, ${sellerId}::uuid, ${def}, ${body.units}, ${bp}, ${body.price}, ${currency}, 'active', ${now}, ${expires})`);
       for (const ev of [...new Set(pick.rows.map((r) => r.event_id))]) {
         const seqs = pick.rows.filter((r) => r.event_id === ev).map((r) => Number(r.seq));
         const up = await tx.execute<{ event_id: string; seq: number }>(sql`
@@ -116,11 +120,24 @@ export async function createResourceLot(
   }
 }
 
-type LotRow = { id: string; seller_id: string; def: string; units: number; status: string; price_spoils: string; expires_at: Date; reserve_n: number; reserved_by: string | null; intent_id: string | null; live: boolean };
+type LotRow = {
+  id: string;
+  seller_id: string;
+  def: string;
+  units: number;
+  status: string;
+  price_spoils: string;
+  currency: MarketCurrency;
+  expires_at: Date;
+  reserve_n: number;
+  reserved_by: string | null;
+  intent_id: string | null;
+  live: boolean;
+};
 
 async function lockLot(tx: Tx, id: string, now: Date): Promise<LotRow | null> {
   const r = await tx.execute<LotRow>(sql`
-    select l.id::text as id, l.seller_id::text as seller_id, l.def, l.units, l.status, l.price_spoils, l.expires_at, l.reserve_n,
+    select l.id::text as id, l.seller_id::text as seller_id, l.def, l.units, l.status, l.price_spoils, l.currency, l.expires_at, l.reserve_n,
       l.reserved_by::text as reserved_by, l.intent_id::text as intent_id, ${liveSql(now)} as live
     from resource_listings l where l.id = ${id}::uuid for update`);
   return r.rows[0] ?? null;
@@ -167,7 +184,19 @@ export async function expireResourceLots(db: Db, now = new Date(), limit = 200):
 
 // ------------------------------------------------------------------------------------------ buy
 
-export type ResLotBuyErr = "not_found" | "gone" | "expired" | "own_listing" | "reserved" | "no_wallet" | "seller_no_wallet" | "same_wallet" | "market_paused";
+export type ResLotBuyErr =
+  | "not_found"
+  | "gone"
+  | "expired"
+  | "own_listing"
+  | "reserved"
+  | "no_wallet"
+  | "seller_no_wallet"
+  | "same_wallet"
+  | "market_paused"
+  | "cr_lot"
+  | "spoils_lot"
+  | "no_credits";
 
 export type ResLotBuyResult = { ok: true; intent: IntentDto; resumed: boolean } | { ok: false; code: ResLotBuyErr };
 
@@ -184,6 +213,7 @@ export async function reserveResourceLot(db: Db, buyerId: string, listingId: str
       if (!l) throw new Abort<ResLotBuyErr>("not_found");
       if (l.status !== "active") throw new Abort<ResLotBuyErr>("gone");
       if (l.seller_id === buyerId.toLowerCase()) throw new Abort<ResLotBuyErr>("own_listing");
+      if (l.currency === "cr") throw new Abort<ResLotBuyErr>("cr_lot");
       const w = await tx.execute<{ id: string; wallet_pubkey: string | null }>(sql`select id::text as id, wallet_pubkey from users where id in (${buyerId}::uuid, ${l.seller_id}::uuid)`);
       const buyerWallet = w.rows.find((x) => x.id === buyerId.toLowerCase())?.wallet_pubkey ?? null;
       const sellerWallet = w.rows.find((x) => x.id === l.seller_id)?.wallet_pubkey ?? null;
@@ -230,6 +260,42 @@ export async function reserveResourceLot(db: Db, buyerId: string, listingId: str
   }
 }
 
+export type ResLotCrBuyResult = { ok: true; listingId: string; units: number; price: number; credits: number } | { ok: false; code: ResLotBuyErr };
+
+/**
+ * Buys a CR resource lot at once (module doc, ./cr.ts): the CR moves, the lot's units go to the buyer's stash with
+ * clean = false (bought units never score, GS P-4 p. 2) and the lot is sold — one transaction under the lot's lock.
+ */
+export async function buyCrResourceLot(db: Db, buyerId: string, listingId: string, now = new Date()): Promise<ResLotCrBuyResult> {
+  if (!isUuid(listingId) || !isUuid(buyerId)) return { ok: false, code: "not_found" };
+  if (await pausedParam(db, PARAM.MARKET_PAUSED)) return { ok: false, code: "market_paused" };
+  const buyer = buyerId.toLowerCase();
+  try {
+    return await db.transaction(async (tx) => {
+      const l = await lockLot(tx, listingId, now);
+      if (!l) throw new Abort<ResLotBuyErr>("not_found");
+      if (l.status !== "active") throw new Abort<ResLotBuyErr>("gone");
+      if (l.currency !== "cr") throw new Abort<ResLotBuyErr>("spoils_lot");
+      if (l.seller_id === buyer) throw new Abort<ResLotBuyErr>("own_listing");
+      if (new Date(l.expires_at).getTime() <= now.getTime()) throw new Abort<ResLotBuyErr>("expired");
+      const price = Number(l.price_spoils);
+      const paid = await settleCrLot(tx, { buyerId: buyer, sellerId: l.seller_id, price, lotId: l.id });
+      if (!paid.ok) throw new Abort<ResLotBuyErr>("no_credits");
+      const up = await tx.execute<{ event_id: string; seq: number }>(sql`
+        update resource_units set state = 'in_stash', owner = ${buyer}::uuid, listing_id = null, clean = false, updated_at = ${now}
+        where listing_id = ${l.id}::uuid and state = 'listed' and owner = ${l.seller_id}::uuid
+        returning event_id::text as event_id, seq`);
+      if (up.rows.length !== Number(l.units)) throw new Error(`p2p_res cr: ${up.rows.length} of ${l.units} units still listed`);
+      await journalUnits(tx, unitKeys(up.rows), { reason: "buy", from: "listed", to: "in_stash", userId: buyer, ref: l.id }, now);
+      await tx.execute(sql`update resource_listings set status = 'sold', buyer_id = ${buyer}::uuid, closed_at = ${now} where id = ${l.id}::uuid`);
+      return { ok: true, listingId: l.id, units: Number(l.units), price, credits: paid.buyerCredits } as const;
+    });
+  } catch (e) {
+    if (e instanceof Abort) return { ok: false, code: e.code as ResLotBuyErr };
+    throw e;
+  }
+}
+
 /** The buyer abandons the payment before signing: the intent is cancelled and the lot freed. */
 export async function releaseResourceLot(db: Db, buyerId: string, listingId: string): Promise<boolean> {
   if (!isUuid(listingId)) return false;
@@ -252,8 +318,9 @@ export interface ResourceLotDto {
   bp: number;
   seller: string;
   mine: boolean;
-  /** Whole SPOILS for the whole lot. */
+  /** Whole units of `currency` for the whole lot. */
   price: number;
+  currency: MarketCurrency;
   status: "active" | "sold" | "cancelled" | "expired";
   reserved: boolean;
   reservedByMe: boolean;
@@ -270,6 +337,7 @@ type ReadRow = {
   units: number;
   bp: number;
   price_spoils: string;
+  currency: MarketCurrency;
   status: ResourceLotDto["status"];
   reserved_by: string | null;
   live: boolean;
@@ -292,6 +360,7 @@ function toDto(r: ReadRow, viewerId: string | null): ResourceLotDto | null {
     seller: r.seller_nick ?? "?",
     mine: viewer !== null && r.seller_id === viewer,
     price: Number(r.price_spoils),
+    currency: r.currency === "cr" ? "cr" : "spoils",
     status: r.status,
     reserved: live && r.reserved_by !== viewer,
     reservedByMe: live && viewer !== null && r.reserved_by === viewer,
@@ -301,10 +370,10 @@ function toDto(r: ReadRow, viewerId: string | null): ResourceLotDto | null {
   };
 }
 
-const COLS = (now: Date) => sql`l.id::text as id, l.seller_id::text as seller_id, u.nickname as seller_nick, l.def, l.units, l.bp, l.price_spoils,
+const COLS = (now: Date) => sql`l.id::text as id, l.seller_id::text as seller_id, u.nickname as seller_nick, l.def, l.units, l.bp, l.price_spoils, l.currency,
   l.status, l.reserved_by::text as reserved_by, ${liveSql(now)} as live, l.created_at, l.expires_at, l.closed_at`;
 
-/** Open resource lots, cheapest per BP first (`resource` narrows to one def). */
+/** Open resource lots: the CR lots first, then the SPOILS lots, each cheapest per BP first (`resource` narrows to one def). */
 export async function browseResourceLots(db: Db, q: { viewerId: string | null; resource?: ResourceKey | null; limit?: number; now?: Date }): Promise<ResourceLotDto[]> {
   const now = q.now ?? new Date();
   const limit = Math.max(1, Math.min(200, q.limit ?? 100));
@@ -312,7 +381,7 @@ export async function browseResourceLots(db: Db, q: { viewerId: string | null; r
   const r = await db.execute<ReadRow>(sql`
     select ${COLS(now)} from resource_listings l left join users u on u.id = l.seller_id
     where l.status = 'active' and l.expires_at > ${now} ${def ? sql`and l.def = ${def}` : sql``}
-    order by l.price_spoils::numeric / greatest(l.bp, 1), l.created_at limit ${limit}`);
+    order by (l.currency = 'cr') desc, l.price_spoils::numeric / greatest(l.bp, 1), l.created_at limit ${limit}`);
   return r.rows.map((x) => toDto(x, q.viewerId)).filter((x): x is ResourceLotDto => x !== null);
 }
 

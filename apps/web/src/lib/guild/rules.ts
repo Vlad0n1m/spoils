@@ -250,7 +250,7 @@ export const GUILD_ERR: Readonly<Record<GuildErrCode, { status: number; message:
     status: 409,
     message: `That tag is taken (a disbanded guild's tag frees up ${GUILD.TAG_HOLD_MS / DAY_MS} days later; ${seasonTagHoldLabel().replace(/^A/, "a")}).`,
   },
-  create_pending: { status: 409, message: "You are already paying for another guild. Finish or wait out that payment first." },
+  no_credits: { status: 409, message: `Founding a guild costs ${GUILD.CREATE_CR.toLocaleString("en-US")} CR. Raid and sell loot to earn more.` },
   not_officer: { status: 403, message: "Only officers and the leader can do that." },
   not_leader: { status: 403, message: "Only the guild leader can do that." },
   rank: { status: 403, message: "You can't do that to this member." },

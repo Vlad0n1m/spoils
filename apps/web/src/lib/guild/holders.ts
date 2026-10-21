@@ -1,17 +1,16 @@
 /**
- * Score and prize holders of a guild (docs/GUILD_SEASON_RULES.md §5.5, M-8) — the web side of the rules
- * book's scoreHolders / prizeHolders (season-rules.ts) over guild_member_history (WP-12). The contract for
- * WP-11 (the board counts the rows of score holders: `S(g, w)`), WP-16 (prizes go to prize holders) and
- * the integrity rules:
+ * Score holders of a guild (docs/GUILD_SEASON_RULES.md §5.5, M-8) — the web side of the rules book's
+ * scoreHolders (season-rules.ts) over guild_member_history (WP-12). The contract for WP-11 (the board counts the
+ * rows of score holders: `S(g, w)`) and the integrity rules (the prize holders went with the prizes, 21.10):
  * - before the roster lock (T−21): current members and members kicked from g who have not joined
  *   another guild; a voluntary leaver's points leave the score (M-4);
  * - from the lock on: the roster at the lock in full (later leavers and kicked members in, later joiners
- *   out); prize holders are the score holders minus those who left of their own will.
+ *   out).
  * Open spans are stored (migration 038); current guild_members rows without one (none after the backfill)
  * are added as open spans, so a missed write never drops a member.
  */
 import { sql } from "drizzle-orm";
-import { isScoreHolder, prizeHolders, scoreHolders, tenureMs, type MemberEnd, type MembershipSpan } from "@extract/shared";
+import { isScoreHolder, scoreHolders, tenureMs, type MemberEnd, type MembershipSpan } from "@extract/shared";
 import { seasonLocks } from "../integrity/season-clock";
 import { seasonNow, type SeasonInfo } from "../season/config";
 import type { Db, Tx } from "../inventory/db";
@@ -63,12 +62,6 @@ export async function guildSpans(q: Q, guildIds: readonly string[] | null, userI
 export async function scoreHoldersOf(q: Q, guildId: string, at: number, lockAt?: number): Promise<string[]> {
   const g = guildId.toLowerCase();
   return scoreHolders(await guildSpans(q, [g]), g, at, lockAt ?? rosterLockAt(await seasonNow(q, at)));
-}
-
-/** M-8 prize holders of `guildId` at `at` (sorted user ids): score holders who did not leave of their own will. */
-export async function prizeHoldersOf(q: Q, guildId: string, at: number, lockAt?: number): Promise<string[]> {
-  const g = guildId.toLowerCase();
-  return prizeHolders(await guildSpans(q, [g]), g, at, lockAt ?? rosterLockAt(await seasonNow(q, at)));
 }
 
 /** Score holders of many guilds at once (the board): guild id → sorted user ids (guilds without holders absent). */

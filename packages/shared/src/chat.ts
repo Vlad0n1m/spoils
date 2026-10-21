@@ -130,7 +130,7 @@ export const CHAT = {
   ERRORS: ["chat_empty", "chat_link", "chat_address", "chat_blocked", "chat_repeat", "chat_slow", "chat_locked_new", "name_filtered", "chat_muted", "chat_locked"],
   /** Slow mode (Global only): L lines in 60 s ≥ 30 → 10 s, ≥ 60 → 20 s; off when L < 20 for 2 min; manual 0–120 s or locked. */
   SLOW: { WINDOW_MS: 60_000, STEPS: [[30, 10_000], [60, 20_000]], RELEASE_BELOW: 20, RELEASE_HOLD_MS: 2 * MIN, MANUAL_MAX_MS: 120_000 },
-  /** Who writes in Global: (account ≥ 24 h AND level ≥ 3) OR verified, without an active mute/ban for g or chat. */
+  /** Who writes in Global: account ≥ 24 h AND level ≥ 3, without an active mute/ban for g or chat. */
   GLOBAL_WRITE,
   LOCKED_NEW_LABEL: `Global chat unlocks at level ${GLOBAL_WRITE.MIN_LEVEL} and ${GLOBAL_WRITE.ACCOUNT_AGE_MS / HOUR} h after sign-up (or with the Season Pass).`,
   GUEST_LABEL: "Register to chat",

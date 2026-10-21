@@ -40,33 +40,32 @@ test("USD → SPOILS refuses missing or absurd prices", () => {
   assert.equal(usdCentsToSpoils(100_000, 1e-12), null); // more than the whole supply
 });
 
-test("default split is 50 % owner / 50 % pool and sums exactly", () => {
+test("default split (pivot 21.10): 100 % to the owner wallet, no season pool", () => {
+  assert.deepEqual(DEFAULT_SPLITS, [{ to: "owner", bps: 10_000 }]);
   const total = spoilsToBase(2_778_000);
-  const [owner, pool] = splitAmounts(total, DEFAULT_SPLITS);
-  assert.equal(owner, 1_389_000_000_000n);
-  assert.equal(pool, 1_389_000_000_000n);
-  // An odd base amount: the remainder goes to the owner split, the sum stays exact.
-  const odd = splitAmounts(1_000_001n, DEFAULT_SPLITS);
-  assert.deepEqual(odd, [500_001n, 500_000n]);
+  assert.deepEqual(splitAmounts(total, DEFAULT_SPLITS), [total]);
+  assert.deepEqual(splitAmounts(1_000_001n, DEFAULT_SPLITS), [1_000_001n]);
 });
 
-test("P2P split: seller gets price − 5 %, the fee is 50/50 owner / pool", () => {
+test("P2P split: seller gets price − 5 %, the whole fee goes to the owner", () => {
   const seller = Keypair.generate().publicKey.toBase58();
   const specs = p2pSplits(seller);
-  assert.deepEqual(specs.map((s) => s.bps), [9_500, 250, 250]);
+  assert.deepEqual(specs.map((s) => s.bps), [9_500, 500]);
+  assert.deepEqual(specs.map((s) => (typeof s.to === "string" ? s.to : "seller")), ["seller", "owner"]);
   const total = spoilsToBase(12_345);
   const amounts = splitAmounts(total, specs);
-  assert.deepEqual(amounts, [11_727_750_000n, 308_625_000n, 308_625_000n]);
+  assert.deepEqual(amounts, [11_727_750_000n, 617_250_000n]);
   assert.equal(amounts.reduce((a, b) => a + b, 0n), total);
-  // A fee that does not halve evenly: the odd basis point goes to the pool.
-  assert.deepEqual(p2pSplits(seller, 501).map((s) => s.bps), [9_499, 250, 251]);
+  assert.deepEqual(p2pSplits(seller, 501).map((s) => s.bps), [9_499, 501]);
 });
 
 test("split validation", () => {
   const w = Keypair.generate().publicKey.toBase58();
   assert.equal(validateSplits(DEFAULT_SPLITS), null);
-  assert.match(validateSplits([{ to: "owner", bps: 6_000 }, { to: "pool", bps: 5_000 }])!, /sum/);
-  assert.match(validateSplits([{ to: "owner", bps: 10_000 }, { to: "pool", bps: 0 }])!, /bps/);
+  assert.match(validateSplits([{ to: "owner", bps: 6_000 }, { to: { wallet: w }, bps: 5_000 }])!, /sum/);
+  assert.match(validateSplits([{ to: "owner", bps: 10_000 }, { to: { wallet: w }, bps: 0 }])!, /bps/);
+  // The season pool split is gone (21.10): a "pool" target is refused.
+  assert.match(validateSplits([{ to: "pool" as never, bps: 10_000 }])!, /unknown/);
   assert.match(validateSplits([{ to: "owner", bps: 5_000 }, { to: "owner", bps: 5_000 }])!, /twice/);
   assert.match(validateSplits([{ to: { wallet: "nope" }, bps: 10_000 }])!, /address/);
   assert.equal(validateSplits([{ to: { wallet: w }, bps: 10_000 }]), null);
@@ -81,12 +80,13 @@ test("amount formatting and memo", () => {
   assert.equal(payMemo("abc"), "spoils:pay:abc");
 });
 
-test("config: wallets need two distinct addresses; RPC and season fall back", () => {
+test("config: the wallet backend needs the owner wallet only (no pool wallet since 21.10); RPC and season fall back", () => {
   const a = Keypair.generate().publicKey.toBase58();
   const b = Keypair.generate().publicKey.toBase58();
-  assert.deepEqual(payWallets({ SPOILS_OWNER_WALLET: a, SPOILS_SEASON_POOL_WALLET: b }), { owner: a, pool: b });
-  assert.equal(payWallets({ SPOILS_OWNER_WALLET: a, SPOILS_SEASON_POOL_WALLET: a }), null);
-  assert.equal(payWallets({ SPOILS_OWNER_WALLET: a }), null);
+  assert.deepEqual(payWallets({ SPOILS_OWNER_WALLET: a }), { owner: a });
+  assert.deepEqual(payWallets({ SPOILS_OWNER_WALLET: a, SPOILS_SEASON_POOL_WALLET: b }), { owner: a });
+  assert.equal(payWallets({ SPOILS_SEASON_POOL_WALLET: b }), null);
+  assert.equal(payWallets({ SPOILS_OWNER_WALLET: "nope" }), null);
   assert.equal(payRpcUrl({}), "https://api.mainnet-beta.solana.com");
   assert.equal(payRpcUrl({ SEEKER_RPC_URL: "https://s" }), "https://s");
   assert.equal(payRpcUrl({ SOLANA_MAINNET_RPC_URL: "https://m", SEEKER_RPC_URL: "https://s" }), "https://m");

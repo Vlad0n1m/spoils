@@ -8,7 +8,6 @@ import { Paged, Segmented } from "@/components/paged";
 import { useSpoilsPayer } from "@/components/spoils-pay/use-spoils-payer";
 import { formatSpoils, formatUsdCents } from "@/lib/idos/shop-rules";
 import { SPOILS_TRADE_URL } from "@/lib/edition";
-import { panelHref } from "@/lib/lobby/panels";
 import { rarityHex, rarityName } from "@/lib/items-ui";
 import type { StoreQuote, StoreQuotes } from "@/lib/store/store";
 import type { IntentDto } from "@/lib/spoils-pay/ledger";
@@ -20,7 +19,7 @@ const REFRESH_MS = 60_000;
 type Section = "gear" | "kit" | "cosmetic";
 const SECTIONS: ReadonlyArray<{ id: Section; label: string }> = [
   { id: "gear", label: "Gear" },
-  { id: "kit", label: "Kits" },
+  { id: "kit", label: "Starter packs" },
   { id: "cosmetic", label: "Cosmetics" },
 ];
 
@@ -28,7 +27,7 @@ const SECTIONS: ReadonlyArray<{ id: Section; label: string }> = [
 const KEEP_REQUEST = new Set(["idos_unavailable", "in_progress", "chain_error", "rate_limited"]);
 
 /**
- * Shop · Store (economy v2, lib/store): gear up to T3, the Raider kit and cosmetics, priced in dollars
+ * Shop · Store (economy v2, lib/store): gear up to T3, three starter packs (21.10) and cosmetics, priced in dollars
  * and paid in SPOILS at the live rate. Inside the iDos client it pays from the iDos game balance,
  * elsewhere from the linked wallet (one SPL transaction signed in the wallet). A purchase is a payment
  * intent (POST /api/store/buy) paid through the SPOILS rails; the item lands in the stash once paid.
@@ -104,11 +103,7 @@ export function StoreTab({ registered, onDelivered }: { registered: boolean; onD
                 Connect wallet
               </Link>
             </p>
-          ) : (
-            <Link href={panelHref({ panel: "shop", tab: "spoils" })} className="toon-btn-ghost min-h-10 px-3 text-sm short:min-h-9">
-              <span className="optical-center">Buy SPOILS</span>
-            </Link>
-          )
+          ) : null
         ) : (
           <a href={SPOILS_TRADE_URL} target="_blank" rel="noopener noreferrer" className="toon-btn-ghost min-h-10 px-3 text-sm short:min-h-9">
             <span className="optical-center">iDos wallet ↗</span>
@@ -130,7 +125,7 @@ export function StoreTab({ registered, onDelivered }: { registered: boolean; onD
           </div>
         )}
         <p className="font-body text-xs leading-relaxed text-white/60 short:hidden">
-          Prices are set in dollars and paid in SPOILS at today&apos;s rate. Half of every purchase goes to the season prize pool.
+          Prices are set in dollars and paid in SPOILS at today&apos;s rate, from your wallet or your iDos balance.
           {quotes ? ` Store gear is trade-locked for ${quotes.lockRaids} raids and is lost on death like any gear.` : ""}
         </p>
       </section>
@@ -167,6 +162,12 @@ export function StoreTab({ registered, onDelivered }: { registered: boolean; onD
                       <p className="font-body truncate text-xs text-white/65 lg:text-[0.8125rem]">{subtitle(q)}</p>
                       <p className="font-body text-xs tabular-nums text-white/85 lg:text-[0.8125rem]">
                         {formatUsdCents(q.usdCents)}
+                        {q.partsUsdCents !== null && q.partsUsdCents > q.usdCents && (
+                          <span className="text-white/50">
+                            {" "}
+                            (<s>{formatUsdCents(q.partsUsdCents)}</s> separately)
+                          </span>
+                        )}
                         {q.spoils !== null && q.onSale && <> · {formatSpoils(q.spoils)} SPOILS</>}
                       </p>
                     </div>

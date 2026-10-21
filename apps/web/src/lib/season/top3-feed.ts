@@ -1,9 +1,9 @@
 /**
  * The world feed's `season_top3` line (HW §11.1: `[XYZ] moved to #2 in Season 1`, also in Global; WP-11 is its
  * producer, plan WP-14). Not a radar (HW §11.1: no live positions in the feed): it is written once a day from the
- * board's daily snapshot (season_board_daily, cron season-week-close) — a guild that stands in a prize place
- * (1…PRIZE.POOL_BPS.length) and stood lower, or not at all, in the season's previous snapshot. Nothing in the
- * preseason (no prizes) and nothing for a disbanded guild.
+ * board's daily snapshot (season_board_daily, cron season-week-close) — a guild that stands in the top three
+ * (1…BOARD.HONOR_PLACES; bragging rights, no prizes since 21.10) and stood lower, or not at all, in the season's
+ * previous snapshot. Nothing in the preseason and nothing for a disbanded guild.
  *
  * The line goes through WP-14's `postFeed` (lib/world/events.ts: template, channels, limits) — the default poster
  * since the WP-11 merge into hex-world (the post's shape is WP-14's FeedPost); `postFeedStub` (writes nothing) stays for
@@ -47,11 +47,11 @@ export interface Top3Move {
   from: number | null;
 }
 
-/** Guilds now in a prize place that stood lower (or nowhere) before, best place first (pure). */
+/** Guilds now in the top three that stood lower (or nowhere) before, best place first (pure). */
 export function top3Moves(
   prev: ReadonlyMap<string, number>,
   now: ReadonlyArray<{ guildId: string; tag: string; pos: number }>,
-  places: number = SEASON_RULES.PRIZE.POOL_BPS.length,
+  places: number = SEASON_RULES.BOARD.HONOR_PLACES,
 ): Top3Move[] {
   return now
     .filter((g) => g.pos <= places)
@@ -71,7 +71,7 @@ export function top3Text(m: Pick<Top3Move, "tag" | "place">, seasonName: string)
 }
 
 /**
- * Posts the day's moves into the prize places (module doc): today's snapshot against the season's latest earlier
+ * Posts the day's moves into the top three (module doc): today's snapshot against the season's latest earlier
  * one. Call it once a day, after snapshotBoardDaily wrote the day (the cron does it only when the snapshot is new).
  */
 export async function postSeasonTop3(
@@ -82,7 +82,7 @@ export async function postSeasonTop3(
 ): Promise<Top3Move[]> {
   if (season.preseason) return [];
   const day = new Date(Math.floor(now.getTime() / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
-  const places = SEASON_RULES.PRIZE.POOL_BPS.length;
+  const places = SEASON_RULES.BOARD.HONOR_PLACES;
   const today = await db.execute<{ guild_id: string; tag: string; pos: number }>(sql`
     select d.guild_id::text as guild_id, g.tag, d.pos from season_board_daily d join guilds g on g.id = d.guild_id
     where d.season_id = ${season.pointsId} and d.day = ${day}::date and d.pos <= ${places} and g.disbanded_at is null

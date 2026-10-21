@@ -1,7 +1,8 @@
 /**
  * Player market in SPOILS against `extract_test` (migrations 029 + 031): list → reserve (payment intent
  * with p2p splits) → the buyer's wallet pays (fixture transaction, fake RPC) → the real grant moves the
- * item once. Also: listing rules, own lot, linked wallets, reservations, cancel / expiry, iDos refusal.
+ * item once. Also: listing rules, own lot, linked wallets, reservations, cancel / expiry, iDos refusal, and the CR
+ * lots of the pivot 21.10 (no wallet; bought at once on the CR ledger, the fee burned).
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/p2p/market.test.ts
  */
 import { after, before, beforeEach, test } from "node:test";
@@ -9,7 +10,7 @@ import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
-import { ITEM_SINKS } from "@extract/shared";
+import { ITEM_SINKS, MARKET } from "@extract/shared";
 import { closeTestDb, lockTestDb, makeItem, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import type { SpoilsPayConfig } from "../spoils-pay/config";
 import { INTENT_TTL_MS, PayError, confirmWalletPayment, payIntentWithIdos, type IntentDto } from "../spoils-pay/ledger";
@@ -19,6 +20,7 @@ import { paymentTxFixture } from "../spoils-pay/test-fixtures";
 import {
   P2P,
   browseP2pListings,
+  buyCrListing,
   cancelP2pListing,
   createP2pListing,
   expireP2pListings,
@@ -34,8 +36,7 @@ after(() => closeTestDb(pgPool));
 const MINT = "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";
 const addr = () => Keypair.generate().publicKey.toBase58();
 const OWNER = addr();
-const POOL = addr();
-const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: OWNER, pool: POOL } };
+const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: OWNER } };
 const NOW = new Date("2026-10-14T12:00:00Z");
 const at = (ms: number) => new Date(NOW.getTime() + ms);
 const LIST = { sellUnlockLevel: 1, now: NOW };
@@ -74,14 +75,15 @@ async function listed(seller: { id: string }, price = 10_000, def = "rifle") {
   return { item, lot: r.listingId };
 }
 
-test("split math: 95 % to the seller, the 5 % fee 50/50 owner / pool, sums exact", () => {
+test("split math: 95 % to the seller, the whole 5 % fee to the owner (no season pool since 21.10), sums exact", () => {
   for (const whole of [1, 7, 999, 10_000, 1_234_567]) {
     const total = spoilsToBase(whole);
-    const [seller, owner, pool] = splitAmounts(total, p2pSplits(addr()));
-    assert.equal(seller! + owner! + pool!, total);
+    const parts = splitAmounts(total, p2pSplits(addr()));
+    assert.equal(parts.length, 2);
+    const [seller, owner] = parts;
+    assert.equal(seller! + owner!, total);
     assert.equal(seller, (total * 9_500n) / 10_000n);
-    assert.equal(pool, (total * 250n) / 10_000n);
-    assert.ok(owner! >= pool!);
+    assert.ok(owner! >= (total * 500n) / 10_000n);
   }
 });
 
@@ -96,7 +98,7 @@ test("listing → reservation → wallet payment → the item moves to the buyer
   const it = r.intent;
   assert.equal(it.reason, "p2p");
   assert.equal(it.spoils, "20000");
-  assert.deepEqual(it.splits.map((s) => [s.kind, s.wallet, s.spoils]), [["recipient", seller.wallet, "19000"], ["owner", OWNER, "500"], ["pool", POOL, "500"]]);
+  assert.deepEqual(it.splits.map((s) => [s.kind, s.wallet, s.spoils]), [["recipient", seller.wallet, "19000"], ["owner", OWNER, "1000"]]);
   // The same buyer again gets the same intent back.
   const again = await reserve(buyer.id, lot);
   assert.ok(again.ok && again.intent.id === it.id && again.resumed);
@@ -244,4 +246,71 @@ test("browse: filters by category, sorts by price, shows reservations", async ()
   assert.equal(mine.reservedByMe, true);
   const theirs = (await browseP2pListings(db, { viewerId: null, now: NOW })).find((l) => l.id === cheap.lot)!;
   assert.equal(theirs.reserved, true);
+});
+
+// ------------------------------------------------------------------- CR lots (pivot 21.10, lib/p2p/cr.ts)
+
+const creditsOf = async (id: string) => Number((await db.execute<{ credits: string }>(sql`select credits from users where id = ${id}`)).rows[0]!.credits);
+const setCredits = (id: string, n: number) => db.execute(sql`update users set credits = ${n} where id = ${id}`);
+const ledgerOf = async (lot: string) =>
+  (await db.execute<{ reason: string; delta: string }>(sql`select reason, delta from credit_ledger where ref_id = ${lot} order by reason`)).rows.map((r) => [r.reason, Number(r.delta)]);
+
+async function crListed(seller: { id: string }, price: number, def = "rifle") {
+  const item = await makeItem(db, { def, rarity: 1, ownerId: seller.id });
+  const r = await createP2pListing(db, seller.id, item, price, { ...LIST, currency: "cr" });
+  assert.ok(r.ok, JSON.stringify(r));
+  return { item, lot: r.listingId };
+}
+
+test("CR lot: listed without a wallet; bought at once: the buyer pays the price, the seller gets it minus the burned 5 % fee", async () => {
+  const seller = await player(null);
+  const buyer = await player(null);
+  await setCredits(buyer.id, 5_000);
+  const before = await creditsOf(seller.id);
+  const { item, lot } = await crListed(seller, 2_000);
+  assert.equal((await itemRow(item)).state, "listed");
+  const r = await buyCrListing(db, buyer.id, lot, NOW);
+  assert.deepEqual(r, { ok: true, listingId: lot, itemId: item, price: 2_000, credits: 3_000 });
+  assert.equal(await creditsOf(buyer.id), 3_000);
+  assert.equal(await creditsOf(seller.id), before + 1_900);
+  assert.deepEqual(await ledgerOf(lot), [["market_buy", -2_000], ["market_sale", 1_900]]);
+  assert.deepEqual(await itemRow(item), { state: "in_stash", owner_id: buyer.id });
+  assert.deepEqual(await lotRow(lot), { status: "sold", buyer_id: buyer.id });
+  // Sold once: a second buyer finds it gone and pays nothing.
+  const late = await player(null);
+  assert.deepEqual(await buyCrListing(db, late.id, lot, NOW), { ok: false, code: "gone" });
+  assert.equal(await creditsOf(late.id), 1_000);
+});
+
+test("CR lot refusals: not enough CR (nothing moves), own lot, price bounds; the SPOILS rails refuse a CR lot and vice versa", async () => {
+  const seller = await player(null);
+  const poor = await player(null);
+  await setCredits(poor.id, 999);
+  const { item, lot } = await crListed(seller, 1_000);
+  assert.deepEqual(await buyCrListing(db, poor.id, lot, NOW), { ok: false, code: "no_credits" });
+  assert.equal(await creditsOf(poor.id), 999);
+  assert.deepEqual(await ledgerOf(lot), []);
+  assert.equal((await itemRow(item)).state, "listed");
+  assert.deepEqual(await buyCrListing(db, seller.id, lot, NOW), { ok: false, code: "own_listing" });
+  const rich = await player();
+  const viaRails = await reserve(rich.id, lot);
+  assert.equal(viaRails.ok, false);
+  assert.equal(!viaRails.ok && viaRails.code, "cr_lot");
+  const another = await makeItem(db, { def: "pistol", rarity: 1, ownerId: seller.id });
+  assert.deepEqual(await createP2pListing(db, seller.id, another, MARKET.CR_PRICE_MAX + 1, { ...LIST, currency: "cr" }), { ok: false, code: "bad_price" });
+  // A SPOILS lot is never bought with CR.
+  const walleted = await player();
+  const spoilsLot = await listed(walleted, 3_000);
+  assert.deepEqual(await buyCrListing(db, rich.id, spoilsLot.lot, NOW), { ok: false, code: "spoils_lot" });
+});
+
+test("browse: the currency filter and the DTO currency; CR lots come first when mixed", async () => {
+  const seller = await player();
+  await listed(seller, 500, "pistol");
+  await crListed(seller, 9_000, "rifle");
+  const all = await browseP2pListings(db, { viewerId: null, now: NOW });
+  assert.deepEqual(all.map((l) => [l.currency, l.price]), [["cr", 9_000], ["spoils", 500]]);
+  assert.deepEqual((await browseP2pListings(db, { viewerId: null, now: NOW, currency: "cr" })).map((l) => l.price), [9_000]);
+  assert.deepEqual((await browseP2pListings(db, { viewerId: null, now: NOW, currency: "spoils" })).map((l) => l.price), [500]);
+  assert.deepEqual((await myP2pListings(db, seller.id)).map((l) => l.currency).sort(), ["cr", "spoils"]);
 });

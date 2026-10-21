@@ -31,7 +31,7 @@
  *   mixes words with a direct read of a rule constant imported from the book (`${SEASON_RULES.X}`,
  *   `{BASE.SEATS}`) — a label carrying a rule number is written by a builder of the rule module
  *   (HW §0: wipeWarnLabels, weekCountedLabel, membersLabel, …), the UI calls it. Files that print
- *   the book itself (PRINTS_BOOK: /season/rules) are exempt; other exceptions go to ALLOW_COMPOSED.
+ *   the book itself (PRINTS_BOOK: none since /season/rules went, 21.10) are exempt; other exceptions go to ALLOW_COMPOSED.
  * Run: `pnpm --filter web test` (also part of `pnpm -r test`); the script runs only this file —
  * the DB-backed web suite keeps its own command (DATABASE_URL, HEX_WORLD_PLAN.md).
  */
@@ -59,16 +59,12 @@ export const PLANNED: readonly string[] = [
   "src/components/menu/panels/guild-base-tab.tsx", // WP-12
   "src/components/menu/chat-dock.tsx", // WP-14
   "src/components/menu/panels/guild-contribution-tab.tsx", // WP-15
-  "src/components/menu/season-pass-dialog.tsx", // WP-15
-  "src/app/season/rules/page.tsx", // WP-15
   // WP-15 files that import no rule value (so the automatic registry would miss them): a digit added later is caught.
   "src/components/season/daily-standings.tsx", // WP-15
   "src/components/season/season-journals.tsx", // WP-15
-  "src/components/season/official-rules-link.tsx", // WP-15
   "src/components/season/use-visible-poll.ts", // WP-15
-  // WP-16 files that import no rule value (the season results link, the lobby prize notice): under the WP-15 rule too.
-  "src/components/season/results-link.tsx", // WP-16
-  "src/components/season/prize-notice.tsx", // WP-16
+  // (The pass window, /season/rules, the Official Rules link, the results link and the prize notice went with the
+  // season prizes, pivot 21.10.)
 ];
 
 /** Existing files the hex-world packages rewrite (paths from apps/web; must exist). Append-only registry. */
@@ -86,7 +82,6 @@ export const CHECKED: readonly string[] = [
   "src/game/intro.ts", // WP-9: the Crossing… / DEPLOYING card
   "src/game/renderer.ts", // WP-9
   "src/components/battle-screen.tsx", // WP-9
-  "src/components/season/season-what-if.tsx", // WP-15 (the pool share from the split, not a typed half)
   "src/components/season/preseason-note.tsx", // WP-15 (every season UI file is under the rule)
 ];
 
@@ -98,18 +93,10 @@ export const CHECKED: readonly string[] = [
 export const ALLOW: Readonly<Record<string, readonly string[]>> = {
   // "G or 5" is a key binding (WP-9 moved the roll cooldown to ROLL.COOLDOWN_TICKS × INPUT_DT_MS).
   "src/components/hud.tsx": ["Hand grenade: throw with G or 5 toward the cursor ("],
-  // Baseline 15.10 (WP-15 put the file under the rule): the What-if explainer's facts of the SPOILS bonding curve —
-  // the iDos trade fee, the migration SOL and SPOILS of the Meteora config, the estimate's refresh — not season rules;
-  // lib/season/curve-estimate.ts holds the same numbers (TRADE_FEE, MIG_QUOTE, MIG_BASE, CACHE_MS). Vlad's text.
-  "src/components/season/season-what-if.tsx": [
-    "SPOILS trades on a Meteora bonding curve. We read its live price from Solana and apply the curve&apos;s own math to the SOL the passes bring in (after the 3.95% trade fee)",
-    "When the curve collects 86 SOL it is complete: that SOL and 215M SPOILS move into a DEX pool, at about 12× today&apos;s price. Buys beyond that point are priced on the DEX pool as a constant-product pool",
-    ", refreshed every 10 minutes. Not financial advice and not a promise of any price.",
-  ],
 };
 
 /** UI files that print the rules book itself (GUILD_SEASON_RULES.md §6.6): composing text with book values is their job. */
-export const PRINTS_BOOK: ReadonlySet<string> = new Set(["src/app/season/rules/page.tsx"]);
+export const PRINTS_BOOK: ReadonlySet<string> = new Set<string>();
 
 /** Allowed hand-assembled rule labels per file (exact text as composedRuleLabels reports it). Empty: none so far. */
 export const ALLOW_COMPOSED: Readonly<Record<string, readonly string[]>> = {};
@@ -518,7 +505,7 @@ test("ui numbers: strings in consts, objects, toasts, props and Pixi text are ch
 
 test("ui numbers: rule modules and imports are found the way the automatic registry needs", () => {
   const rules = ruleExportNames();
-  for (const n of ["GATE", "gateDenyLabel", "SEASON_RULES", "prizeSplit", "RES_EVENTS", "BASE", "CHAT", "RULES_BOOK", "stakeCentsOf", "extractPointsV1"]) {
+  for (const n of ["GATE", "gateDenyLabel", "SEASON_RULES", "leaveGuildLabel", "RES_EVENTS", "BASE", "CHAT", "RULES_BOOK", "stakeCentsOf", "extractPointsV1"]) {
     assert.ok(rules.has(n), `rule export ${n}`);
   }
   assert.ok(!rules.has("TileTier"), "types are not values");

@@ -34,6 +34,14 @@ const nextConfig = {
   async headers() {
     return [...securityHeaders(process.env), ...apkDownloadHeaders()];
   },
+  // Pivot 21.10: the season prizes are gone — /season is the plain guild leaderboard; its old rules and results
+  // pages (prize rules, payouts) point there.
+  async redirects() {
+    return [
+      { source: "/season/rules", destination: "/season", permanent: false },
+      { source: "/season/results", destination: "/season", permanent: false },
+    ];
+  },
 };
 
 export default nextConfig;

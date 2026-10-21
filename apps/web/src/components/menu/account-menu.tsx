@@ -21,7 +21,7 @@ const item =
  * nickname (one-tap guest play names the guest itself), Register to keep your raider, Sign out.
  * Signed out: Sign in, Register.
  * Closes on Escape (focus back to the button) and on an outside click.
- * Account & payouts (WP-13: payout address, account standing and appeals, Log out everywhere;
+ * Account & safety (WP-13: account standing and appeals, Log out everywhere;
  * components/account/account-safety.tsx) for registered users.
  * Link accounts (one-time code, components/account/link-accounts.tsx) for registered users. Inside the
  * iDos client Connect wallet becomes a link to spoils.gg (iDos blocks wallet hosts there).
@@ -105,7 +105,7 @@ export function AccountMenu() {
                     setSafety(true);
                   }}
                 >
-                  Account &amp; payouts
+                  Account &amp; safety
                 </button>
                 <Link prefetch={false} href="/economy" className={item}>
                   Economy stats

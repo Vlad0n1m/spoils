@@ -31,9 +31,8 @@ import type { SeasonInfo } from "../season/config";
 import { baseParams, getBasePoll, getBaseState, upgradeBase } from "./base";
 import { countQueries } from "../test/count-queries";
 import { foundGuild, getGuildState, guildAction, joinListFor, publicGuild, searchGuilds, type GuildAction, type GuildActionInput } from "./guild";
-import { guildSpans, nonHolderPairs, prizeHoldersOf, scoreHoldersOf } from "./holders";
+import { guildSpans, nonHolderPairs, scoreHoldersOf } from "./holders";
 import { exitForAccountDeletion, holdTag, officerCapSweep, recruitTermSweep, runDuePending, topPlacesSweep } from "./members";
-import { startGuildCreate } from "./create-pay";
 import { guildSeasonStanding, seasonLeaderboard } from "../season/points";
 import { claimRation } from "./ration";
 import { depositToStorage, withdrawFromStorage } from "./storage";
@@ -333,18 +332,16 @@ describe("history and score holders (M-4, M-5, M-8)", () => {
     assert.ok((await act(kickedAway, "join", { tag: other.tag }, t + GUILD.LEAVE_COOLDOWN_MS)).ok);
     const at = t + GUILD.LEAVE_COOLDOWN_MS + H;
     assert.deepEqual(await scoreHoldersOf(db, g.id, at, LOCK), [a.id, stay.id, kicked.id].sort());
-    assert.deepEqual(await prizeHoldersOf(db, g.id, at, LOCK), [a.id, stay.id, kicked.id].sort());
-    // From the lock on: the roster at T−21 in full; a later leaver stays a score holder, loses the prize right.
+    // From the lock on: the roster at T−21 in full; a later leaver stays a score holder.
     assert.ok((await act(stay, "leave", {}, LOCK + DAY)).ok);
     assert.ok((await act(late, "join", { tag: g.tag }, LOCK + 2 * DAY)).ok);
     assert.deepEqual(await scoreHoldersOf(db, g.id, LOCK + 3 * DAY, LOCK), [a.id, stay.id, kicked.id].sort());
-    assert.deepEqual(await prizeHoldersOf(db, g.id, LOCK + 3 * DAY, LOCK), [a.id, kicked.id].sort());
     // The spans are the contract's columns.
     const spans = await guildSpans(db, [g.id]);
     assert.deepEqual(spans.filter((s) => s.userId === kickedAway.id).map((s) => s.end), ["kicked", null]);
     const lbl = await getGuildState(db, a.id, LOCK + 3 * DAY);
     assert.equal(lbl.guild!.season.rosterLocked, true);
-    assert.equal(lbl.guild!.season.leaveLabel, `Roster is locked: your points stay in [${g.tag}]'s score, but you lose your prize share`);
+    assert.equal(lbl.guild!.season.leaveLabel, `Roster is locked: your points stay in [${g.tag}]'s score`);
     assert.equal((await checkInvariants(db, [guildBaseCheck])).ok, true);
   });
 });
@@ -826,9 +823,7 @@ describe("score holders around T−21 on the real history (M-5, M-8)", () => {
     assert.ok((await act(k, "join", { tag: other.tag }, t + GUILD.LEAVE_COOLDOWN_MS)).ok);
     const at = t + GUILD.LEAVE_COOLDOWN_MS + H;
     assert.deepEqual(await scoreHoldersOf(db, g.id, at, LOCK), [a.id, k.id].sort());
-    assert.deepEqual(await prizeHoldersOf(db, g.id, at, LOCK), [a.id, k.id].sort());
     assert.deepEqual(await scoreHoldersOf(db, other.id, at, LOCK), [b.id]);
-    assert.deepEqual(await prizeHoldersOf(db, other.id, at, LOCK), [b.id]);
     const spans = await guildSpans(db, [g.id, other.id]);
     assert.deepEqual(spans.filter((x) => x.userId === k.id).map((x) => [x.guildId, x.end]), [[g.id, "kicked"], [other.id, null]]);
   });
@@ -865,11 +860,14 @@ describe("Join list after the first extraction and the public page (M-2, GS §4.
   });
 });
 
-describe("M-7 tag holds at the order (create-pay startGuildCreate)", () => {
-  const PAY = { price: async () => ({ usd: 0.00001, at: Date.now() }), samples: null };
-  const order = (u: U, name: string, tag: string, at: number) => startGuildCreate(db, u.id, name, tag, at, { ...PAY, now: () => new Date(at) });
+describe("M-7 tag holds at the founding (5 000 CR, pivot 21.10)", () => {
+  /** POST /api/guild/create with enough CR; the founding is refused before any CR moves. */
+  const order = async (u: U, name: string, tag: string, at: number) => {
+    await db.execute(sql`update users set credits = greatest(credits, ${GUILD.CREATE_CR}) where id = ${u.id}::uuid`);
+    return act(u, "create", { name, tag }, at);
+  };
   const intents = async (u: U) =>
-    Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from spoils_intents where user_id = ${u.id}::uuid`)).rows[0]!.n);
+    Number((await db.execute<{ n: number }>(sql`select count(*)::int as n from credit_ledger where user_id = ${u.id}::uuid and reason = 'guild_create'`)).rows[0]!.n);
 
   test("the tag of a disbanded guild with season points is refused before anyone pays — past the 7-day hold, until Final + 90 days", async () => {
     const a = await user();
@@ -883,14 +881,15 @@ describe("M-7 tag holds at the order (create-pay startGuildCreate)", () => {
     // The plain 7-day hold of a disbanded tag is over; M-7 (guild_tag_holds) still holds it.
     const past7 = gone + GUILD.TAG_HOLD_MS + DAY;
     assert.deepEqual(await order(b, "Copycats", g.tag, past7), { ok: false, code: "tag_taken" });
-    assert.equal(await intents(b), 0, "no payment intent: nothing to pay, no grant to fail");
+    assert.equal(await intents(b), 0, "refused before any CR moves");
     const until = END + (SEASON_RULES.FINAL_DAYS + BASE.TAG_HOLD_AFTER_FINAL_DAYS) * DAY;
     assert.deepEqual(await order(b, "Copycats", g.tag, until - 1), { ok: false, code: "tag_taken" });
     const ok = await order(b, "Copycats", g.tag, until + 1);
     assert.ok(ok.ok, JSON.stringify(ok));
+    assert.equal(await intents(b), 1);
   });
 
-  test("a prize winner's tag (WP-16: holdTag(..., 'prize', null)) is refused for good; without the hold it frees after 7 days", async () => {
+  test("an old prize winner's tag (holdTag(..., 'prize', null), before 21.10) is refused for good; without the hold it frees after 7 days", async () => {
     const a = await user();
     const g = await guild(a);
     assert.ok((await act(a, "disband")).ok, "no season points: at once");

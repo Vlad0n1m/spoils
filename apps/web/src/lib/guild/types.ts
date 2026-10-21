@@ -20,8 +20,6 @@ export interface GuildMemberDto {
   you: boolean;
   joinedAt: number;
   seeker?: boolean;
-  /** Holds this season's pass (eligible for season prizes). */
-  verified: boolean;
   /** M-2: on a recruit seat — "Recruit · 12 days left" (rules book recruitLabel); null on a main seat. */
   recruit?: string | null;
 }
@@ -44,7 +42,7 @@ export interface GuildSeasonDto {
   /** The guild has season points (a disband then waits BASE.DISBAND_DELAY_MS and needs the tag typed). */
   hasPoints: boolean;
   rosterLocked: boolean;
-  /** The season is final (the payout is done): leaving changes nothing for it, the M-4 warning is not shown. */
+  /** The season is final (its board is frozen): leaving changes nothing for it, the M-4 warning is not shown. */
   final: boolean;
   /** The leave confirmation (leaveGuildLabel, M-4). */
   leaveLabel: string;
@@ -61,15 +59,12 @@ export interface GuildInviteOutDto {
   nickname: string;
   level: number;
   expiresAt: number;
-  verified: boolean;
 }
 
 export interface GuildRequestInDto {
   nickname: string;
   level: number;
   at: number;
-  /** Holds this season's pass: the officer sees it before accepting. */
-  verified: boolean;
 }
 
 /** The caller's guild. `invited` / `requests` are filled for officers and the leader only. */
@@ -221,9 +216,7 @@ export interface GuildListItemDto {
   joinMode: GuildJoinMode;
   members: number;
   maxMembers: number;
-  /** Members holding this season's pass. */
-  verified: number;
-  /** The board's members line (GS §6.1, membersLabel): main seats of BASE.SEATS and the verified — "Members 18/20 · ✓ 9". */
+  /** The board's members line (GS §6.1, membersLabel): main seats of BASE.SEATS — "Members 18/20". */
   membersLabel: string;
   /** What the guild wears (B-7): its tag chip, emblem, flag and banner. */
   look: GuildLookDto;
@@ -249,18 +242,7 @@ export interface GuildPublicDto extends GuildListItemDto {
   /** Main and recruit seats (M-1, M-2): "Members 18/20 · Recruits 2/4"; `full` — no seat of either kind. */
   seats: { main: number; recruits: number; label: string; full: boolean; recruitOnly: boolean };
   /** Leader first, then officers, then by join date; `recruit` — on a recruit seat (M-2). */
-  roster: Array<{ nickname: string; level: number; role: GuildRole; verified: boolean; recruit: boolean }>;
-}
-
-/** A guild being founded for SPOILS (create-pay.ts): paid or still being paid, not founded yet. */
-export interface GuildPendingCreateDto {
-  name: string;
-  tag: string;
-  intentId: string;
-  status: "pending" | "paid";
-  expiresAt: number;
-  /** The payment is in, the founding failed (e.g. "in_guild"): it is retried on the next load. */
-  grantError: string | null;
+  roster: Array<{ nickname: string; level: number; role: GuildRole; recruit: boolean }>;
 }
 
 /** GET /api/guild */
@@ -271,11 +253,9 @@ export interface GuildStateDto {
   requests: GuildRequestOutDto[];
   /** The pause after leaving / a kick: no guild before this (null = none). */
   cooldownUntil: number | null;
-  /** The caller's unfinished paid founding (Create shows it). */
-  pendingCreate: GuildPendingCreateDto | null;
-  /** The caller holds this season's pass. */
-  verified: boolean;
-  limits: { maxMembers: number; maxRequests: number; createUsdCents: number; nameMax: number; tagMax: number; descriptionMax: number };
+  /** The caller's CR balance (Create shows whether GUILD.CREATE_CR is affordable). */
+  credits: number;
+  limits: { maxMembers: number; maxRequests: number; createCr: number; nameMax: number; tagMax: number; descriptionMax: number };
 }
 
 /** GET /api/guild/search */
@@ -326,7 +306,7 @@ export type GuildErrCode =
   | "bad_text"
   | "name_taken"
   | "tag_taken"
-  | "create_pending"
+  | "no_credits"
   | "not_officer"
   | "not_leader"
   | "rank"
@@ -398,7 +378,6 @@ export interface GuildOkBody {
   runAt?: number;
 }
 
-/** POST /api/guild/create success body: pay this intent (components/spoils-pay/pay-client.ts payIntent). */
 /** POST /api/guild/design/buy, /api/guild/workshop/print: the payment intent to pay (B-7, GS §4.6). */
 export interface GuildPayOkBody {
   ok: true;
@@ -406,13 +385,6 @@ export interface GuildPayOkBody {
   intent: import("../spoils-pay/ledger").IntentDto;
 }
 
-export interface GuildCreateOkBody {
-  ok: true;
-  message: string;
-  name: string;
-  tag: string;
-  intent: import("../spoils-pay/ledger").IntentDto;
-}
 
 /**
  * What a guild wears (B-7; lib/guild/cosmetics.ts guildLooks): the tag colour and frame, the emblem, the flag

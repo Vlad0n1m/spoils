@@ -11,8 +11,8 @@
  * line's state — `shadow` for a shadow mute or a spam wave (CHAT.FILTER.WAVE, filter step 9 of HW
  * §11.3 in every channel — Global, Guild and Party: the same text from ≥ ACCOUNTS accounts within WINDOW_MS in
  * the channel — the third and later lines, with an automatic `spam` report),
- * `hidden` while an auto hide runs (CHAT.AUTO.HIDE_MS); mentions resolved to accounts; the STAFF badge by role
- * and the verified mark; then Global's auto slow mode.
+ * `hidden` while an auto hide runs (CHAT.AUTO.HIDE_MS); mentions resolved to accounts; the STAFF badge by role;
+ * then Global's auto slow mode.
  */
 import { sql } from "drizzle-orm";
 import { CHAT, parseChatChannel, type ChatChannelKind } from "@extract/shared";
@@ -232,7 +232,6 @@ export async function sendLine(db: Db, ctx: ChatContext, channel: string, raw: u
     } else if (ctx.restrictions.hide) state = "hidden";
     const meta: Record<string, unknown> = {};
     if (ctx.admin) meta.staff = true;
-    if (ctx.verified) meta.verified = true;
     const line = await insertLine(
       tx,
       {

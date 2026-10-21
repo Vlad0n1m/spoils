@@ -8,8 +8,6 @@ import { countAndSample, type CheckDef } from "./check";
  *   journal (the earning account: orig_user_id when a merge re-pointed the row). Sample `season:user:week`.
  * - season_compensations: a compensating row voids a row of the same season, account and source, never more
  *   than that row had (Σ voids of a row ≥ −its points), and an original row is never negative. Sample `id`.
- * - season_claims_roster: at most one claim per account (the key) and every claim is a row of the T−21 roster
- *   of its guild — the score after T−21 counts by season_rosters only. Sample `season:user`.
  * - season_guild_weeks_closed: the cache of a closed week equals the journal's S of the week over the rows it
  *   was closed with (points + bonus ≤ Σ the guild's rows of that week that were not held, as the journal stood when
  *   the cache was written — rows and marks up to updated_at: a void or hold of the review after the close never
@@ -54,19 +52,6 @@ export const seasonCompensationsCheck: CheckDef = {
       select o.id::text from season_points o
       where o.voids_id is null and (o.points < 0
         or o.points + coalesce((select sum(c.points) from season_points c where c.voids_id = o.id), 0) < 0)`,
-    ),
-};
-
-export const seasonClaimsCheck: CheckDef = {
-  key: "season_claims_roster",
-  title: "Право на приз: одна заявка на аккаунт, и только из состава T−21 своей гильдии",
-  run: (tx) =>
-    countAndSample(
-      tx,
-      sql`
-      select c.season_id || ':' || c.user_id::text as id from season_claims c
-      left join season_rosters r on r.season_id = c.season_id and r.user_id = c.user_id and r.guild_id = c.guild_id
-      where r.user_id is null`,
     ),
 };
 
@@ -143,7 +128,6 @@ export const seasonRosterScoreCheck: CheckDef = {
 export const SEASON_CHECKS: readonly CheckDef[] = [
   seasonUserWeeksCheck,
   seasonCompensationsCheck,
-  seasonClaimsCheck,
   seasonGuildWeeksCheck,
   seasonScoredItemsCheck,
   seasonRosterScoreCheck,

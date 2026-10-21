@@ -1,11 +1,11 @@
 /**
  * The v1 season API views (GS §6.8, WP-11): GET /api/season/board (public, memo BOARD.API_MEMO_MS per
- * process and `s-maxage`; the header's live prize pool), /board/daily (a day's snapshot, GS §6.6 «Daily
+ * process and `s-maxage`), /board/daily (a day's snapshot, GS §6.6 «Daily
  * standings»), /board/me (the caller's `You` block, no-store), /rules (the rules book, its hash and the public
  * changelog) and /digests (the closed weeks' digests with the totals per guild, GS §8.7).
  *
- * /board/me is polled by every player's Season tab, so its season-wide part is shared: the ranked board and the
- * NFT places (one per season) and each guild's row and prize split (one per guild) are memoized for
+ * /board/me is polled by every player's Season tab, so its season-wide part is shared: the ranked board (one per
+ * season) and each guild's row (one per guild) are memoized for
  * BOARD.API_MEMO_MS per process, as the public board is; only the caller's own journal rows and weekly limit are
  * read fresh on every call. The board's week tabs ask for the guild's rows of this and last week too (`weeks`): the
  * week boards are memoized per season and week, the guild's rows per guild; the Contribution tab asks for the
@@ -18,12 +18,8 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
   RESOURCE_KEYS,
-  SEASON,
   SEASON_RULES,
   SEASON_RULES_V,
-  prizeCheckLabel,
-  prizePoolLabel,
-  prizeShareLabel,
   resourceW,
   rulesCanonicalJson,
   weeklyAccountLimitLabel,
@@ -33,24 +29,18 @@ import {
 import type { Db } from "../inventory/db";
 import type { Q } from "../social/common";
 import { seasonNow, weekBounds, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo } from "./config";
-import { boardDto, guildSeasonStanding, nftPlaceGuilds, prizePlaces, rankBoard, type BoardScope } from "./board";
-import { guildPrizeShares, prizeEligibleCounts } from "./claims";
+import { boardDto, guildSeasonStanding, rankBoard, type BoardScope } from "./board";
 import { guildLooks } from "../guild/cosmetics";
 import { guildTotalLines, voidedLines } from "./digest";
 import { heldSql } from "./marks";
-import { poolTotal } from "./pool-balance";
-import { passStatus } from "./verified";
-import { payWallets } from "../spoils-pay/config";
-import { seasonPool } from "../spoils-pay/ledger";
-import type { BoardDto, BoardLookDto, BoardMeDto, BoardPoolDto, BoardRowDto, DailyStandingsDto, DigestDto, DigestGuildDto, MyPointRowDto, RulesDto, SeasonMemberDto } from "./types";
+import type { BoardDto, BoardLookDto, BoardMeDto, BoardRowDto, DailyStandingsDto, DigestDto, DigestGuildDto, MyPointRowDto, RulesDto, SeasonMemberDto } from "./types";
 
 const memo = new Map<string, { at: number; dto: BoardDto }>();
 
 type Ranked = Awaited<ReturnType<typeof rankBoard>>;
-type Split = Awaited<ReturnType<typeof guildPrizeShares>>;
-/** /board/me's shared parts (module doc): per season the board and the NFT places, per guild its row and split. */
-const coreMemo = new Map<string, { at: number; v: Promise<{ b: Ranked; blocking: string[] }> }>();
-const guildMemo = new Map<string, { at: number; v: Promise<{ row: BoardRowDto | null; split: Split | null }> }>();
+/** /board/me's shared parts (module doc): per season the board, per guild its row. */
+const coreMemo = new Map<string, { at: number; v: Promise<{ b: Ranked }> }>();
+const guildMemo = new Map<string, { at: number; v: Promise<{ row: BoardRowDto | null }> }>();
 /** The week boards (`<season>:<week date>`) and a guild's rows on this and last week's board (`<season>:<guild>`). */
 const weekMemo = new Map<string, { at: number; v: Promise<Ranked> }>();
 const guildWeeksMemo = new Map<string, { at: number; v: Promise<{ current: BoardRowDto | null; prev: BoardRowDto | null }> }>();
@@ -99,12 +89,9 @@ function remember<T>(m: Map<string, { at: number; v: Promise<T> }>, key: string,
   return v;
 }
 
-/** The season board and its NFT places, memoized per season for BOARD.API_MEMO_MS per process (module doc). */
-function seasonCore(db: Db, season: SeasonInfo, now: number): Promise<{ b: Ranked; blocking: string[] }> {
-  return remember(coreMemo, season.pointsId, now, async () => {
-    const b = await rankBoard(db, season, { at: now, scope: "season" });
-    return { b, blocking: nftPlaceGuilds(await prizePlaces(db, b.season, b.ranked)) };
-  });
+/** The season board, memoized per season for BOARD.API_MEMO_MS per process (module doc). */
+function seasonCore(db: Db, season: SeasonInfo, now: number): Promise<{ b: Ranked }> {
+  return remember(coreMemo, season.pointsId, now, async () => ({ b: await rankBoard(db, season, { at: now, scope: "season" }) }));
 }
 
 /**
@@ -115,36 +102,13 @@ export async function sharedSeasonBoard(db: Db, season: SeasonInfo, now: number)
   return (await seasonCore(db, season, now)).b;
 }
 
-/** The board header's live prize pool (GS §6.1): the pool wallet on chain + what iDos spends still owe it. */
-export async function boardPool(db: Db, season: Pick<SeasonInfo, "id">): Promise<BoardPoolDto> {
-  const wallet = payWallets()?.pool ?? null;
-  const ledger = await seasonPool(db, season.id);
-  return {
-    total: await poolTotal(ledger, wallet),
-    wallet,
-    label: prizePoolLabel(),
-    places: SEASON_RULES.PRIZE.POOL_BPS.map((bps, k) => ({ place: k + 1, bps, nft: SEASON_RULES.PRIZE.NFT[k] ?? "" })),
-  };
-}
-
 /** GET /api/season/board (memoized per scope and week). */
 export async function publicBoard(db: Db, opts: { scope: BoardScope; week: "current" | "prev"; now: number; season?: SeasonInfo }): Promise<BoardDto> {
   const season = opts.season ?? (await seasonNow(db, opts.now));
   const key = `${season.pointsId}:${opts.scope}:${opts.week}`;
   const hit = memo.get(key);
   if (hit && opts.now - hit.at >= 0 && opts.now - hit.at < SEASON_RULES.BOARD.API_MEMO_MS) return hit.dto;
-  const dto = await boardDto(db, season, {
-    at: opts.now,
-    scope: opts.scope,
-    week: opts.week,
-    // A week tab's prize column is the season's (boardDto): the memoized season board, read once for every view.
-    ...(opts.scope === "week" ? { seasonBoard: (await seasonCore(db, season, opts.now)).b } : {}),
-    pool: await boardPool(db, season),
-    eligible: async (ids, b, places) =>
-      season.preseason
-        ? new Map()
-        : prizeEligibleCounts(db, season, ids.filter((g) => (places.get(g) ?? Infinity) <= SEASON_RULES.TOP_PLACES), opts.now, { holders: b.holders, blocking: nftPlaceGuilds(places) }),
-  });
+  const dto = await boardDto(db, season, { at: opts.now, scope: opts.scope, week: opts.week });
   await withLooks(db, dto.rows);
   memo.set(key, { at: opts.now, dto });
   return dto;
@@ -167,8 +131,7 @@ function guildWeekRows(db: Db, season: SeasonInfo, gid: string, now: number): Pr
       // Week 1 has no last week: no pinned row under `Last week` (boardDto shows that tab empty).
       if (no < 1) return null;
       const board = await weekBoard(db, season, weekDateOf(season, weekBounds(season, no).start), now);
-      const { b } = await seasonCore(db, season, now);
-      const dto = await boardDto(db, season, { at: now, scope: "week", week, limit: 0, include: [gid], honor: false, board, seasonBoard: b });
+      const dto = await boardDto(db, season, { at: now, scope: "week", week, limit: 0, include: [gid], honor: false, board });
       return (await withLooks(db, dto.rows)).find((x) => x.guildId === gid) ?? null;
     };
     return { current: await rowOf("current"), prev: await rowOf("prev") };
@@ -178,7 +141,7 @@ function guildWeekRows(db: Db, season: SeasonInfo, gid: string, now: number): Pr
 /**
  * GET /api/season/board/me (module doc). `weeks`: add the guild's rows of this and last week's board (the board's
  * week tabs, `?weeks=1`). `journal: false` (`?journal=0` — the guild board and the Season tab, which poll it only for
- * the guild block and the pass): the caller's own journal is not read — `rows` and `week.bySource` empty,
+ * the guild block): the caller's own journal is not read — `rows` and `week.bySource` empty,
  * `seasonCounted` 0 and `journal: false` in the answer — so a board poll never pays for the 100-row journal.
  */
 export async function boardMe(
@@ -209,7 +172,6 @@ export async function boardMe(
         from season_points p where p.season_id = ${season.pointsId} and p.user_id = ${me}::uuid`)
     : { rows: [] as Array<{ counted: number | null }> };
   const bounds = weekBounds(season, weekNoOf(season, now));
-  const pass = await passStatus(db, me, season.id);
   // GS §9.5: each row with what it comes from — tier and leg, the reference (a compensating row: the voided row's),
   // the PvP victim's guild, a donation's units (guild_donations; the donate ref is `<donation id>:<event id>`).
   type JournalRow = {
@@ -253,31 +215,18 @@ export async function boardMe(
   const mg = m.rows[0];
   if (mg) {
     const gid = mg.guild_id.toLowerCase();
-    const { row, split } = await remember(guildMemo, `${season.pointsId}:${gid}`, now, async () => {
-      const { b, blocking } = await seasonCore(db, season, now);
+    const { row } = await remember(guildMemo, `${season.pointsId}:${gid}`, now, async () => {
+      const { b } = await seasonCore(db, season, now);
       // The guild's own row wherever it stands (GS §6.1: the top and the player's row at the bottom); null when the
       // guild has nothing counted this season (no place).
       const dto = await boardDto(db, season, { at: now, scope: "season", week: "current", limit: 0, include: [gid], honor: false, board: b });
       await withLooks(db, dto.rows);
-      // GS §7.3 through the rules book's prizeSplit (cap, leavers after the lock); Z-7 against the NFT places' holders.
-      const split = season.preseason ? null : await guildPrizeShares(db, season, gid, now, { holders: b.holders, blocking });
-      return { row: dto.rows.find((x) => x.guildId === gid) ?? null, split };
+      return { row: dto.rows.find((x) => x.guildId === gid) ?? null };
     });
-    const right = split?.rights.get(me) ?? null;
-    const mine = right && right.guildId === gid ? right : null;
-    const p = mine?.p ?? 0;
-    const share = split?.share.get(me) ?? 0;
     guild = {
       guildId: gid,
       tag: mg.tag,
       row,
-      contributionMilli: p,
-      share,
-      shareLabel: prizeShareLabel(share),
-      eligible: mine?.ok ?? false,
-      spoils: mine?.spoils ?? false,
-      checks: mine?.checks ?? [],
-      checkLabels: (mine?.checks ?? []).map(prizeCheckLabel),
       ...(opts.weeks ? { weekRows: await guildWeekRows(db, season, gid, now) } : {}),
       // Nicknames are unique (users_nickname_idx): the shared list marks the caller by theirs.
       ...(opts.members ? { members: (await guildMembers(db, season, gid, now)).map((x) => ({ ...x, you: x.nickname === mg.nickname })) } : {}),
@@ -293,7 +242,6 @@ export async function boardMe(
     },
     seasonCounted: Number(tot.rows[0]?.counted ?? 0),
     journal,
-    pass: { has: pass.has, since: pass.since, usdCents: SEASON.PASS_USD_CENTS },
     account: { weekCounted, weekLimit: SEASON_RULES.ACCOUNT_WEEK_MAX, label: weeklyAccountLimitLabel(weekCounted) },
     guild,
     rows,

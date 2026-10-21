@@ -120,13 +120,13 @@ describe("send (HW §11.3–§11.4)", () => {
     assert.ok(s2.ok && s2.line.staff, "no limits for admins, the STAFF badge by role");
   });
 
-  test("Global: new accounts locked, the pass unlocks; the guild needs no age; guests write nowhere", async () => {
+  test("Global: new accounts locked (an old season pass no longer unlocks it); the guild needs no age; guests write nowhere", async () => {
     const fresh = await user({ ageMs: HOUR, level: 20 });
     const r = await send(fresh, G, "hi all");
     assert.ok(!r.ok && r.error === "chat_locked_new" && r.status === 403);
     await db.execute(sql`insert into season_passes (season_id, user_id) values (${currentSeason().id}, ${fresh.id}::uuid)`);
     const v = await send(fresh, G, "hi all");
-    assert.ok(v.ok && v.line.verified, "verified writes at once (✓)");
+    assert.ok(!v.ok && v.error === "chat_locked_new", "the pass gives nothing since the 21.10 pivot");
     const low = await user({ level: CHAT.GLOBAL_WRITE.MIN_LEVEL - 1 });
     const g = await guild("LOW", [low, "member"]);
     assert.ok(!(await send(low, G, "hi")).ok);

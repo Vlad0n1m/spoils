@@ -3,8 +3,7 @@ import { PRESEASON_NOTE } from "@extract/shared";
 
 /**
  * GS §1 preseason banner (WP-1): points earned now reset when the hex world launches; Season 1 runs
- * its 100 days from the launch and a pass bought now stays valid for it. Shown on /season, in the
- * lobby's Season tab, next to the pass purchase and in the home page season teaser while
+ * its 100 days from the launch. Shown on /season and in the lobby's Season tab while
  * SeasonInfoDto.preseason is set.
  */
 export function PreseasonNote({ className, size = "sm" }: { className?: string; size?: "sm" | "lg" }) {

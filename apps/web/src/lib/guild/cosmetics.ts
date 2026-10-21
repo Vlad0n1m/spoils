@@ -49,7 +49,6 @@ import type { GrantIntent } from "../spoils-pay/grants";
 import { seasonNow, type SeasonInfo } from "../season/config";
 import { findUserByNickname, lockUsers, type Q } from "../social/common";
 import { addStoreBp, baseParams, lockBase, logBase, readStore } from "./base";
-import { orderAlive } from "./create-pay";
 import { lockLiveGuild, memberRow, systemLine } from "./members";
 import { isOfficer } from "./rules";
 import type { GuildCosmeticsDto, GuildErrCode, GuildLookDto } from "./types";
@@ -143,6 +142,17 @@ async function pendingOrders(q: Q, guildId: string, forUpdate = false): Promise<
     where o.guild_id = ${guildId}::uuid and o.status = 'pending' order by o.created_at
     ${forUpdate ? sql`for update of o` : sql``}`);
   return r.rows;
+}
+
+/** A started payment keeps an order alive this long after its price expired (a late landing). */
+const STARTED_GRACE_MS = 10 * 60_000;
+
+/** The order's intent can still be paid at `now` (or is paid). */
+function orderAlive(o: { status: "pending" | "paid"; expires_at: Date | string; backend: string | null; last_signature: string | null }, now: number): boolean {
+  if (o.status === "paid") return true;
+  const exp = new Date(o.expires_at).getTime();
+  const started = o.backend !== null || o.last_signature !== null;
+  return exp > now || (started && exp + STARTED_GRACE_MS > now);
 }
 
 /** An order's intent can still be paid (or is paid and delivering): it holds the design / the printed BP. */

@@ -13,12 +13,9 @@ import { useSeeker } from "@/components/seeker/seeker-store";
 import { useLobby } from "@/lib/lobby/lobby-context";
 import { cosmeticLabel } from "@/lib/lobby/levels";
 import { playUi } from "@/game/audio/ui-sounds";
-import { idosTicket } from "@/lib/idos/client-session";
-import { refreshSpoilsBalance } from "./spoils-balance-store";
-import type { SpoilsQuestInfo } from "@/lib/idos/spoils-rules";
 
-/** GET /api/quests: the shared QuestsDto plus `spoils` while SPOILS for tasks is on (lib/idos/spoils-grants). */
-export type QuestsData = QuestsDto & { spoils?: SpoilsQuestInfo };
+/** GET /api/quests: the shared QuestsDto (tasks pay XP and cosmetics only since the 21.10 pivot). */
+export type QuestsData = QuestsDto;
 
 export interface QuestActResult {
   ok: boolean;
@@ -77,7 +74,6 @@ export function QuestsProvider({ active, children }: { active: boolean; children
   const [seen, setSeen] = useState<string | null>(null);
   const seq = useRef(0);
   const prevMarks = useRef<number | null>(null);
-  const lastSpoilsSync = useRef(0);
 
   useEffect(() => setSeen(readSeen()), []);
 
@@ -147,22 +143,6 @@ export function QuestsProvider({ active, children }: { active: boolean; children
     const t = window.setTimeout(() => void reload(), wait);
     return () => window.clearTimeout(t);
   }, [userKey, active, resetAt, serverTime, reload]);
-
-  // SPOILS for tasks: grants waiting for an iDos session go out with the iDos client's live ticket
-  // (POST /api/idos/spoils/sync); at most every 30 s, then the sheet reloads to show what was paid.
-  const spoilsWaiting = data?.spoils?.waiting ?? 0;
-  useEffect(() => {
-    if (!userKey || !active || spoilsWaiting <= 0) return;
-    const ticket = idosTicket();
-    if (!ticket || Date.now() - lastSpoilsSync.current < 30_000) return;
-    lastSpoilsSync.current = Date.now();
-    void (async () => {
-      const r = await post("/api/idos/spoils/sync", { ticket });
-      const moved = Number(r.json?.claimed ?? 0) + Number(r.json?.iou ?? 0) + Number(r.json?.failed ?? 0);
-      if (Number(r.json?.claimed ?? 0) > 0) void refreshSpoilsBalance({ after: true });
-      if (moved > 0) await reload();
-    })();
-  }, [userKey, active, spoilsWaiting, reload]);
 
   const reroll = useCallback(
     async (slot: number): Promise<QuestActResult> => {

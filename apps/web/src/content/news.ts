@@ -101,7 +101,7 @@ export function newsPosts(sol: boolean = true): readonly NewsPost[] {
     tag: "event",
     tags: ["spoils", "quests"],
     intro:
-      "Daily tasks now pay **SPOILS tokens** to accounts linked to iDos Games: **100** for your first task of the day, **200** for the second and **500** for the third.",
+      "Update 21.10: SPOILS rewards for daily tasks are off for now; the game comes first. Before that, daily tasks paid **SPOILS tokens** to accounts linked to iDos Games: **100** for your first task of the day, **200** for the second and **500** for the third.",
     body: [
       "Daily tasks now pay SPOILS: 100, 200 and 500 for your 1st, 2nd and 3rd task of the day.",
       "Rewards go to your iDos Games account. Play on iDos Games or link it from the account menu.",
@@ -121,13 +121,12 @@ export function newsPosts(sol: boolean = true): readonly NewsPost[] {
   {
     id: "2026-10-09-spoils-rewards",
     date: "2026-10-09",
-    title: "$SPOILS rewards are coming",
+    title: "One account everywhere",
     tag: "event",
     tags: ["spoils", "accounts"],
     intro:
-      "Soon you'll earn **SPOILS tokens** for quests and raids. Nothing is paid out yet, and there are no amounts or dates to share. Gear up now: loot, build your kit, level up.",
+      "Play the same raider on spoils.gg, the Android app and iDos Games. Update 21.10: SPOILS rewards for quests and raids are off for now. The game comes first.",
     body: [
-      "$SPOILS rewards are coming: soon you'll earn SPOILS tokens for quests and raids.",
       "Gear up now: loot, build your kit, level up.",
       "One account everywhere: play the same raider on spoils.gg, the Android app and iDos Games. Link them with a one-time code from the account menu.",
       "The SPOILS token trades on its iDos Games page.",
@@ -143,7 +142,7 @@ export function newsPosts(sol: boolean = true): readonly NewsPost[] {
       },
       {
         heading: "SPOILS token",
-        items: ["Buy or sell SPOILS on [its iDos Games page](https://idosgames.com/app/8YECHSD4/). Rewards will be paid in the same token once they start."],
+        items: ["Buy or sell SPOILS on [its iDos Games page](https://idosgames.com/app/8YECHSD4/)."],
       },
     ],
   },

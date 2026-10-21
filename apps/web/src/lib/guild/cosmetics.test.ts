@@ -1,7 +1,7 @@
 /**
  * WP-12 B-7 and the workshop (docs/GUILD_SEASON_RULES.md §4.6) against the package's test database, through the
  * real payment rails (lib/spoils-pay: an intent, paid from a fake iDos balance, the registered grant handler):
- * a design is refused without Vlad's price; priced, the leader or an officer buys it (50/50 splits, one live
+ * a design is refused without Vlad's price; priced, the leader or an officer buys it (all to the owner since 21.10, one live
  * order per guild and design), the grant gives it to the guild once; a slot takes only an owned design of its
  * kind once the base level opened it, and the look shows on the guild tab, the public page and the Join list.
  * The workshop prints only with its tier and a fee: the BP leave the store at the start (oil reserve kept),
@@ -48,7 +48,7 @@ const SEASON: SeasonInfo = {
 };
 const MINT = "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";
 const addr = () => Keypair.generate().publicKey.toBase58();
-const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "s1", wallets: { owner: addr(), pool: addr() } };
+const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "s1", wallets: { owner: addr() } };
 /** $1 = 250 000 SPOILS. */
 const PRICE = { usd: 0.000004, at: NOW };
 const PAY = { cfg: CFG, price: async () => PRICE, now: () => new Date(NOW), samples: null };
@@ -110,7 +110,7 @@ const logKinds = async (guildId: string) =>
 const pay = (u: U, intentId: string) => payIntentWithIdos(db, u.id, PLAYER, intentId, { pay: fakePay, now: () => new Date(NOW) });
 
 describe("B-7 designs: bought for SPOILS by the guild, worn in the slots the base opened", () => {
-  test("no price → not sold; priced → the leader's intent (50/50), one live order per design, the grant gives it to the guild once", async () => {
+  test("no price → not sold; priced → the leader's intent (100 % owner), one live order per design, the grant gives it to the guild once", async () => {
     const a = await user();
     const o = await user();
     const m = await user();
@@ -124,7 +124,7 @@ describe("B-7 designs: bought for SPOILS by the guild, worn in the slots the bas
     assert.ok(r.ok);
     assert.equal(r.intent.reason, "guild_design");
     assert.equal(r.intent.spoils, "500000");
-    assert.deepEqual(r.intent.splits.map((s) => [s.kind, s.spoils]), [["owner", "250000"], ["pool", "250000"]]);
+    assert.deepEqual(r.intent.splits.map((s) => [s.kind, s.spoils]), [["owner", "500000"]]);
     assert.equal((await startDesignBuy(db, a.id, "gd_tag_sky", NOW, priced) as { intent: { id: string } }).intent.id, r.intent.id, "a retry gets the same intent");
     assert.deepEqual(await startDesignBuy(db, o.id, "gd_tag_sky", NOW, priced), { ok: false, code: "cosmetic_pending" });
     assert.equal((await pay(a, r.intent.id)).status, "granted");

@@ -3,7 +3,8 @@
  * `awardSessionPoints` inside its transaction for a registered player's exit of a live raid. Rows are built by
  * points.ts from the session (session-summary.ts — the Steppe's one-leg adapter until WP-8's legs) and the
  * journal, and written whole, also with 0 (zero_reason). Order: extract, boss, each kill (judged against the
- * rows already written, so two kills of one victim in one exit count once), the verified daily bonus.
+ * rows already written, so two kills of one victim in one exit count once). The P-8 verified daily bonus is gone
+ * with the season pass (pivot 21.10); its old rows stay in the journal.
  *
  * - Season: the `seasons` row holding the exit time (config.ts); nothing after its end or before its start.
  * - P-1 / §5.8 / §8.4: points.ts p1Verdict — staff (users.role admin, analytics_exclude, or directly linked to
@@ -11,42 +12,39 @@
  * - P-7: the victim's session (the entry this kill ended, victimSession), the kill's UTC day for the day limits
  *   (counted = a pvp row with points > 0), the pair limit by the guilds of the two sessions, the victim guild's
  *   legitimacy (≥ PVP.LEGIT_MIN_POINTS counted non-PvP points over PVP.LEGIT_WINDOW_DAYS before the kill).
- * - P-8: once a UTC day per member (ref `<season>:<day>:<user>`), only for the session's counted guild.
  * - P-11: season_user_weeks of the account, locked per week (the only row an exit locks — no hot row per
  *   guild); a row past ACCOUNT_WEEK_MAX keeps what fits (`account_week_max`).
  * - P-10: a row above rowCap counts 0 (`row_cap`) and alerts. §8.7: with economy_params.season_points_paused
  *   every new row gets a `hold` mark (season_point_marks).
  * - P-2: the session's raid-found uniques (scoredItemIds) get items.scored_at with the extract row that counts them.
  * Locks, always in this order: the victims' advisory locks (sorted), the guild-pair-day advisory locks of P-7
- * (sorted), the account's week rows (sorted), the guild-day advisory lock of P-8. Idempotent: season_points is
+ * (sorted), the account's week rows (sorted). Idempotent: season_points is
  * unique on (source, ref_id), and applyExit runs
  * once per exit (raid_exits).
  */
 import { sql } from "drizzle-orm";
-import { SEASON_RULES, accountWeekCredit, seasonDay, type TileTier, type ZeroReason } from "@extract/shared";
+import { SEASON_RULES, accountWeekCredit, type TileTier, type ZeroReason } from "@extract/shared";
 import type { Tx } from "../inventory/db";
 import { seasonSanctionKinds } from "../integrity/sanctions";
 import { sendAlert } from "../integrity/alert";
 import { PARAM_SEASON_POINTS_PAUSED, PAUSE_HOLD_NOTE, pointsPaused } from "./marks";
 import { seasonAt, seasonOpen, weekDateOf, type SeasonInfo } from "./config";
-import { p1Verdict, pvpRow, bossRow, extractRow, verifiedRow, type KillContext, type P1Verdict, type PointRowDraft } from "./points";
+import { p1Verdict, pvpRow, bossRow, extractRow, type KillContext, type P1Verdict, type PointRowDraft } from "./points";
 import { steppeSummary, type SessionKill, type SessionSummary, type SteppeExit } from "./session-summary";
-import { passStatus } from "./verified";
 import { ensureUserWeek } from "./user-weeks";
 
 export { PARAM_SEASON_POINTS_PAUSED };
 
 const DAY_MS = 86_400_000;
 /**
- * Advisory lock namespaces: the P-7 victim day (one counted death a victim a day), the P-8 guild day and the P-7
- * guild pair day (PAIR_DAILY). 727_103 / 727_104 are the roster lock (roster-lock.ts) and the season week (marks.ts).
+ * Advisory lock namespaces: the P-7 victim day (one counted death a victim a day) and the P-7 guild pair day
+ * (PAIR_DAILY); 727_102 was the removed P-8 guild day. 727_103 / 727_104 are the roster lock (roster-lock.ts) and the season week (marks.ts).
  */
 const VICTIM_LOCK_NS = 727_101;
-const VERIFIED_LOCK_NS = 727_102;
 const PAIR_LOCK_NS = 727_105;
 
 /** Counted points of the session by source (rows actually written). */
-export type ExitPoints = Partial<Record<"extract" | "boss" | "pvp" | "verified_daily", number>>;
+export type ExitPoints = Partial<Record<"extract" | "boss" | "pvp", number>>;
 
 const utcDay = (ms: number): { from: Date; to: Date } => {
   const from = Math.floor(ms / DAY_MS) * DAY_MS;
@@ -346,36 +344,6 @@ export async function awardSummary(tx: Tx, s: SessionSummary, season: SeasonInfo
     add("pvp", (await writeRow(tx, c, pvpRow(s, kill, ctx, p1))).points);
   }
 
-  // P-8: the verified daily bonus — a verified member of the session's counted guild, once a UTC day.
-  if (p1.guildId && mem) {
-    const pass = await passStatus(tx, userId, season.id);
-    if (pass.has) {
-      const ref = `${season.pointsId}:${seasonDay(s.exitAt)}:${userId}`;
-      // One bonus a member a day: on the WP-1 release day the old web may have paid today's under the pass
-      // season's id (refs never move between ids), so the preseason looks for that ref too.
-      const legacy = season.pointsId !== season.id ? `${season.id}:${seasonDay(s.exitAt)}:${userId}` : ref;
-      const paid = await tx.execute(sql`select 1 from season_points where source = 'verified_daily' and ref_id in (${ref}, ${legacy}) limit 1`);
-      if (paid.rows.length === 0) {
-        const day = utcDay(s.exitAt);
-        await tx.execute(sql`select pg_advisory_xact_lock(${VERIFIED_LOCK_NS}, hashtext(${`${season.pointsId}:${p1.guildId}:${seasonDay(s.exitAt)}`}))`);
-        const today = await tx.execute<{ n: number }>(sql`
-          select count(*)::int as n from season_points
-          where season_id = ${season.pointsId} and guild_id = ${p1.guildId}::uuid and source = 'verified_daily' and points > 0
-            and at >= ${day.from} and at < ${day.to}`);
-        const row = verifiedRow(
-          s,
-          {
-            passAtEntry: pass.since !== null && pass.since <= s.enteredAt,
-            tenureMsAtEntry: s.enteredAt - mem.joinedAt,
-            guildVerifiedToday: Number(today.rows[0]?.n ?? 0),
-            ref,
-          },
-          p1,
-        );
-        add("verified_daily", (await writeRow(tx, c, row)).points);
-      }
-    }
-  }
   return out;
 }
 

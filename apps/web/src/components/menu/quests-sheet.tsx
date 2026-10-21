@@ -11,12 +11,8 @@ import { Panel } from "./panel";
 import { usePass } from "./pass-context";
 import { PassTab } from "./pass-tab";
 import { useQuests } from "./quests-context";
-import { idosClientSession } from "@/lib/idos/client-session";
-import { SPOILS_TASK_REWARDS, type SpoilsQuestInfo } from "@/lib/idos/spoils-rules";
 import { RewardsTab } from "./rewards-tab";
-import { EarnTab, useSocialTasks } from "./earn-tab";
 import { fmtInt } from "./xp-bar";
-import { SPOILS_SOON_TEXT, SpoilsSoonTag, TradeSpoilsLink } from "@/components/spoils-rewards";
 
 /** "5h 12m", "12m", "<1m" until `at`. */
 export function fmtUntil(at: number, now: number): string {
@@ -26,10 +22,10 @@ export function fmtUntil(at: number, now: number): string {
   return h > 0 ? `${h}h ${mins % 60}m` : `${mins}m`;
 }
 
-export type QuestsTab = "today" | "earn" | "rewards" | "pass";
-const TABS: readonly QuestsTab[] = ["today", "earn", "rewards", "pass"];
-const TAB_LABELS: Readonly<Record<QuestsTab, string>> = { today: "Today", earn: "Earn", rewards: "Rewards", pass: "Alpha Pass" };
-const SHEET_TITLE: Readonly<Record<QuestsTab, string>> = { today: "Daily tasks", earn: "Earn SPOILS", rewards: "Rewards", pass: "Alpha Pass" };
+export type QuestsTab = "today" | "rewards" | "pass";
+const TABS: readonly QuestsTab[] = ["today", "rewards", "pass"];
+const TAB_LABELS: Readonly<Record<QuestsTab, string>> = { today: "Today", rewards: "Rewards", pass: "Alpha Pass" };
+const SHEET_TITLE: Readonly<Record<QuestsTab, string>> = { today: "Daily tasks", rewards: "Rewards", pass: "Alpha Pass" };
 
 /**
  * Daily tasks, level rewards and the Alpha Pass (RETENTION.md §3, §5; GAME_DESIGN §18e): a drawer
@@ -37,20 +33,17 @@ const SHEET_TITLE: Readonly<Record<QuestsTab, string>> = { today: "Daily tasks",
  * full game screens.
  * Today: the three tasks with progress, the day's free swap, task XP today, marks. Rewards: the next
  * reward, what to wear (title, name colour, badge frame — unlocked ones only, the server checks
- * again) and every reward by level and by task marks. Not a URL panel: opened by the tasks strip,
+ * again) and every reward by level and by task marks. Tasks pay XP and cosmetics only (the SPOILS task rewards
+ * and the Earn tab went with the 21.10 pivot). Not a URL panel: opened by the tasks strip,
  * the Tasks button, the top-bar badge, the LEVEL N window and the phone's More sheet.
  */
 export function QuestsSheet({ tab, onTab, onClose }: { tab: QuestsTab; onTab: (t: QuestsTab) => void; onClose: () => void }) {
   const { sessionKind } = useLobby();
   const { reload, markSeen } = useQuests();
   const pass = usePass();
-  // Earn (social tasks, earn-tab.tsx): the tab shows while SPOILS rewards are on and a task is configured.
-  // Guests see the tasks too (Vlad 13.10): the server sends them a preview with the rewards, locked.
+  // Guests see the task list too (Vlad 13.10), with a Register call.
   const guest = sessionKind === "guest";
-  const social = useSocialTasks(sessionKind === "user" || guest);
-  const hasEarn = !!social.data?.enabled && social.data.tasks.length > 0;
-  const tabs = hasEarn ? TABS : TABS.filter((t) => t !== "earn");
-  const shown: QuestsTab = tab === "earn" && !hasEarn ? "today" : tab;
+  const shown: QuestsTab = tab;
   // Fresh numbers on open (the last raid may have settled since the menu loaded); the dot goes.
   useEffect(() => {
     if (guest) return;
@@ -65,30 +58,23 @@ export function QuestsSheet({ tab, onTab, onClose }: { tab: QuestsTab; onTab: (t
   return (
     <Panel
       title={SHEET_TITLE[shown]}
-      variant={shown === "today" || shown === "earn" ? "drawer-left" : "screen"}
-      tabs={tabs}
+      variant={shown === "today" ? "drawer-left" : "screen"}
+      tabs={TABS}
       tab={shown}
       onTab={(t) => onTab(t as QuestsTab)}
       onClose={onClose}
       tabLabels={TAB_LABELS}
     >
       {guest && shown === "today" ? (
-        <GuestTodayTab earn={hasEarn ? earnLeft(social.data) : null} onEarn={() => onTab("earn")} />
-      ) : guest && shown === "earn" ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-2.5">
-          <EarnTab tasks={social} />
-          <RegisterCta text="Register free to start these tasks and earn SPOILS." />
-        </div>
+        <GuestTodayTab />
       ) : sessionKind !== "user" ? (
         <RegisterHint />
       ) : shown === "pass" ? (
         <PassTab />
       ) : shown === "rewards" ? (
         <RewardsTab loading={<Skeleton />} error={<LoadError />} />
-      ) : shown === "earn" ? (
-        <EarnTab tasks={social} />
       ) : (
-        <TodayTab onRewards={() => onTab("rewards")} earn={hasEarn ? earnLeft(social.data) : null} onEarn={() => onTab("earn")} />
+        <TodayTab onRewards={() => onTab("rewards")} />
       )}
     </Panel>
   );
@@ -108,7 +94,7 @@ function RegisterHint() {
   );
 }
 
-/** A guest's register call under a preview (quests and Earn). */
+/** A guest's register call under the task preview. */
 function RegisterCta({ text }: { text: string }) {
   return (
     <div className="toon-panel flex shrink-0 flex-col items-center gap-2 bg-[#161b28]/95 p-3 text-center sm:flex-row sm:text-left">
@@ -120,20 +106,14 @@ function RegisterCta({ text }: { text: string }) {
   );
 }
 
-/**
- * Guests (Vlad 13.10): what the daily tasks are and what they pay — XP for each, and SPOILS for the
- * day's 1st / 2nd / 3rd finished task (accounts linked to iDos) — the whole pool, then Register.
- */
-function GuestTodayTab({ earn, onEarn }: { earn: number | null; onEarn: () => void }) {
+/** Guests (Vlad 13.10): what the daily tasks are and what they pay — XP for each — the whole pool, then Register. */
+function GuestTodayTab() {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-2">
       <p className="font-body text-sm text-white/75">
         Registered raiders get {QUEST.SLOTS} tasks a day from this list. Each pays {QUEST.XP} XP.
       </p>
-      <p className="font-body text-xs font-bold uppercase tracking-wider text-amber-300 lg:text-[0.8125rem]">
-        Today&apos;s 1st / 2nd / 3rd finished task: {SPOILS_TASK_REWARDS.map(fmtInt).join(" / ")} SPOILS
-      </p>
-      <RegisterCta text="Register free to get your daily tasks and start earning SPOILS." />
+      <RegisterCta text="Register free to get your daily tasks, bonus XP and cosmetic rewards." />
       <ul className="flex flex-col gap-2">
         {QUEST_POOL.map((q) => (
           <li key={q.id} className="flex items-start gap-3 rounded-2xl border-[3px] border-black bg-[#1d2333]/90 px-3 py-2.5">
@@ -147,12 +127,6 @@ function GuestTodayTab({ earn, onEarn }: { earn: number | null; onEarn: () => vo
           </li>
         ))}
       </ul>
-      {earn !== null && (
-        <button type="button" onClick={onEarn} className="toon-panel flex min-h-11 items-center justify-between gap-3 bg-amber-300 px-4 py-2 text-left text-black hover:bg-amber-200">
-          <span className="font-body text-sm font-semibold">One-time Earn tasks: up to {fmtInt(earn)} SPOILS more</span>
-          <span className="whitespace-nowrap text-sm font-extrabold">Earn →</span>
-        </button>
-      )}
     </div>
   );
 }
@@ -181,13 +155,7 @@ function LoadError() {
 
 // ---------------------------------------------------------------------------- Today
 
-/** SPOILS still to earn on the Earn tab (null = nothing left). */
-function earnLeft(d: ReturnType<typeof useSocialTasks>["data"]): number | null {
-  const n = (d?.tasks ?? []).filter((t) => t.state !== "done").reduce((s, t) => s + t.reward, 0);
-  return n > 0 ? n : null;
-}
-
-function TodayTab({ onRewards, earn, onEarn }: { onRewards: () => void; earn: number | null; onEarn: () => void }) {
+function TodayTab({ onRewards }: { onRewards: () => void }) {
   const { data, error } = useQuests();
   const now = useNow();
   if (!data) return error ? <LoadError /> : <Skeleton />;
@@ -197,24 +165,13 @@ function TodayTab({ onRewards, earn, onEarn }: { onRewards: () => void; earn: nu
     <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <p className="font-body text-sm text-white/70">
-          Finish tasks in your raids for bonus XP. <SpoilsSoonTag className="ml-1 align-middle" />
+          Finish tasks in your raids for bonus XP.
         </p>
         <p className="font-body text-xs lg:text-[0.8125rem] font-semibold tabular-nums text-white/70">New tasks in {fmtUntil(data.resetAt, now)}</p>
       </div>
-      {data.spoils && <SpoilsNote info={data.spoils} />}
-      {earn !== null && (
-        <button
-          type="button"
-          onClick={onEarn}
-          className="font-body flex min-h-11 items-center justify-between gap-3 rounded-2xl border-[3px] border-black bg-amber-300/15 px-3 text-left text-sm font-bold text-amber-300 hover:bg-amber-300/25 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-zooa-lime/70"
-        >
-          <span>Earn up to {fmtInt(earn)} more SPOILS with social tasks</span>
-          <span aria-hidden className="text-base">›</span>
-        </button>
-      )}
       <ul className="flex flex-col gap-2.5">
         {data.slots.map((s) => (
-          <TaskCard key={s.slot} slot={s} canSwap={data.rerollAvailable} spoils={spoilsChip(data.spoils, s)} />
+          <TaskCard key={s.slot} slot={s} canSwap={data.rerollAvailable} />
         ))}
       </ul>
       <div className="grid gap-2 sm:grid-cols-2">
@@ -247,60 +204,13 @@ function TodayTab({ onRewards, earn, onEarn }: { onRewards: () => void; earn: nu
         <li>Unfinished tasks carry over with their progress. One free swap a day.</li>
         <li>Each task pays {QUEST.XP} XP, up to {QUEST.DAILY_XP_MAX} a day, on top of the daily raid XP limit. No CR, no items.</li>
         <li>Each finished task is a mark toward cosmetic rewards.</li>
-        <li>
-          {SPOILS_SOON_TEXT} <TradeSpoilsLink className="font-bold text-zooa-lime underline-offset-4 hover:underline" />
-        </li>
       </ul>
       </details>
     </div>
   );
 }
 
-/** What a task card says about SPOILS (lib/idos/spoils-grants), or null. */
-type SpoilsChip = { text: string; tone: "earn" | "wait" | "done" | "iou" };
-
-function spoilsChip(info: SpoilsQuestInfo | undefined, s: QuestSlotDto): SpoilsChip | null {
-  if (!info?.linked) return null;
-  const g = info.today[s.slot];
-  const amt = g?.spoils ? `${fmtInt(g.spoils)} ` : "";
-  if (g?.status === "pending" || g?.status === "sent") {
-    // In the iDos client the grant goes out by itself (POST /api/idos/spoils/sync); elsewhere it waits for an iDos session.
-    return idosClientSession() ? { text: `${amt}SPOILS pending`, tone: "wait" } : { text: `Claim ${amt}SPOILS on iDos`, tone: "wait" };
-  }
-  if (g?.status === "claimed") return { text: `+${amt}SPOILS`, tone: "done" };
-  if (g?.status === "iou") return { text: `${amt}SPOILS (pending pool)`, tone: "iou" };
-  if (g) return null;
-  // Rewards go by the order tasks are finished today (1st / 2nd / 3rd), so every open task shows the next one.
-  if (!s.done && info.eligibleNow && info.nextReward !== null && info.slots.includes(s.slot)) {
-    return { text: `+${fmtInt(info.nextReward)} SPOILS`, tone: "earn" };
-  }
-  return null;
-}
-
-const CHIP_TONE: Readonly<Record<SpoilsChip["tone"], string>> = {
-  earn: "bg-amber-300 text-black",
-  wait: "bg-white/15 text-white",
-  done: "bg-zooa-lime text-black",
-  iou: "bg-amber-300/70 text-black",
-};
-
-/** One line above the tasks: how to earn SPOILS for them, or what is still owed. */
-function SpoilsNote({ info }: { info: SpoilsQuestInfo }) {
-  const text = !info.linked
-    ? "Link iDos to earn SPOILS"
-    : !info.eligibleNow
-      ? info.why === "too_new"
-        ? `Tasks earn SPOILS once your account is ${info.minAgeH} h old`
-        : `Tasks earn SPOILS from level ${info.minLevel}`
-      : info.waiting > 0 && !idosClientSession()
-        ? `${info.waiting} SPOILS reward${info.waiting === 1 ? "" : "s"} to claim on iDos`
-        : info.iou > 0
-          ? `${info.iou} task reward${info.iou === 1 ? "" : "s"} in SPOILS (pending pool)`
-          : `Today's 1st / 2nd / 3rd finished task: ${SPOILS_TASK_REWARDS.map(fmtInt).join(" / ")} SPOILS`;
-  return <p className="font-body text-xs lg:text-[0.8125rem] font-bold uppercase tracking-wider text-amber-300">{text}</p>;
-}
-
-function TaskCard({ slot: s, canSwap, spoils }: { slot: QuestSlotDto; canSwap: boolean; spoils: SpoilsChip | null }) {
+function TaskCard({ slot: s, canSwap }: { slot: QuestSlotDto; canSwap: boolean }) {
   const { reroll } = useQuests();
   const { toast } = useLobby();
   const [confirm, setConfirm] = useState(false);
@@ -347,16 +257,6 @@ function TaskCard({ slot: s, canSwap, spoils }: { slot: QuestSlotDto; canSwap: b
           >
             {s.done ? "Done" : `+${s.xp} XP`}
           </span>
-          {spoils && (
-            <span
-              className={clsx(
-                "font-body whitespace-nowrap rounded-full border-2 border-black px-2 py-0.5 text-xs lg:text-[0.8125rem] font-bold",
-                CHIP_TONE[spoils.tone],
-              )}
-            >
-              {spoils.text}
-            </span>
-          )}
         </span>
       </div>
       <div className="mt-2 flex items-center gap-3">

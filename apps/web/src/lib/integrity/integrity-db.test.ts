@@ -1,8 +1,8 @@
 /**
  * Integrity against the package's test database (WP-13; lib/inventory/test-db.ts): idempotent flags,
  * the account graph without transitivity, the session gate (epoch, bans within the cache time),
- * sanctions and appeals, session marks, the payout address and its Z-6 hold, the quest-SPOILS faucet
- * through a real iDos payment, quest rewards per device, the nightly run, the invariants, merges.
+ * sanctions and appeals, session marks, the payout address and its Z-6 hold, the nightly run, the invariants,
+ * merges. (The quest-SPOILS faucet went with the SPOILS task rewards and the season pool, 21.10.)
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_13_integrity \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/integrity/integrity-db.test.ts
  */
@@ -18,11 +18,7 @@ import { staffCheck } from "../admin/invariants/staff";
 import { MergeRefused, executeMerge } from "../account/merge";
 import { resetMergedCache } from "../account/merged";
 import type { SeasonInfo } from "../season/config";
-import type { SpoilsPayConfig } from "../spoils-pay/config";
-import { createIntent, payIntentWithIdos, seasonPool } from "../spoils-pay/ledger";
-import type { payLegs } from "../idos/store-pay";
-import { faucetShare, questDeviceFree } from "../spoils-pay/faucet";
-import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks, payoutsView } from "./admin";
+import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks } from "./admin";
 import { READ_AUDIT_WINDOW_MS, SYSTEM_ACTOR, auditSeasonRead } from "./audit";
 import { getFlag, openFlagCount, raiseFlags, resolveFlag, type FlagDraft } from "./flags";
 import { confirmedCrowds } from "./crowds";
@@ -48,7 +44,7 @@ const NOW = new Date("2026-10-14T12:00:00Z");
 const JOINED = new Date(NOW.getTime() - DAY);
 
 beforeEach(async () => {
-  await db.execute(sql`truncate table guild_create_orders, season_passes, spoils_pay_splits, spoils_payments, spoils_intents, spoils_season_pool, spoils_grants cascade`);
+  await db.execute(sql`truncate table guild_create_orders, spoils_pay_splits, spoils_payments, spoils_intents, spoils_season_pool, spoils_grants cascade`);
   await resetDb(db);
   await db.execute(sql`truncate table session_marks, wallet_roots, account_links, integrity_flags, user_sanctions, sanction_appeals, replay_pins, spoils_faucet,
     replays, replay_chunks, admin_audit, player_origin, analytics_exclude, guilds, guild_members, season_points, season_guild_weeks restart identity cascade`);
@@ -359,77 +355,6 @@ describe("weak hints (GS §8.2): reviewer hints only", () => {
   });
 });
 
-describe("quest SPOILS faucet (GS §8.9)", () => {
-  const CFG: SpoilsPayConfig = { mint: "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos", decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: "OWNER", pool: "POOL" } };
-  const PLAYER = { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) };
-  const pay = (async (_p, _orderId, legs) => {
-    const total = legs.reduce((s, l) => s + l.spoils, 0);
-    return { status: "paid", paid: total, legs: { "1k": { debited: total, ok: true } } };
-  }) as typeof payLegs;
-  const handlers = { test: async () => ({}) };
-
-  test("the pool gets an iDos spend's share only above the quest SPOILS received", async () => {
-    const u = await makeUser(db);
-    await db.execute(sql`insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint, status)
-      values ('g1', ${u}, 'i', 3, 0, '2026-10-13', 'm', 'q', 300, 'claimed'), ('g2', ${u}, 'i', 1, 1, '2026-10-13', 'm', 'q', 100, 'failed')`);
-    const one = await createIntent(db, { userId: u, reason: "test", refId: "a", spoils: 1000 }, { cfg: CFG, now: () => NOW });
-    assert.equal((await payIntentWithIdos(db, u, PLAYER, one.id, { pay, handlers, now: () => NOW })).status, "granted");
-    // 1 000 SPOILS, half to the pool = 500; quest SPOILS (300, the failed grant does not count) paid 300 of it → 150 of the pool share move to the owner.
-    assert.equal((await seasonPool(db, "t1")).owed, "350");
-    const splits = await db.execute<{ kind: string; amount_base: string }>(sql`select kind, amount_base::text from spoils_pay_splits where intent_id = ${one.id} order by idx`);
-    assert.deepEqual(splits.rows.map((r) => [r.kind, r.amount_base]), [["owner", "650000000"], ["pool", "350000000"]]);
-    const two = await createIntent(db, { userId: u, reason: "test", refId: "b", spoils: 1000 }, { cfg: CFG, now: () => NOW });
-    await payIntentWithIdos(db, u, PLAYER, two.id, { pay, handlers, now: () => NOW });
-    assert.equal((await seasonPool(db, "t1")).owed, "850", "above the received quest SPOILS the pool gets its full half");
-    const f = await db.execute<{ received: string; spent: string; skipped: string }>(sql`
-      select received_base::text as received, idos_spent_base::text as spent, pool_skipped_base::text as skipped from spoils_faucet where user_id = ${u}`);
-    assert.deepEqual(f.rows[0], { received: "300000000", spent: "2000000000", skipped: "150000000" });
-  });
-
-  test("quest SPOILS cover one spend once, across seasons: spent in S1 they do not cover S2 again; hoarded they still do", async () => {
-    const S2: SpoilsPayConfig = { ...CFG, seasonId: "t2" };
-    const u = await makeUser(db);
-    await db.execute(sql`insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint, status)
-      values ('h1', ${u}, 'i', 3, 0, '2026-10-13', 'm', 'q', 300, 'claimed')`);
-    const a = await createIntent(db, { userId: u, reason: "test", refId: "s1a", spoils: 1000 }, { cfg: CFG, now: () => NOW });
-    await payIntentWithIdos(db, u, PLAYER, a.id, { pay, handlers, now: () => NOW });
-    assert.equal((await seasonPool(db, "t1")).owed, "350", "S1: 300 of 1 000 paid by quest SPOILS");
-    const b = await createIntent(db, { userId: u, reason: "test", refId: "s2a", spoils: 1000 }, { cfg: S2, now: () => NOW });
-    await payIntentWithIdos(db, u, PLAYER, b.id, { pay, handlers, now: () => NOW });
-    assert.equal((await seasonPool(db, "t2")).owed, "500", "S2: the S1-spent quest SPOILS cover nothing again — the pool gets its half");
-    // Another account hoards its quest SPOILS through S1 (no iDos spend there) and spends them in S2: still covered.
-    const h = await makeUser(db);
-    await db.execute(sql`insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint, status)
-      values ('h2', ${h}, 'j', 3, 0, '2026-10-13', 'm', 'q', 400, 'claimed')`);
-    const c = await createIntent(db, { userId: h, reason: "test", refId: "s2h", spoils: 1000 }, { cfg: S2, now: () => NOW });
-    await payIntentWithIdos(db, h, { ...PLAYER, userId: "idos_2" }, c.id, { pay, handlers, now: () => NOW });
-    assert.equal((await seasonPool(db, "t2")).owed, "800", "S2: +300 (400 of 1 000 covered: 200 of its 500 pool share skipped)");
-    const f = await db.execute<{ season_id: string; spent: string; skipped: string }>(sql`
-      select season_id, idos_spent_base::text as spent, pool_skipped_base::text as skipped from spoils_faucet where user_id = ${u} order by season_id`);
-    assert.deepEqual(f.rows, [{ season_id: "t1", spent: "1000000000", skipped: "150000000" }, { season_id: "t2", spent: "1000000000", skipped: "0" }]);
-  });
-
-  test("a wallet payment never changes: the splits come back as they were", async () => {
-    const it = { user_id: randomUUID(), season_id: "t1", amount_base: "1000", splits: [{ kind: "pool" as const, wallet: "P", bps: 10000, amount: "1000" }] };
-    const out = await db.transaction((tx) => faucetShare(tx, it, "wallet", NOW));
-    assert.equal(out, it.splits);
-  });
-
-  test("quest rewards: one account per device a day (only while marks exist)", async () => {
-    const a = await makeUser(db);
-    const b = await makeUser(db);
-    const day = NOW.toISOString().slice(0, 10);
-    assert.equal(await questDeviceFree(db, a, day), true, "no marks: no limit");
-    await writeMarks(db, a, "s1", [{ kind: "dev", hash: "phone" }], NOW);
-    await writeMarks(db, b, "s1", [{ kind: "dev", hash: "phone" }], NOW);
-    assert.equal(await questDeviceFree(db, a, day), true, "nobody on the device got one yet");
-    await db.execute(sql`insert into spoils_grants (grant_id, user_id, idos_user_id, quest_slot, task_slot, day, metric, quest_id, amount_hint)
-      values ('gb', ${b}, 'i', 1, 0, ${day}::date, 'm', 'q', 100)`);
-    assert.equal(await questDeviceFree(db, a, day), false);
-    assert.equal(await questDeviceFree(db, b, day), true, "the account that has it keeps its ranks");
-  });
-});
-
 describe("nightly run, invariants", () => {
   test("detectors raise flags once (a second run creates none), pin the flagged accounts' replays, alert", async () => {
     const [a, b] = [await makeUser(db), await makeUser(db)];
@@ -563,9 +488,6 @@ describe("/admin/integrity reads", () => {
     assert.deepEqual(d.sisters.map((x) => [x.tag, x.handoffPairs, x.sharedWalletRoots, x.sister]), [["BEW", 1, 1, true]]);
     assert.equal(d.weakIp.length, 1, "one network shared ≥ IP_H_MIN_DAYS days — a hint only");
     assert.equal(d.flags.length, 1);
-    const p = await payoutsView(db, { id: "t1" });
-    assert.equal(p.faucet.poolFromIdos, "0");
-    assert.equal(p.destinations.none >= 3, true);
     // A dossier read while a season runs is journaled (GS §5.8); after the season ends it is not.
     const open = { id: "s1", pointsId: "s1", name: "S1", endsAt: null, preseason: true, startsAt: null, rosterLockAt: null, status: "preseason" as const, rulesVersion: "", rulesSha256: null };
     assert.equal(await auditSeasonRead(db, ADMIN, `guild:${g1}`, open, NOW), true);

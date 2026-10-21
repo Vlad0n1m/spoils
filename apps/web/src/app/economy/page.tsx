@@ -27,7 +27,10 @@ const REASON: Record<string, { label: string; note: string }> = {
   cosmetic: { label: "Titles, sprays and banners", note: "sink" },
   bound: { label: "Trader gear (retired)", note: "sink" },
   listing_fee: { label: "Market listing fees (retired)", note: "sink" },
-  guild_create: { label: "Guilds founded", note: "sink" },
+  market_buy: { label: "Market: bought from players for CR", note: "transfer" },
+  market_sale: { label: "Market: sold to players for CR", note: "transfer" },
+  market_fee: { label: "Market fee on CR lots", note: "sink" },
+  guild_create: { label: "Guilds founded (5,000 CR each)", note: "sink" },
   admin: { label: "Admin adjustments", note: "—" },
 };
 
@@ -221,7 +224,7 @@ export default async function EconomyPage() {
 const RULES: Array<{ title: string; body: string }> = [
   {
     title: "No real-money payouts in the alpha",
-    body: "Money moves only between players (market) and into the season fund. There is no payout path from the game; daily tasks pay $SPOILS through the iDos reward pool.",
+    body: "SPOILS moves only between players (the market) and to the store. There is no payout path from the game: raids and daily tasks pay CR, XP and cosmetics.",
   },
   {
     title: "Risk pays for the loot",
@@ -239,14 +242,14 @@ function flows(currency: string): Array<{ name: string; tone: string; ins: strin
       name: currency,
       tone: "text-zooa-lime",
       ins: ["Selling gear to other players (minus the fee)"],
-      outs: ["Buying gear from players", "The store, the season pass, guilds"],
+      outs: ["Buying gear from players", "The store: gear, starter packs, cosmetics"],
       note: "Players can earn only what other players pay.",
     },
     {
       name: "CR",
       tone: "text-amber-300",
-      ins: ["Junk sold at extraction", "Dog tags", "Starting balance"],
-      outs: ["Ammo and meds", "Repairs", "Titles, sprays and banners"],
+      ins: ["Junk sold at extraction", "Dog tags", "Starting balance", "Selling gear to players for CR (minus the fee)"],
+      outs: ["Ammo and meds", "Repairs", "Titles, sprays and banners", "Buying gear from players for CR", "Founding a guild"],
       note: "Credits never convert to money in either direction and cannot be transferred.",
     },
     {

@@ -4,35 +4,24 @@ import { XP } from "./economy.js";
 import { mulberry32 } from "./rng.js";
 import { LOAD, RES_EVENT_KINDS, canContest, unitsForLoad } from "./resource-events.js";
 import {
-  PAYOUT_KINDS,
-  PAYOUT_STATUSES,
-  REVIEW_CHECKS,
   SEASON_RULES,
   type ContestGuild,
   type ContestHit,
   contestDamage,
   contestedFor,
   qualifiedRival,
-  reviewChecksFor,
   ZERO_REASON_LABEL,
   ZERO_REASON_RULE,
   accountWeekCredit,
   bossPoints,
   compareGuilds,
-  contributionMilli,
   deepestTier,
   donateDeadline,
   extractPoints,
   guildWeek,
-  isPrizeHolder,
   isScoreHolder,
   lootValueOf,
   p1Reason,
-  prizeEligible,
-  prizeContributionMilli,
-  prizeEligibleLinked,
-  prizeHolders,
-  prizeSplit,
   prorate,
   pvpCounts,
   pvpVictimStakeMin,
@@ -51,13 +40,10 @@ import {
   tieStep,
   trophyDailyCredit,
   unitPoints,
-  verifiedDaily,
   zeroReasonLabel,
-  type ContributionRow,
   type DonatedUnit,
   type GuildStanding,
   type MembershipSpan,
-  type PrizeEligibilityInput,
   type PvpKillInput,
 } from "./season-rules.js";
 
@@ -128,7 +114,7 @@ test("GS §9.4: oil on T3 — donations 360 / 270 / 36, uncontested 225 instead 
   assert.equal(sumPoints(Array.from({ length: 150 }, () => unitPoints(own(), ctxIW))).points, 450);
 });
 
-test("GS §9.5: Rook's session log — 128 raw, 118 counted", () => {
+test("GS §9.5: Rook's session log — 123 raw, 113 counted (no verified bonus since 21.10)", () => {
   const ex = extractPoints({ extracted: true, onMapMs: 31 * MIN, tierMs: [12 * MIN, 9 * MIN, 10 * MIN, 0], lootValue: 1_830, lowStake: false });
   assert.deepEqual(ex, { raw: 38, points: 38, reason: null });
   const kill: PvpKillInput = {
@@ -142,98 +128,12 @@ test("GS §9.5: Rook's session log — 128 raw, 118 counted", () => {
   assert.deepEqual(moss, { raw: 10, points: 0, reason: "victim_daily" });
   const donate = sumPoints(Array.from({ length: 20 }, () => unitPoints(own(), ctxIW)));
   assert.equal(donate.points, 60);
-  const ver = verifiedDaily({ session8m: true, passAtEntry: true, tenureMsAtEntry: 30 * DAY, guildVerifiedToday: 3 });
-  assert.equal(ver.points, 5);
-  const rows = [ex, kite, moss, donate, ver];
-  assert.equal(rows.reduce((s, r) => s + r.raw, 0), 128);
-  assert.equal(rows.reduce((s, r) => s + r.points, 0), 118);
+  const rows = [ex, kite, moss, donate];
+  assert.equal(rows.reduce((s, r) => s + r.raw, 0), 123);
+  assert.equal(rows.reduce((s, r) => s + r.points, 0), 113);
 });
 
-test("GS §9.6: 16 verified, one fails Z-3 → 15 recipients; P from the rows after pass_at; cap 125 000, 37 000, 2 500, 470 000 paid, 15 NFT", () => {
-  const T = seasonEndsAt(START);
-  const at = (day: number) => START + day * DAY;
-  const weekOf = (t: number) => seasonWeekNo(START, t)!;
-  // [IW] weeks at the knee (S = W = K): W / S = 1, so P is the sum of the counted rows after the pass.
-  const guildWeeks = Object.fromEntries(Array.from({ length: 15 }, (_, k) => [k + 1, { s: SEASON_RULES.KNEE_K, w: guildWeek(SEASON_RULES.KNEE_K) }]));
-  const row = (day: number, points: number): ContributionRow => ({ at: at(day), points, week: weekOf(at(day)) });
-  const weekly = (perWeek: number, weeks: number) => Array.from({ length: weeks }, (_, k) => row(k * 7 + 1, perWeek));
-  const latePass = T - 10 * DAY;
-  const members: Array<{ userId: string; passAt: number; rows: ContributionRow[]; o?: Partial<PrizeEligibilityInput> }> = [
-    { userId: "lead", passAt: START, rows: weekly(1_550, 14) },
-    { userId: "mid", passAt: START, rows: weekly(370, 14) },
-    // Bought the pass 10 days before the end: the 400 points of day 86 do not count, 50 + 200 + 100 after it do.
-    { userId: "late", passAt: latePass, rows: [row(86, 400), row(90.5, 50), row(93, 200), row(99, 100)] },
-    ...Array.from({ length: 11 }, (_, k) => ({ userId: `m${k}`, passAt: START, rows: [row(3, 3_563)] })),
-    // Verified, but 9 sessions of ≥ 8 min this season: Z-3 fails, no NFT, no share.
-    { userId: "short", passAt: START, rows: [row(3, 4_000)], o: { sessions: SEASON_RULES.Z.MIN_SESSIONS - 1 } },
-    { userId: "m11", passAt: START, rows: [row(3, 3_577)] },
-  ];
-  assert.equal(members.length, 16);
-  const pOf = new Map(members.map((m) => [m.userId, prizeContributionMilli(m.rows, m.passAt, guildWeeks)]));
-  const verdict = prizeEligibleLinked(members.map((m) => eligible({ userId: m.userId, passAt: m.passAt, p: pOf.get(m.userId)!, ...m.o })));
-  const recipients = members.filter((m) => verdict.get(m.userId)!.spoils).map((m) => ({ userId: m.userId, p: pOf.get(m.userId)! }));
-  assert.equal(recipients.length, 15);
-  assert.equal(members.filter((m) => verdict.get(m.userId)!.ok).length, 15);
-  assert.deepEqual(verdict.get("short")!.checks.filter((c) => !c.ok).map((c) => [c.rule, c.key]), [["Z-3", "sessions"]]);
-  assert.equal(verdict.get("late")!.ok, true);
-  assert.equal(pOf.get("lead"), 21_700_000);
-  assert.equal(pOf.get("mid"), 5_180_000);
-  assert.equal(pOf.get("late"), 350_000);
-  assert.equal(prizeContributionMilli(members[2]!.rows, START, guildWeeks), 750_000);
-  assert.equal(recipients.reduce((s, r) => s + r.p, 0), 70_000_000);
-
-  const unit = 1_000_000n; // 6 decimals
-  const fund = 1_000_000n * unit;
-  const r = prizeSplit({ fund, place: 1, recipients });
-  assert.equal(r.sg, 500_000n * unit);
-  assert.equal(r.capAmount, 125_000n * unit);
-  const by = new Map(r.shares.map((x) => [x.userId, x]));
-  assert.equal(by.get("lead")!.amount, 125_000n * unit);
-  assert.equal(by.get("lead")!.capped, true);
-  assert.equal(by.get("mid")!.amount, 37_000n * unit);
-  assert.equal(by.get("late")!.amount, 2_500n * unit);
-  assert.equal(by.has("short"), false);
-  const paid = r.shares.reduce((acc, x) => acc + x.amount, 0n);
-  assert.equal(paid, 470_000n * unit);
-  assert.equal(r.unallocated.capCut, 30_000n * unit);
-  assert.equal(r.unallocated.total, 30_000n * unit);
-  assert.equal(r.unallocated.rounding, 0n);
-  assert.equal(r.shares.filter((x) => x.nft).length, 15);
-});
-
-test("prizeContributionMilli: rows before pass_at and other weeks' W / S", () => {
-  const weeks = { 1: { s: 10_100, w: guildWeek(10_100) }, 2: { s: 4_000, w: 4_000 } };
-  const rows: ContributionRow[] = [
-    { at: START + DAY, points: 920, week: 1 },
-    { at: START + 8 * DAY, points: 300, week: 2 },
-    { at: START + 9 * DAY, points: -100, week: 2 },
-  ];
-  // Week 1: 920 × 8 630 / 10 100 = 786.099 → 786 099 milli; week 2: 200 × 1.
-  assert.equal(prizeContributionMilli(rows, START, weeks), 786_099 + 200_000);
-  assert.equal(prizeContributionMilli(rows, START + 7 * DAY, weeks), 200_000);
-  assert.equal(prizeContributionMilli(rows, null, weeks), 0);
-  // A donation counts in its extract week even when donated later.
-  assert.equal(prizeContributionMilli([{ at: START + 8 * DAY, points: 90, week: 1 }], START, weeks), Math.floor((90 * 8_630 * 1_000) / 10_100));
-});
-
-test("prizeContributionMilli review fix: a cut of a pre-pass row does not take P away", () => {
-  const weeks = { 2: { s: 4_000, w: 4_000 } };
-  const PASS = START + 9 * DAY;
-  const rows: ContributionRow[] = [
-    // PvP before the pass, cut at the week close after it (P-12): neither is in P.
-    { at: START + 8 * DAY, points: 300, week: 2 },
-    { at: START + 14 * DAY + 10 * MIN, points: -200, week: 2, voidsAt: START + 8 * DAY },
-    // Earned after the pass and cut later: both are in P.
-    { at: START + 10 * DAY, points: 500, week: 2 },
-    { at: START + 14 * DAY + 10 * MIN, points: -100, week: 2, voidsAt: START + 10 * DAY },
-  ];
-  // Before the fix the first cut landed in P: (500 − 100 − 200) instead of (500 − 100).
-  assert.equal(prizeContributionMilli(rows, PASS, weeks), 400_000);
-  // Without a pass filter that cuts anything, the rows add up as before.
-  assert.equal(prizeContributionMilli(rows, START, weeks), 500_000);
-});
-
-test("Z-9 sister guilds: any one condition; the lower guild of each pair is removed", () => {
+test("Z-9 sister guilds: any one condition; the lower guild of each pair is marked", () => {
   const z = SEASON_RULES.Z9;
   const none = { mixedSquadShare: 0, handoffPairs: 0, sharedWalletRoots: 0 };
   assert.equal(sisterGuilds(none), false);
@@ -242,7 +142,7 @@ test("Z-9 sister guilds: any one condition; the lower guild of each pair is remo
   assert.equal(sisterGuilds({ ...none, handoffPairs: z.HANDOFF_PAIRS }), true);
   assert.equal(sisterGuilds({ ...none, handoffPairs: z.HANDOFF_PAIRS - 1 }), false);
   assert.equal(sisterGuilds({ ...none, sharedWalletRoots: 1 }), true);
-  // Board A > B > C > D; pairs A–B and B–C: B and C are out, A and D keep their places' prizes.
+  // Board A > B > C > D; pairs A–B and B–C: B and C are marked, A and D are not.
   assert.deepEqual([...sisterRemoved(["A", "B", "C", "D"], [["A", "B"], ["C", "B"]])].sort(), ["B", "C"]);
   // A pair only removes its lower guild: with C–B and A > C > B, C keeps it.
   assert.deepEqual([...sisterRemoved(["A", "C", "B"], [["C", "B"]])], ["B"]);
@@ -336,7 +236,7 @@ test("P-4 / P-5: every donate condition gives its own zero reason", () => {
   assert.equal(rowCap("extract"), 60);
 });
 
-test("P-6 boss and P-8 verified daily", () => {
+test("P-6 boss (P-8 verified daily is gone, 21.10)", () => {
   assert.deepEqual(bossPoints({ tier: 3, share: 0.5, extracted: true }), { raw: 22.5, points: 22.5, reason: null });
   assert.equal(bossPoints({ tier: 4, share: 0.09, extracted: true }).points, 0);
   assert.equal(bossPoints({ tier: 4, share: 0.09, extracted: true }).reason, "boss_share");
@@ -347,12 +247,6 @@ test("P-6 boss and P-8 verified daily", () => {
   assert.deepEqual(bossPoints({ tier: 2, share: 1, extracted: false }), { raw: 30, points: 0, reason: "not_extracted" });
   assert.equal(bossPoints({ tier: 1, share: 1, extracted: true }).points, 0);
   assert.equal(bossPoints({ tier: 4, share: 1, extracted: true, chemist: true }).points, 0);
-  const v = { session8m: true, passAtEntry: true, tenureMsAtEntry: DAY, guildVerifiedToday: 19 };
-  assert.equal(verifiedDaily(v).points, 5);
-  assert.equal(verifiedDaily({ ...v, session8m: false }).reason, "short_session");
-  assert.equal(verifiedDaily({ ...v, passAtEntry: false }).reason, "verified_no_pass");
-  assert.equal(verifiedDaily({ ...v, tenureMsAtEntry: DAY - 1 }).reason, "verified_tenure");
-  assert.equal(verifiedDaily({ ...v, guildVerifiedToday: 20 }).reason, "verified_guild_max");
 });
 
 test("P-7: every PvP condition gives its own zero reason", () => {
@@ -392,7 +286,6 @@ test("P-11 / P-12: account week limit and PvP cuts spread over rows", () => {
   assert.deepEqual(prorate([10, 10, 5], 10), [4, 4, 2]);
   assert.deepEqual(prorate([1, 1, 1], 2), [1, 1, 0]);
   assert.deepEqual(prorate([3, 0], 9), [3, 0]);
-  assert.equal(contributionMilli([{ c: 1_000, s: 10_100, w: 8_630 }, { c: 50, s: 0, w: 0 }]), 854_455);
 });
 
 test("P-12 review fix: one allowance per victim guild, however its PvP comes in", () => {
@@ -456,7 +349,7 @@ test("P-15: compareGuilds is a strict total order", () => {
   assert.ok(compareGuilds(a, { ...a, guildId: "b", reachedAt: null }) < 0);
 });
 
-test("M-8: score and prize holders before and after the roster lock", () => {
+test("M-8: score holders before and after the roster lock", () => {
   const LOCK = 1_000;
   const spans: MembershipSpan[] = [
     { userId: "stay", guildId: "G", joinedAt: 0, endedAt: null, end: null },
@@ -475,12 +368,8 @@ test("M-8: score and prize holders before and after the roster lock", () => {
   assert.deepEqual(scoreHolders(spans, "G", 900, LOCK), ["kicked", "kickedLate", "leftLate", "mover", "stay"]);
   // After the lock: the roster at T−21 in full — leavers and the kicked stay, later joiners do not.
   assert.deepEqual(scoreHolders(spans, "G", 2_000, LOCK), ["kicked", "kickedLate", "leftLate", "mover", "stay"]);
-  // Prize holders lose only those who left of their own will after the lock.
-  assert.deepEqual(prizeHolders(spans, "G", 2_000, LOCK), ["kicked", "kickedLate", "mover", "stay"]);
-  assert.deepEqual(prizeHolders(spans, "G", 1_400, LOCK), ["kicked", "kickedLate", "leftLate", "mover", "stay"]);
   const of = (u: string) => spans.filter((s) => s.userId === u);
   assert.equal(isScoreHolder(of("lateJoin"), "G", 2_000, LOCK), false);
-  assert.equal(isPrizeHolder(of("kickedLate"), "G", 2_000, LOCK), true);
   assert.equal(isScoreHolder(of("kickedMoved"), "G", 500, LOCK), true);
   assert.equal(isScoreHolder(of("kickedMoved"), "G", 600, LOCK), false);
   assert.equal(isScoreHolder(of("mover"), "H", 300, LOCK), true);
@@ -490,7 +379,7 @@ test("M-8: score and prize holders before and after the roster lock", () => {
 test("M-8 review fix: the latest membership decides — an old kick does not survive a return and a voluntary leave", () => {
   const LOCK = 1_000;
   // Kicked, came back, then left of their own will (and stays guildless): M-4 — the points leave the
-  // score and the prize right goes; before the fix the old kick kept both.
+  // score; before the fix the old kick kept it.
   const back: MembershipSpan[] = [
     { userId: "u", guildId: "G", joinedAt: 0, endedAt: 100, end: "kicked" },
     { userId: "u", guildId: "G", joinedAt: 200, endedAt: 300, end: "left" },
@@ -498,9 +387,7 @@ test("M-8 review fix: the latest membership decides — an old kick does not sur
   assert.equal(isScoreHolder(back, "G", 150, LOCK), true);
   assert.equal(isScoreHolder(back, "G", 250, LOCK), true);
   assert.equal(isScoreHolder(back, "G", 400, LOCK), false);
-  assert.equal(isPrizeHolder(back, "G", 400, LOCK), false);
   assert.equal(isScoreHolder(back, "G", 2_000, LOCK), false);
-  assert.equal(isPrizeHolder(back, "G", 2_000, LOCK), false);
   assert.deepEqual(scoreHolders(back, "G", 2_000, LOCK), []);
   // Left, came back, then kicked: the kick is the latest end — a holder until another guild.
   const kickedLast: MembershipSpan[] = [
@@ -508,8 +395,8 @@ test("M-8 review fix: the latest membership decides — an old kick does not sur
     { userId: "u", guildId: "G", joinedAt: 200, endedAt: 300, end: "kicked" },
   ];
   assert.equal(isScoreHolder(kickedLast, "G", 400, LOCK), true);
-  assert.equal(isPrizeHolder(kickedLast, "G", 2_000, LOCK), true);
-  // A disband ends the right as well, even after an earlier kick.
+  assert.equal(isScoreHolder(kickedLast, "G", 2_000, LOCK), true);
+  // A disband ends it as well, even after an earlier kick.
   const disbanded: MembershipSpan[] = [
     { userId: "u", guildId: "G", joinedAt: 0, endedAt: 100, end: "kicked" },
     { userId: "u", guildId: "G", joinedAt: 200, endedAt: 300, end: "disbanded" },
@@ -525,170 +412,6 @@ test("M-8 review fix: the latest membership decides — an old kick does not sur
 });
 
 const sched = seasonSchedule(START);
-const eligible = (o: Partial<PrizeEligibilityInput> = {}): PrizeEligibilityInput => ({
-  userId: "u", seasonStartsAt: START, passAt: START, prizeHolder: true, tenureDays: 60, level: 14, sessions: 40, extracts: 20,
-  sanctions: [], staff: false, solanaWalletAt: START + DAY, idosAccountAt: null, p: 5_000, linked: [], ...o,
-});
-
-test("§7.1 prizeEligible: the right by Z-1…Z-5, Z-7, the SPOILS share also by Z-6; no contribution threshold, late pass still eligible", () => {
-  assert.equal(prizeEligible(eligible()).ok, true);
-  assert.equal(prizeEligible(eligible()).spoils, true);
-  assert.equal(prizeEligible(eligible()).nftWallet, true);
-  // No Z-4: zero contribution is still eligible (NFT, 0 SPOILS).
-  assert.equal(prizeEligible(eligible({ p: 0 })).ok, true);
-  // A late pass gives the right when Z-2…Z-7 hold.
-  assert.equal(prizeEligible(eligible({ passAt: sched.endsAt - 10 * DAY })).ok, true);
-  const fail = (o: Partial<PrizeEligibilityInput>, key: string) => {
-    const r = prizeEligible(eligible(o));
-    assert.equal(r.ok, false, key);
-    assert.deepEqual(r.checks.filter((c) => !c.ok).map((c) => c.key), [key]);
-  };
-  fail({ passAt: null }, "pass");
-  fail({ passAt: sched.endsAt }, "pass");
-  fail({ prizeHolder: false }, "roster");
-  fail({ claimElsewhere: true }, "roster");
-  fail({ tenureDays: 13.9 }, "tenure");
-  fail({ level: 9 }, "level");
-  fail({ sessions: 9 }, "sessions");
-  fail({ extracts: 4 }, "extracts");
-  fail({ sanctions: ["no_prize"] }, "sanctions");
-  fail({ sanctions: ["chat_mute", "ban"] }, "sanctions");
-  fail({ staff: true }, "staff");
-  // Z-6 is not an anti-abuse check (Vlad 14.10, plan §5 p. 76): without a payout destination by T−14
-  // the member keeps the right and the NFT (it waits for a wallet) but gets no SPOILS share.
-  for (const o of [{ solanaWalletAt: null }, { solanaWalletAt: sched.walletLockAt + 1 }]) {
-    const r = prizeEligible(eligible(o));
-    assert.deepEqual([r.ok, r.spoils, r.nftWallet], [true, false, false], JSON.stringify(o));
-    assert.deepEqual(r.checks.filter((c) => !c.ok).map((c) => c.key), ["wallet"]);
-  }
-  // Any failed right check also takes the share away.
-  assert.equal(prizeEligible(eligible({ level: 9 })).spoils, false);
-  fail({ linked: [{ userId: "alt", p: 5_001, passAt: START, eligible: true }] }, "one_prize");
-  fail({ linked: [{ userId: "alt", p: 5_000, passAt: START - 1, eligible: true }] }, "one_prize");
-  assert.equal(prizeEligible(eligible({ linked: [{ userId: "alt", p: 4_999, passAt: START - DAY, eligible: true }] })).ok, true);
-  // Z-7 counts only a linked account that holds the right itself: a stronger alt without it blocks nobody.
-  assert.equal(prizeEligible(eligible({ linked: [{ userId: "alt", p: 9_000, passAt: START, eligible: false }] })).ok, true);
-  assert.equal(prizeEligible(eligible({ sanctions: ["chat_mute", "warn"] })).ok, true);
-  // An iDos account is enough for SPOILS; the NFT then waits for a wallet.
-  const idos = prizeEligible(eligible({ solanaWalletAt: null, idosAccountAt: START }));
-  assert.equal(idos.ok, true);
-  assert.equal(idos.spoils, true);
-  assert.equal(idos.nftWallet, false);
-});
-
-test("§7.1 prizeEligibleLinked: Z-7 among accounts that hold the right (Z-1…Z-5), links are pairs not components", () => {
-  const link = (userId: string, p: number) => ({ userId, p, passAt: START, eligible: true });
-  // A stronger alt without a pass, sanctioned or off the roster does not take the right from the real candidate.
-  for (const bad of [{ passAt: null }, { sanctions: ["ban" as const] }, { prizeHolder: false }, { level: 3 }]) {
-    const r = prizeEligibleLinked([
-      eligible({ userId: "main", p: 5_000, linked: [link("alt", 9_000)] }),
-      eligible({ userId: "alt", p: 9_000, linked: [link("main", 5_000)], ...bad }),
-    ]);
-    assert.equal(r.get("main")!.ok, true, JSON.stringify(bad));
-    assert.equal(r.get("alt")!.ok, false);
-  }
-  // Both hold the right: one prize, the larger P.
-  const both = prizeEligibleLinked([
-    eligible({ userId: "main", p: 5_000, linked: [link("alt", 9_000)] }),
-    eligible({ userId: "alt", p: 9_000, linked: [link("main", 5_000)] }),
-  ]);
-  assert.equal(both.get("alt")!.ok, true);
-  assert.equal(both.get("main")!.ok, false);
-  assert.deepEqual(both.get("main")!.checks.filter((c) => !c.ok).map((c) => c.key), ["one_prize"]);
-  // Chain A–B, B–C (A and C not linked): A outranks B, B is out, so C keeps its right.
-  const chain = prizeEligibleLinked([
-    eligible({ userId: "a", p: 9_000, linked: [link("b", 7_000)] }),
-    eligible({ userId: "b", p: 7_000, linked: [link("a", 9_000), link("c", 5_000)] }),
-    eligible({ userId: "c", p: 5_000, linked: [link("b", 7_000)] }),
-  ]);
-  assert.deepEqual(["a", "b", "c"].map((u) => chain.get(u)!.ok), [true, false, true]);
-  // A linked account outside the batch blocks only with the caller's flag and when it outranks.
-  const out = (eligibleFlag: boolean) =>
-    prizeEligibleLinked([eligible({ userId: "u", p: 5_000, linked: [{ userId: "x", p: 6_000, passAt: START, eligible: eligibleFlag }] })]).get("u")!.ok;
-  assert.equal(out(true), false);
-  assert.equal(out(false), true);
-  // One person, one prize — whatever the payout destination: the stronger linked account holds the
-  // right even without a wallet (NFT, no SPOILS), and the weaker one with a wallet gets nothing.
-  const noDest = prizeEligibleLinked([
-    eligible({ userId: "main", p: 5_000, linked: [link("alt", 9_000)] }),
-    eligible({ userId: "alt", p: 9_000, solanaWalletAt: null, linked: [link("main", 5_000)] }),
-  ]);
-  assert.deepEqual([noDest.get("alt")!.ok, noDest.get("alt")!.spoils], [true, false]);
-  assert.deepEqual([noDest.get("main")!.ok, noDest.get("main")!.spoils], [false, false]);
-});
-
-test("§7.1 prizeEligibleLinked review fix: a pair counts when only one side of it lists the link", () => {
-  const link = (userId: string, p: number) => ({ userId, p, passAt: START, eligible: true });
-  // Only the weaker account lists the link (the other side's query missed it): still one prize.
-  const r1 = prizeEligibleLinked([
-    eligible({ userId: "main", p: 9_000, linked: [] }),
-    eligible({ userId: "alt", p: 5_000, linked: [link("main", 9_000)] }),
-  ]);
-  assert.deepEqual([r1.get("main")!.ok, r1.get("alt")!.ok], [true, false]);
-  // Only the stronger account lists it: before the fix the weaker one kept a second prize.
-  const r2 = prizeEligibleLinked([
-    eligible({ userId: "main", p: 9_000, linked: [link("alt", 5_000)] }),
-    eligible({ userId: "alt", p: 5_000, linked: [] }),
-  ]);
-  assert.deepEqual([r2.get("main")!.ok, r2.get("alt")!.ok], [true, false]);
-  assert.deepEqual(r2.get("alt")!.checks.filter((c) => !c.ok).map((c) => c.key), ["one_prize"]);
-  // A link to oneself is ignored.
-  assert.equal(prizeEligibleLinked([eligible({ userId: "u", linked: [link("u", 99_999)] })]).get("u")!.ok, true);
-});
-
-test("§7.3 prizeSplit: cap max(25 %, 1/n), leavers after the lock, P = 0, rounding — never above S_g", () => {
-  // n = 2: the cap is 1/2; a recipient with P = 0 gets the NFT and 0 SPOILS.
-  const z = prizeSplit({ fund: 1_000n, place: 2, recipients: [{ userId: "a", p: 0 }, { userId: "b", p: 100 }] });
-  assert.equal(z.sg, 300n);
-  assert.equal(z.capAmount, 150n);
-  assert.deepEqual(z.shares.map((s) => [s.userId, s.amount, s.nft]), [["a", 0n, true], ["b", 150n, true]]);
-  assert.equal(z.unallocated.capCut, 150n);
-  // Shares of those who left after T−21 stay in the denominator and go to the next pool.
-  const l = prizeSplit({ fund: 1_000n, place: 3, recipients: [{ userId: "a", p: 100 }, { userId: "b", p: 100 }], leftAfterLock: [{ userId: "c", p: 100 }] });
-  assert.equal(l.sg, 200n);
-  assert.deepEqual(l.shares.map((s) => s.amount), [66n, 66n]);
-  assert.equal(l.unallocated.leftAfterLock, 66n);
-  assert.equal(l.unallocated.rounding, 2n);
-  assert.equal(l.unallocated.total, 68n);
-  // No recipients: the whole S_g to the next pool; nobody with points: every recipient gets only the NFT.
-  const none = prizeSplit({ fund: 1_000n, place: 1, recipients: [] });
-  assert.equal(none.unallocated.noRecipients, 500n);
-  const zero = prizeSplit({ fund: 1_000n, place: 1, recipients: [{ userId: "a", p: 0 }] });
-  assert.equal(zero.unallocated.noPoints, 500n);
-  assert.equal(zero.shares[0]!.nft, true);
-  // The right without a payout destination (Z-6): an NFT with 0 SPOILS, outside n and Σ P.
-  const nft = prizeSplit({ fund: 1_000n, place: 1, recipients: [{ userId: "a", p: 100 }, { userId: "b", p: 100 }], nftOnly: [{ userId: "w" }] });
-  assert.equal(nft.capAmount, 250n);
-  assert.deepEqual(nft.shares.map((s) => [s.userId, s.amount, s.nft, s.spoils]), [["a", 250n, true, true], ["b", 250n, true, true], ["w", 0n, true, false]]);
-  assert.equal(nft.unallocated.total, 0n);
-  assert.deepEqual(prizeSplit({ fund: 1_000n, place: 1, recipients: [], nftOnly: [{ userId: "w" }] }).shares.map((s) => s.userId), ["w"]);
-  // Property: paid + unallocated = S_g, no share above the cap, the parts add up.
-  const rng = mulberry32(7);
-  for (let n = 0; n < 300; n++) {
-    const k = 1 + Math.floor(rng() * 24);
-    const recipients = Array.from({ length: k }, (_, i) => ({ userId: `u${i}`, p: Math.floor(rng() * 30_000) }));
-    const left = Array.from({ length: Math.floor(rng() * 3) }, (_, i) => ({ userId: `x${i}`, p: Math.floor(rng() * 10_000) }));
-    const fund = BigInt(Math.floor(rng() * 1e12));
-    const r = prizeSplit({ fund, place: (1 + Math.floor(rng() * 3)) as 1 | 2 | 3, recipients, leftAfterLock: left });
-    const paid = r.shares.reduce((s, x) => s + x.amount, 0n);
-    assert.equal(paid + r.unallocated.total, r.sg);
-    assert.ok(r.shares.every((s) => s.amount <= r.capAmount && s.amount >= 0n));
-    const u = r.unallocated;
-    assert.equal(u.capCut + u.leftAfterLock + u.noRecipients + u.noPoints + u.rounding, u.total);
-    assert.ok(u.rounding >= 0n);
-    assert.equal(r.shares.length, k);
-  }
-});
-
-test("§7.3 prizeSplit review fix: a user listed twice is refused, never paid twice", () => {
-  const one = { userId: "a", p: 100 };
-  assert.throws(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [one, one, { userId: "b", p: 100 }] }), /more than once/);
-  assert.throws(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [one], leftAfterLock: [{ userId: "a", p: 50 }] }), /more than once/);
-  assert.throws(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [one], nftOnly: [{ userId: "a" }] }), /more than once/);
-  assert.throws(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [], nftOnly: [{ userId: "w" }, { userId: "w" }] }), /more than once/);
-  assert.doesNotThrow(() => prizeSplit({ fund: 1_000n, place: 1, recipients: [one], leftAfterLock: [{ userId: "c", p: 1 }], nftOnly: [{ userId: "w" }] }));
-});
-
 test("§1 season time: weeks, schedule, phases, the donate deadline", () => {
   const T = seasonEndsAt(START);
   assert.equal(T - START, 100 * DAY);
@@ -780,19 +503,9 @@ test("P-4 p. 5: contested — ≥ CONTEST_DMG exchanged with qualified rivals, o
   assert.equal(canContest(SEASON_RULES.CONTEST_RIVAL.MEMBER_MIN_LEVEL, 0), false);
 });
 
-test("§5, §7.4, §7.5: top 10, the review checklist by place, payout kinds and statuses", () => {
+test("§5: top 10; pivot 21.10 — no prize, Z-1…Z-8, pass or review numbers left in the book", () => {
   assert.equal(SEASON_RULES.TOP_PLACES, 10);
-  assert.deepEqual(SEASON_RULES.PRIZE.COSMETIC_PLACES, [SEASON_RULES.PRIZE.POOL_BPS.length + 1, SEASON_RULES.TOP_PLACES]);
-  assert.equal(REVIEW_CHECKS.length, 10);
-  // Places 4–10 — items 1, 3, 4, 6, 9 of GS §7.4; the prize places — all; nothing outside the top 10.
-  assert.deepEqual(REVIEW_CHECKS.flatMap((c, k) => (c.cosmetic ? [k + 1] : [])), [1, 3, 4, 6, 9]);
-  assert.equal(reviewChecksFor(1).length, 10);
-  assert.equal(reviewChecksFor(3).length, 10);
-  assert.deepEqual(reviewChecksFor(4), ["flags", "links", "score_mix", "resources", "membership"]);
-  assert.deepEqual(reviewChecksFor(10), reviewChecksFor(4));
-  assert.deepEqual([reviewChecksFor(11), reviewChecksFor(0)], [[], []]);
-  assert.deepEqual(PAYOUT_KINDS, ["spoils", "nft", "cosmetic"]);
-  assert.deepEqual(PAYOUT_STATUSES, ["draft", "approved", "sent", "held", "returned"]);
+  for (const k of ["PRIZE", "Z", "PASS_SHARE_NOTE", "REVIEW_MEDIAN_TOP", "VERIFIED_DAILY_MAX"]) assert.ok(!(k in SEASON_RULES), k);
 });
 
 test("P-7 review fix: ranked victim numbers are the PvP XP rule itself, not a copy", () => {

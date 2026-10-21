@@ -39,7 +39,6 @@ import type { ChatLineDto } from "@/lib/chat/lines";
 import { chatLinks } from "@/lib/chat/links";
 import type { ChannelInfo } from "@/lib/chat/poll";
 import { useParty } from "./party-context";
-import { VerifiedBadge } from "./verified-badge";
 import { setFeedInRaid, useFeedInRaid } from "@/game/feed-ticker";
 
 // ---------------------------------------------------------------------------- shared dock state
@@ -688,7 +687,6 @@ function Lines({ lines, kind, gap, onMenu, emptyText }: { lines: readonly ChatLi
             <button type="button" className="font-black text-white hover:underline" onClick={() => onMenu(l)}>
               {l.nick}
             </button>
-            {l.verified ? <VerifiedBadge className="ml-0.5 align-[-0.15em]" /> : null}
             {l.staff ? <span className="ml-1 rounded bg-rose-500/80 px-1 text-[0.8125rem] font-black text-white">{CHAT.STAFF_BADGE}</span> : null}{" "}
             <span className={dim ? "italic text-white/40" : "text-white/85"}>{dim ? l.text : richText(l.text, openLink)}</span>{" "}
             <span className="text-white/35">· {ago}</span>

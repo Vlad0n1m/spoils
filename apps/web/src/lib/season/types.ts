@@ -4,9 +4,8 @@
  * GET /api/season/board, /board/me, /rules, /digests (GS §6.8: rows carry the guild id; `bySource` and
  * `notCounted` are open maps — a new source or reason never breaks a client). Times are wall ms.
  */
-import type { PrizeCheck, TieStep } from "@extract/shared";
+import type { TieStep } from "@extract/shared";
 import type { GuildLookDto } from "../guild/types";
-import type { IntentDto } from "../spoils-pay/ledger";
 
 export interface SeasonInfoDto {
   id: string;
@@ -26,28 +25,16 @@ export interface SeasonGuildRowDto {
   /** The season score (GS P-14: the best weeks' W). */
   points: number;
   members: number;
-  /** Members holding this season's pass (eligible for prizes). */
-  verified: number;
   /** GS P-15: another guild has the same score; the step that ordered them. */
   tie: TieStep | null;
   /** `Tied on points — ranked by …` (tieLabel), null without a tie. */
   tieLabel: string | null;
 }
 
-export interface SeasonPoolPublicDto {
-  /** Whole SPOILS (decimal string): onchain + owed from iDos spends. */
-  total: string;
-  /** US dollars per SPOILS (Jupiter, cached), null when no fresh price. */
-  usdPerSpoils: number | null;
-  /** The public season pool wallet (anyone can check it on chain), null when unset. */
-  wallet: string | null;
-}
-
 /** GET /api/season (public). */
 export interface SeasonPublicDto {
   serverTime: number;
   season: SeasonInfoDto;
-  pool: SeasonPoolPublicDto;
   leaderboard: SeasonGuildRowDto[];
   /** The signed-in caller's guild (also when outside the top). */
   mine: SeasonGuildRowDto | null;
@@ -56,7 +43,7 @@ export interface SeasonPublicDto {
     weekKnee: number;
     /** … and past it at this percent (SEASON_RULES.KNEE_RATE × 100). No hard weekly cap. */
     weekKneePct: number;
-    /** Minutes on the map a raid needs for extract points and the verified bonus (XP.MIN_ONMAP_MS). */
+    /** Minutes on the map a raid needs for extract points (XP.MIN_ONMAP_MS). */
     raidMinMinutes: number;
     extract: number;
     /** GS P-3: an extract row's ceiling (5 + depth + loot, SEASON_RULES.EXTRACT.MAX). */
@@ -69,23 +56,16 @@ export interface SeasonPublicDto {
     pvpKillerDaily: number;
     /** GS P-7: the victim's guild must be at least this many hours old. */
     pvpGuildMinHours: number;
-    verifiedDaily: number;
-    /** GS P-8: hours in the guild before a raid earns the verified bonus. */
-    verifiedTenureHours: number;
-    passUsdCents: number;
     /** GS §1: Season 1 length in days from the hex world launch. */
     seasonDays: number;
-    /** Founding a guild, US cents in SPOILS (GUILD.CREATE_USD_CENTS). */
-    guildUsdCents: number;
-    /** The pool's share of every SPOILS spend in percent (spoils-pay DEFAULT_SPLITS, pool line). */
-    poolSpendPct: number;
+    /** Founding a guild, in CR (GUILD.CREATE_CR). */
+    guildCr: number;
   };
 }
 
 export interface SeasonMemberDto {
   nickname: string;
   points: number;
-  verified: boolean;
   /** Still in the guild (former members whose rows count keep their contribution). */
   member: boolean;
   you: boolean;
@@ -95,7 +75,6 @@ export interface SeasonMemberDto {
 export interface SeasonMeDto {
   serverTime: number;
   season: SeasonInfoDto;
-  pass: { has: boolean; since: number | null; usdCents: number };
   guild: {
     tag: string;
     name: string;
@@ -105,19 +84,14 @@ export interface SeasonMeDto {
     tieLabel: string | null;
     points: number;
     /**
-     * This season week: raid points and the verified bonus as counted (S), what they count after the knee
-     * (W, GS P-13, `counted` < points + bonus only past `knee`), the knee itself and the week's end.
+     * This season week: the points as counted (S), what they count after the knee (W, GS P-13, `counted` <
+     * points only past `knee`), the knee itself and the week's end.
      */
-    week: { points: number; bonus: number; counted: number; knee: number; resetsAt: number };
+    week: { points: number; counted: number; knee: number; resetsAt: number };
     members: SeasonMemberDto[];
   } | null;
   /** The caller's contribution to their current guild this season. */
   myPoints: number;
-}
-
-/** POST /api/season/pass → the payment intent to pay with lib/spoils-pay (pay-client.ts payIntent). */
-export interface SeasonPassBuyDto {
-  intent: IntentDto;
 }
 
 // ---------------------------------------------------------------------------- v1 board (GS §6.8)
@@ -139,20 +113,13 @@ export interface BoardRowDto {
   look: BoardLookDto | null;
   name: string;
   disbanded: boolean;
-  /** A staff member is in the guild (§5.8): `STAFF`, no prize place. */
+  /** A staff member is in the guild (§5.8): `STAFF`. */
   staff: boolean;
   /** Guild base level (WP-12 guild_bases; L1 without its row), null where not read. */
   baseLevel: number | null;
   members: number;
-  verified: number;
   /** GS §6.1 `Home EU-1`: the guild's home server (WP-7 guilds.home_server_id) by its display name (worldServerName), null until set. */
   homeServer: string | null;
-  /** Members holding the prize right now (Z-1…Z-5, claims.ts), null where not computed. */
-  prizeEligible: number | null;
-  /** Prize place 1…TOP_PLACES (staff, disbanded and removed guilds are skipped), null outside. */
-  prizeRank: number | null;
-  /** `1st` … `4–10`, or `No prize recipients`, `Staff guild — no prize`, `Removed: rule N`, `Disbanded`. */
-  prizeStatus: string | null;
   /** Scope `season`: the season score (P-14); `week`: W of the week. */
   counted: number;
   /** Scope `season`: Σ S of the weeks; `week`: S of the week (the «raw» of weekCountedLabel). */
@@ -189,18 +156,6 @@ export interface BoardRowDto {
   topContributors: Array<{ nickname: string; points: number }>;
 }
 
-/** The board header's live prize pool (GS §6.1): whole SPOILS, the places' shares (`prizePoolLabel`) and the NFTs. */
-export interface BoardPoolDto {
-  /** Whole SPOILS (decimal string) the season pool holds or is owed (lib/season/pool-balance.ts). */
-  total: string;
-  /** The public pool wallet (to check on chain), null when not configured. */
-  wallet: string | null;
-  /** `Prize: 1st 50% · 2nd 30% · 3rd 20%` (prizePoolLabel). */
-  label: string;
-  /** The places' shares in bps (SEASON_RULES.PRIZE.POOL_BPS) and NFTs (PRIZE.NFT), place 1 first. */
-  places: Array<{ place: number; bps: number; nft: string }>;
-}
-
 /** GET /api/season/board (public). */
 export interface BoardDto {
   season: { id: string; name: string; startsAt: number | null; endsAt: number | null; preseason: boolean };
@@ -214,10 +169,8 @@ export interface BoardDto {
   /** The scope's week is closed (P-11 linked caps and P-12 PvP cuts written, season_week_digests); false: provisional. */
   weekClosed: boolean;
   state: BoardStateDto;
-  /** From T−21 on: `Roster locked for prizes`. */
+  /** From T−21 on: `Rosters locked` (later joiners add no points). */
   rosterLocked: boolean;
-  /** GS §6.1 header: the live prize pool; null when the caller did not read it. */
-  pool: BoardPoolDto | null;
   updatedAt: number;
   rows: BoardRowDto[];
 }
@@ -261,13 +214,13 @@ export interface MyPointRowDto {
   guildTag: string | null;
   /**
    * GS §9.5 — where the row comes from: the tile tier (T1…T4; extract — the deepest of the session, boss and PvP — the
-   * kill's tile) and the session's leg, null where the row has none (the verified bonus).
+   * kill's tile) and the session's leg, null where the row has none.
    */
   tier: number | null;
   leg: number | null;
   /**
    * The row's reference (season_points.ref_id): the raid entry (`extract`, `boss`), `kill:<id>` (`pvp`),
-   * `<donation>:<event>` (`donate`, `trophy`), `<season>:<day>:<user>` (`verified_daily`). A compensating row carries
+   * `<donation>:<event>` (`donate`, `trophy`), `<season>:<day>:<user>` (`verified_daily`, rows before 21.10). A compensating row carries
    * the reference of the row it voids.
    */
   ref: string;
@@ -290,26 +243,15 @@ export interface BoardMeDto {
   seasonCounted: number;
   /**
    * The caller's own journal was read: `rows`, `week.bySource` and `seasonCounted` are real. False for `?journal=0`
-   * (the guild board and the Season tab poll only the guild block and the pass).
+   * (the guild board and the Season tab poll only the guild block).
    */
   journal: boolean;
-  /** This season's pass (GS §7.1 Z-1; the Season tab and the pass window). */
-  pass: { has: boolean; since: number | null; usdCents: number };
   /** P-11: the account's counted points this week and the limit label (weeklyAccountLimitLabel). */
   account: { weekCounted: number; weekLimit: number; label: string };
   guild: {
     guildId: string;
     tag: string;
     row: BoardRowDto | null;
-    /** P_u of the prize split in milli-points (Z-1: rows after pass_at) and the share of S_g if the season ended now. */
-    contributionMilli: number;
-    share: number;
-    shareLabel: string;
-    /** The prize checklist (prizeEligible, GS §6.3) and its labels. */
-    eligible: boolean;
-    spoils: boolean;
-    checks: PrizeCheck[];
-    checkLabels: string[];
     /**
      * GS §6.1 (the own row at the bottom on every tab): the guild's row on the board of this week (`current`) and of
      * the last one (`prev`) — only when asked (`?weeks=1`, the board's week tabs), else absent; null when the guild

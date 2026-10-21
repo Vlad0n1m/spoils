@@ -1736,8 +1736,10 @@ export const spoilsListings = pgTable(
       .references(() => users.id),
     /** templateKey(item) at listing time (filters). */
     template: text("template").notNull(),
-    /** Whole SPOILS. */
+    /** The price in whole units of `currency` (whole SPOILS, or CR since the 21.10 pivot; the column keeps its name). */
     priceSpoils: bigint("price_spoils", { mode: "number" }).notNull(),
+    /** What the lot is priced in (migration 042): `spoils` — the wallet-to-wallet rails; `cr` — the CR ledger at once. */
+    currency: text("currency").$type<"spoils" | "cr">().notNull().default("spoils"),
     status: text("status").$type<"active" | "sold" | "cancelled" | "expired">().notNull().default("active"),
     reserveN: integer("reserve_n").notNull().default(0),
     reservedBy: uuid("reserved_by"),
@@ -1754,6 +1756,7 @@ export const spoilsListings = pgTable(
     seller: index("spoils_listings_seller_status_idx").on(t.sellerId, t.status),
     status: check("spoils_listings_status", sql`${t.status} in ('active', 'sold', 'cancelled', 'expired')`),
     price: check("spoils_listings_price", sql`${t.priceSpoils} > 0`),
+    currency: check("spoils_listings_currency", sql`${t.currency} in ('spoils', 'cr')`),
   }),
 );
 
@@ -2055,8 +2058,9 @@ export type GuildMember = typeof guildMembers.$inferSelect;
 // ---------------------------------------------------------------------------- guilds on SPOILS + seasons (migration 030)
 
 /**
- * A guild founded for SPOILS (lib/guild/create-pay.ts): the name and tag held by one payment intent
- * (reason guild_create, ref = this id). The guild is created by the grant after the payment (guild_id).
+ * A guild founded for SPOILS (14.10–21.10; since the pivot guilds cost CR and no new order is written): the name
+ * and tag held by one payment intent (reason guild_create, ref = this id). The guild is created by the grant after
+ * the payment (guild_id, lib/guild/guild.ts grantGuildCreate).
  */
 export const guildCreateOrders = pgTable(
   "guild_create_orders",
@@ -3514,8 +3518,10 @@ export const resourceListings = pgTable(
     units: integer("units").notNull(),
     /** Σ w of the lot's units (BP). */
     bp: integer("bp").notNull(),
-    /** Whole SPOILS. */
+    /** The price in whole units of `currency` (whole SPOILS, or CR since the 21.10 pivot; the column keeps its name). */
     priceSpoils: bigint("price_spoils", { mode: "number" }).notNull(),
+    /** What the lot is priced in (migration 042), as spoils_listings.currency. */
+    currency: text("currency").$type<"spoils" | "cr">().notNull().default("spoils"),
     status: text("status").$type<"active" | "sold" | "cancelled" | "expired">().notNull().default("active"),
     reserveN: integer("reserve_n").notNull().default(0),
     reservedBy: uuid("reserved_by"),
@@ -3532,6 +3538,7 @@ export const resourceListings = pgTable(
     status: check("resource_listings_status", sql`${t.status} in ('active', 'sold', 'cancelled', 'expired')`),
     units: check("resource_listings_units", sql`${t.units} >= 5 and ${t.units} <= 100`),
     price: check("resource_listings_price", sql`${t.priceSpoils} > 0`),
+    currency: check("resource_listings_currency", sql`${t.currency} in ('spoils', 'cr')`),
   }),
 );
 

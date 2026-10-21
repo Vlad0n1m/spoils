@@ -17,8 +17,7 @@ import { CHAT, feedText, slowModeLabel, tileTickerText } from "./chat.js";
 import { disbandScheduledLabel, gateReplacedLabel, membersLabel } from "./guild-base.js";
 import { KOTH_CTL, eventPillLabel, loadLabel, pumpLabel, signalLabel, unitsToastLabel, vaultLabel } from "./resource-events.js";
 import {
-  ZERO_REASON_LABEL, leaveGuildLabel, leftMembersPointsLabel, preseasonBannerLabel, prizeCheckLabel, prizeEligible, prizePoolLabel,
-  prizeShareLabel, seasonSchedule, seasonScoreColumnLabel, weekCountedLabel, weeklyAccountLimitLabel,
+  ZERO_REASON_LABEL, leaveGuildLabel, leftMembersPointsLabel, preseasonBannerLabel, seasonScoreColumnLabel, weekCountedLabel, weeklyAccountLimitLabel,
 } from "./season-rules.js";
 import {
   GATE_STATE, GATE_STATE_LABEL, firstCrossingSteps, freeKitLimitLabel, gateDenyLabel, gateLabel, gateReadyLabel, maintenanceFeedFields, maintenanceLabel,
@@ -54,19 +53,8 @@ export function specUiStrings(text: string): string[] {
   return [...out];
 }
 
-/** S1 as Vlad set it (14.10.2026 + 100 days → T = Jan 22, the wallet deadline T−14 = Jan 8). */
-const START = Date.UTC(2026, 9, 14);
 const dest = { name: "Ridgeback", tier: 2 as const };
 const clock = 600_000;
-const checklist = (): string => {
-  const T = seasonSchedule(START);
-  const e = prizeEligible({
-    userId: "u", seasonStartsAt: START, passAt: START, prizeHolder: true, tenureDays: 18, level: 14, sessions: 7, extracts: 5,
-    sanctions: [], staff: false, solanaWalletAt: null, idosAccountAt: null, p: 0, linked: [],
-  });
-  assert.equal(T.walletLockAt, Date.UTC(2027, 0, 8));
-  return (["pass", "tenure", "sessions", "wallet"] as const).map((k) => prizeCheckLabel(e.checks.find((c) => c.key === k)!)).join(" · ");
-};
 
 /** Spec labels with a rule number → the builder call that writes them. */
 export const BUILT: Readonly<Record<string, () => string>> = {
@@ -129,16 +117,12 @@ export const BUILT: Readonly<Record<string, () => string>> = {
   "Gold not released — any 1,200 BP": () => gateReplacedLabel("gold", 1_200),
   "Your 1,240 points leave [ABC]'s score": () => leaveGuildLabel({ tag: "ABC", points: 1_240, rosterLocked: false }),
   "Disbanding is scheduled in 72 h. Any officer can cancel.": () => disbandScheduledLabel(),
-  "Prize: 1st 50% · 2nd 30% · 3rd 20%": () => prizePoolLabel(),
-  "Members 18/20 · ✓ 9": () => membersLabel(18, 9),
+  "Members 18/20": () => membersLabel(18),
   "Season (best 10 of 15)": () => seasonScoreColumnLabel(),
   "Counted 8,630 of raw 10,100 · above 8,000 counts at 30%": () => weekCountedLabel(8_630, 10_100),
   "Points of members who left are not counted (−1,240)": () => leftMembersPointsLabel(1_240),
   "Weekly account limit 2,140/3,000": () => weeklyAccountLimitLabel(2_140),
-  "Your share: 7.4% of the guild prize (if the season ended now)": () => prizeShareLabel(0.074),
-  "✓ Season Pass · ✓ 18/14 days in guild · ✗ 7/10 raids · ✗ Link a wallet by Jan 8": checklist,
-  "Preseason — points reset when the hex world launches; Season 1 runs 100 days from launch. Your pass stays valid for Season 1.": () =>
-    preseasonBannerLabel("Season 1"),
+  "Preseason — points reset when the hex world launches; Season 1 runs 100 days from launch.": () => preseasonBannerLabel("Season 1"),
 };
 
 /** Spec labels whose digits are example data only (names, clock times, counts, versions, rule ids). */
@@ -155,18 +139,15 @@ export const DATA: ReadonlySet<string> = new Set([
   "Update at Tue 06:00", // the maintenance banner's time in the viewer's zone (web lib/maintenance/window.ts bannerClock)
   // GUILD_SEASON_RULES.md
   "Removed: rule P-7", // rule ids, not numbers
-  "Removed: rule Z-9",
   "Season 1 — Founders · ends in 45d 12h", // the season name and its countdown
   "Rules v1.0 · How points work", // SEASON_RULES_V once frozen
   "Rules v1.0",
   "Home EU-1",
-  "Prize-eligible 7",
   "Week N · #1/2/3", // pattern of the weekly honour banner
   "Week 3 digest: 9f2c…",
   "Powered · 41 rations of oil",
   "Pending: 120 pts · donate by Oct 23, 00:00 UTC",
   "Red Mesa (T3) — [ABC] held the most of cycle 14:00–14:45",
-  "Unallocated → next season pool: 30,000 SPOILS",
 ]);
 
 test("spec labels: the extractor finds UI strings and skips code, formulas and Russian", () => {

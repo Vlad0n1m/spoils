@@ -8,27 +8,25 @@
  *   - P-2  loot points only for uniques the game minted in this raid — gear handed over between
  *          guildmates (a loadout item) gives 0 — gap 4;
  *   - P-6, P-7  boss and PvP points only when the killer extracts — gap 5;
- *   - P-8  verified daily only for an 8-min raid, with the pass at entry, 24 h tenure, ≤ 20 a guild
- *          (also with exits settling at once) — gaps 1 (the uncapped bonus is bounded) and 2; the
- *          weekly knee itself (gap 1: no hard cap) is in season.test.ts and shared season.test.ts;
+ *   - P-8  the verified daily bonus is gone with the season pass (pivot 21.10): an old pass row gives nothing;
+ *          the weekly knee (gap 1: no hard cap) is in season.test.ts and shared season.test.ts;
  *   - P-7  PvP: ≤ 10 counted kills a killer a day, one counted death a victim a day (also with two
  *          killers settling at once; a zero row is not counted), by the UTC day of the kill, not of
  *          the killer's exit; the victim's session guild founded ≥ 72 h ago — the session the kill
  *          ended, not a later re-entry of the same shard — gap 3;
  *   - P-15 every board place is unique at equal points, with the tie step;
- *   - §1   preseason points are season `s0`, apart from the pass; SPOILS_PRESEASON=0 resets the board;
+ *   - §1   preseason points are season `s0`; SPOILS_PRESEASON=0 resets the board;
  *          migration 032 only adds the snapshot column and fills it for entries in flight (on a
  *          rolled-back transaction: the test never leaves the schema changed); the preseason sweep
- *          moves the old web's points into s0 and never a Season 1 row; one verified bonus a day
- *          across the two ids;
- *   - the retry-grants cron (retryGrants) grants a stuck season pass once, also from overlapping
- *     runs — gap 10.
+ *          moves the old web's points into s0 and never a Season 1 row;
+ *   - the retry-grants cron (retryGrants) grants a stuck store purchase once, also from overlapping
+ *     runs — gap 10 (it was a season pass until the 21.10 pivot).
  * WP-11 runs these on the v1 engine (lib/season/award.ts, board.ts): every row is now written, also with 0 and
  * its zero_reason, so the helpers read the counted guild rows (points > 0, a guild); guild members are level 5
  * (P-1 `level`), entries are not on the free kit (P-3 `low_stake`), every guild is a legit P-7 victim (`legit`:
  * ≥ PVP.LEGIT_MIN_POINTS non-PvP points over 7 days) and victims stay ≥ PVP.VICTIM_MIN_SESSION_MS on the map;
- * the board reads the journal, and the lock-order tests follow v1's locks (the account's week rows, the
- * guild-day advisory lock of P-8) — the guild week rows are a cache now.
+ * the board reads the journal, and the lock-order tests follow v1's locks (the account's week rows) — the guild
+ * week rows are a cache now.
  * Run (from apps/web): ../game-server/node_modules/.bin/tsx --test src/lib/season/preseason.test.ts
  */
 process.env.SPOILS_SEASON_ID = "tseason";
@@ -72,11 +70,10 @@ import { PARAM, setParam } from "../economy/params";
 import type { payLegs } from "../idos/store-pay";
 import { payIntentWithIdos, retryGrants } from "../spoils-pay/ledger";
 import { PRESEASON_ID, currentSeason, preseasonOn } from "./config";
-import { startPassPurchase } from "./pass";
+import { startStorePurchase } from "../store/store";
 import { awardSessionPoints } from "./award";
 import { seasonLeaderboard } from "./points";
 import { seasonMe, seasonPublic } from "./season";
-import { hasPass } from "./verified";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
@@ -87,7 +84,7 @@ beforeEach(async () => {
 });
 
 const SID = "tseason";
-/** Points of the preseason are journaled as season `s0` (GS §1); the pass stays on SID. */
+/** Points of the preseason are journaled as season `s0` (GS §1). */
 const PRE = PRESEASON_ID;
 /** The rules book's numbers of the Steppe session (session-summary.ts: one T1 leg, bosses of the room's tier). */
 const R = SEASON_RULES;
@@ -126,7 +123,23 @@ const join = async (userId: string, guildId: string, at: Date = new Date()) => {
   await level5(userId);
 };
 const leave = (userId: string) => db.execute(sql`delete from guild_members where user_id = ${userId}::uuid`);
+/** A season pass row from before the 21.10 pivot (it gives nothing any more). */
 const givePass = (userId: string, at: Date = OLD) => db.execute(sql`insert into season_passes (season_id, user_id, created_at) values (${SID}, ${userId}::uuid, ${at})`);
+/** A store purchase (a name colour) paid from the iDos balance whose grant threw (a deploy mid-payment): paid, not granted. */
+async function stuckStore(u: string, handlers: Record<string, (tx: never, it: never) => Promise<never>> = { store: async () => { throw new Error("deploy in progress"); } }) {
+  const price = async () => ({ usd: 0.00001, at: Date.now() });
+  const paid = (async (_p, _orderId, legs) => {
+    const total = legs.reduce((a, l) => a + l.spoils, 0);
+    return { status: "paid", paid: total, legs: { "100k": { debited: total, ok: true } } };
+  }) as typeof payLegs;
+  const r = await startStorePurchase(db, u, "c_store_teal", randomUUID(), { price, samples: null });
+  assert.ok(r.ok);
+  if (!r.ok) throw new Error("no intent");
+  const first = await payIntentWithIdos(db, u, { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) }, r.intent.id, { pay: paid, handlers: handlers as never });
+  assert.equal(first.status, "paid");
+  return r.intent.id;
+}
+const ownsTeal = async (u: string) => (await db.execute(sql`select 1 from pass_unlocks where user_id = ${u}::uuid and reward_id = 'c-store-teal'`)).rows.length > 0;
 
 /** Level 5 and an account older than 72 h: a ranked PvP victim. */
 const XP_L5 = Array.from({ length: XP.PVP_VICTIM_MIN_LEVEL - 1 }, (_, i) => xpToNext(i + 1)).reduce((a, b) => a + b, 0);
@@ -285,12 +298,11 @@ describe("P-1: the guild snapshot at raid entry (gap 8)", () => {
   test("left and rejoined the SAME guild mid-raid: nothing (a new membership after the entry)", async () => {
     const [lead, a] = [await makeUser(db), await makeUser(db)];
     const g = await guild("RJN", [lead, a]);
-    await givePass(a);
     const { e } = await enter(await shard(), a);
     assert.equal(await entryGuild(e.entryId), g);
     await leave(a);
     await join(a, g);
-    // An extract with a boss after 9 min: extract, boss and verified would all score without the rejoin.
+    // An extract with a boss after 9 min: extract and boss would both score without the rejoin.
     await applyExit(db, exitOf(e, 9, BOSS(1)));
     assert.equal((await rows(a)).length, 0, "guild_changed");
     // The next raid in the new membership scores (raid points need no tenure).
@@ -445,93 +457,6 @@ describe("P-2: loot points only for raid-found uniques (gap 4)", () => {
 });
 
 // ---------------------------------------------------------------------------- P-8
-
-describe("P-8: verified daily (gaps 1, 2)", () => {
-  test("only for a raid of 8+ min (any outcome)", async () => {
-    const [short, ok] = [await makeUser(db), await makeUser(db)];
-    await guild("VDS", [short, ok]);
-    await givePass(short);
-    await givePass(ok);
-    await raid(short, 7.9, { exit: "dead" });
-    await raid(short, 3);
-    assert.equal((await ofSource(short, "verified_daily")).length, 0, "a short raid gives no verified bonus");
-    await raid(ok, XP.MIN_ONMAP_MS / 60_000, { exit: "dead" });
-    assert.deepEqual((await ofSource(ok, "verified_daily")).map((r) => r.points), [R.VERIFIED_DAILY]);
-  });
-
-  test("the pass must be held at entry; 24 h in the guild at entry", async () => {
-    const [lead, late, fresh, vet] = [await makeUser(db), await makeUser(db), await makeUser(db), await makeUser(db)];
-    const g = await guild("VDT", [lead, late]);
-    // Bought mid-raid.
-    const { e } = await enter(await shard(), late);
-    await givePass(late, new Date(Date.now() + 60_000));
-    await applyExit(db, exitOf(e, 9));
-    assert.equal((await ofSource(late, "verified_daily")).length, 0);
-    // Joined 23 h ago / 25 h ago.
-    await join(fresh, g, new Date(Date.now() - 23 * HOUR));
-    await join(vet, g, new Date(Date.now() - 25 * HOUR));
-    await givePass(fresh);
-    await givePass(vet);
-    await raid(fresh, 9);
-    await raid(vet, 9);
-    assert.equal((await ofSource(fresh, "verified_daily")).length, 0);
-    assert.equal((await ofSource(vet, "verified_daily")).length, 1);
-  });
-
-  test("at most 20 verified bonuses a guild a day", async () => {
-    const v = await makeUser(db);
-    const g = await guild("VDM", [v]);
-    await givePass(v);
-    for (let i = 0; i < R.VERIFIED_DAILY_MAX; i++) {
-      const u = await makeUser(db);
-      await db.execute(sql`
-        insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
-        values (${PRE}, ${g}::uuid, ${u}::uuid, 'verified_daily', ${`fill:${i}`}, 5, 5, current_date, now())`);
-    }
-    await raid(v, 9);
-    assert.equal((await ofSource(v, "verified_daily")).length, 0);
-  });
-
-  test("the guild's last bonus of the day goes to one of two exits settling at the same moment (the guild-day lock)", async () => {
-    const [a1, a2] = [await makeUser(db), await makeUser(db)];
-    const g = await guild("VDC", [a1, a2]);
-    await givePass(a1);
-    await givePass(a2);
-    for (let i = 0; i < R.VERIFIED_DAILY_MAX - 1; i++) {
-      const u = await makeUser(db);
-      await db.execute(sql`
-        insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
-        values (${PRE}, ${g}::uuid, ${u}::uuid, 'verified_daily', ${`fill:${i}`}, 5, 5, ${seasonWeek(Date.now())}, now())`);
-    }
-    const m = await shard();
-    await enter(m, a1);
-    const e2 = (await enter(m, a2)).e;
-    // a1's exit (a 9-min death: only the bonus) pauses inside its award — after it took the guild's P-8 day lock
-    // (award.ts: an advisory lock on season:guild:day — no hot row per guild) and wrote the day's 20th bonus …
-    const week = seasonWeek(Date.now());
-    const day = seasonDay(Date.now());
-    const first = heldExit(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(${727_102}, hashtext(${`${PRE}:${g.toLowerCase()}:${day}`}))`);
-      await tx.execute(sql`
-        insert into season_points (season_id, guild_id, user_id, source, ref_id, raw_points, points, week, at)
-        values (${PRE}, ${g}::uuid, ${a1}::uuid, 'verified_daily', ${`${PRE}:${day}:${a1}`}, 5, 5, ${week}, now())`);
-    });
-    await first.ready;
-    // … while a2's 9-min death settles: it must wait for the guild's day count.
-    const second = applyExit(db, exitOf(e2, 9, { exit: "dead" }));
-    const waited = await stillPending(second);
-    first.release();
-    await Promise.all([first.done, second]);
-    assert.equal(waited, true, "a2's exit waits on the guild's day lock");
-    assert.equal((await ofSource(a1, "verified_daily")).length, 1);
-    assert.equal((await ofSource(a2, "verified_daily")).length, 0, "verified_guild_max");
-    const zero = await db.execute<{ reason: string }>(sql`select zero_reason as reason from season_points where user_id = ${a2}::uuid and source = 'verified_daily'`);
-    assert.deepEqual(zero.rows.map((r) => r.reason), ["verified_guild_max"], "the zero row says why");
-    const today = await db.execute<{ n: number }>(sql`
-      select count(*)::int as n from season_points where guild_id = ${g}::uuid and source = 'verified_daily' and points > 0`);
-    assert.equal(today.rows[0]!.n, R.VERIFIED_DAILY_MAX);
-  });
-});
 
 // ---------------------------------------------------------------------------- P-7
 
@@ -819,19 +744,17 @@ describe("P-15: unique places", () => {
 // ---------------------------------------------------------------------------- §1: s0
 
 describe("GS §1: preseason points are season s0", () => {
-  test("points go to s0 while the pass stays on the season id; SPOILS_PRESEASON=0 starts a fresh board", async () => {
+  test("points go to s0; SPOILS_PRESEASON=0 starts a fresh board", async () => {
     const a = await makeUser(db);
     const g = await guild("PRS", [a]);
     await givePass(a);
     assert.deepEqual([currentSeason().id, currentSeason().pointsId], [SID, PRE]);
     await raid(a, 9, BOSS(1));
     assert.deepEqual([...new Set((await rows(a)).map((r) => r.season_id))], [PRE]);
-    const vd = (await ofSource(a, "verified_daily"))[0]!;
-    assert.equal(vd.ref_id, `${PRE}:${seasonDay(Date.now())}:${a}`);
+    assert.equal((await ofSource(a, "verified_daily")).length, 0, "no verified bonus since the 21.10 pivot, pass or not");
     const pre = await seasonPublic(db, a, Date.now());
-    assert.deepEqual(pre.leaderboard.map((r) => [r.tag, r.verified]), [["PRS", 1]], "the board reads s0, verified by the SID pass");
+    assert.deepEqual(pre.leaderboard.map((r) => r.tag), ["PRS"], "the board reads s0");
     const preMe = await seasonMe(db, a, Date.now());
-    assert.equal(preMe.pass.has, true);
     assert.ok(preMe.myPoints > 0);
     // The hex world launches: SPOILS_PRESEASON=0. The s0 rows stay in the journal; the board is fresh.
     process.env.SPOILS_PRESEASON = "0";
@@ -840,11 +763,10 @@ describe("GS §1: preseason points are season s0", () => {
       assert.deepEqual([s1.id, s1.pointsId, s1.preseason], [SID, SID, false]);
       assert.deepEqual((await seasonPublic(db, a, Date.now())).leaderboard, []);
       assert.equal((await seasonMe(db, a, Date.now())).myPoints, 0);
-      assert.equal((await seasonMe(db, a, Date.now())).pass.has, true, "the preseason pass is valid for Season 1");
       await raid(a, 3, BOSS(1));
       const after = await rows(a);
       assert.deepEqual(after.filter((r) => r.season_id === SID).map((r) => [r.source, r.guild_id]), [["boss", g]]);
-      assert.equal(after.filter((r) => r.season_id === PRE).length, 3, "s0 kept: extract, boss, verified");
+      assert.equal(after.filter((r) => r.season_id === PRE).length, 2, "s0 kept: extract, boss");
       assert.deepEqual((await seasonPublic(db, a, Date.now())).leaderboard.map((r) => [r.tag, r.points]), [["PRS", BOSS_PTS]]);
     } finally {
       delete process.env.SPOILS_PRESEASON;
@@ -915,10 +837,10 @@ describe("GS §1: preseason points are season s0", () => {
     // Right after the deploy, before any s0 row: nothing moves (run it again later).
     await run(SID);
     assert.deepEqual((await db.execute<{ s: string }>(sql`select distinct season_id as s from season_points where season_id <> ${LEGIT}`)).rows.map((r) => r.s), [SID]);
-    // The new web: s0 rows. a already had today's bonus under the old id — not again under s0.
+    // The new web: s0 rows, never a verified bonus any more (21.10) — only the old web's one row.
     await givePass(a);
     await raid(a, 9);
-    assert.equal((await ofSource(a, "verified_daily")).length, 1, "one verified bonus a day across the two ids");
+    assert.equal((await ofSource(a, "verified_daily")).length, 1, "only the old web's row");
     await raid(b, 9);
     await run(SID);
     await run(SID);
@@ -987,51 +909,29 @@ describe("preseason banner and the retry-grants cron (gap 10)", () => {
     assert.match(PRESEASON_NOTE, /^Preseason — points reset when the hex world launches/);
   });
 
-  test("retryGrants grants a paid-but-stuck season pass exactly once; reruns change nothing", async () => {
+  test("retryGrants grants a paid-but-stuck store purchase exactly once; reruns change nothing", async () => {
     const u = await makeUser(db);
-    const price = async () => ({ usd: 0.00001, at: Date.now() });
-    const paid = (async (_p, _orderId, legs) => {
-      const total = legs.reduce((a, l) => a + l.spoils, 0);
-      return { status: "paid", paid: total, legs: { "100k": { debited: total, ok: true } } };
-    }) as typeof payLegs;
-    const r = await startPassPurchase(db, u, { price, samples: null });
-    assert.ok(r.ok);
-    if (!r.ok) return;
-    const failing = { season_pass: async () => { throw new Error("deploy in progress"); } };
-    const first = await payIntentWithIdos(db, u, { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) }, r.intent.id, { pay: paid, handlers: failing });
-    assert.equal(first.status, "paid");
-    assert.equal(await hasPass(db, u, SID), false);
+    const id = await stuckStore(u);
+    assert.equal(await ownsTeal(u), false);
     // The cron run (default handlers) grants it; the next runs find nothing.
     assert.equal(await retryGrants(db), 1);
     assert.equal(await retryGrants(db), 0);
     assert.equal(await retryGrants(db), 0);
-    assert.equal(await hasPass(db, u, SID), true);
-    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from season_passes where user_id = ${u}::uuid`);
+    assert.equal(await ownsTeal(u), true);
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from pass_unlocks where user_id = ${u}::uuid and reward_id = 'c-store-teal'`);
     assert.equal(n.rows[0]!.n, 1);
-    const st = await db.execute<{ status: string }>(sql`select status from spoils_intents where id = ${r.intent.id}::uuid`);
+    const st = await db.execute<{ status: string }>(sql`select status from spoils_intents where id = ${id}::uuid`);
     assert.equal(st.rows[0]!.status, "granted");
   });
 
   test("retryGrants tries the least recently tried first: a permanently failing intent does not starve others", async () => {
     const u = await makeUser(db);
-    const price = async () => ({ usd: 0.00001, at: Date.now() });
-    const paid = (async (_p, _orderId, legs) => {
-      const total = legs.reduce((a, l) => a + l.spoils, 0);
-      return { status: "paid", paid: total, legs: { "100k": { debited: total, ok: true } } };
-    }) as typeof payLegs;
-    const player = { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) };
-    const failing = { season_pass: async () => { throw new Error("down"); } };
-    const pay = async (userId: string) => {
-      const r = await startPassPurchase(db, userId, { price, samples: null });
-      assert.ok(r.ok);
-      if (r.ok) await payIntentWithIdos(db, userId, player, r.intent.id, { pay: paid, handlers: failing });
-    };
     const [x, y] = [await makeUser(db), u];
-    await pay(x);
-    await pay(y);
+    await stuckStore(x);
+    await stuckStore(y);
     // One slot a run, the handler still failing: each run tries the other intent.
     const seen: string[] = [];
-    const spy = { season_pass: async (_tx: unknown, it: { userId: string }) => { seen.push(it.userId); throw new Error("still down"); } };
+    const spy = { store: async (_tx: unknown, it: { userId: string }) => { seen.push(it.userId); throw new Error("still down"); } };
     // Each run a minute later (the cron's spacing): a failed attempt's updated_at never ties with the
     // other intent's last attempt at millisecond resolution (a tie falls back to paid_at and made this flaky).
     const later = (min: number) => () => new Date(Date.now() + min * 60_000);
@@ -1041,26 +941,15 @@ describe("preseason banner and the retry-grants cron (gap 10)", () => {
     assert.deepEqual(new Set(seen), new Set([x, y]), "the second run tries the intent the first one did not");
   });
 
-  test("overlapping retryGrants runs grant a stuck pass once", async () => {
-    const price = async () => ({ usd: 0.00001, at: Date.now() });
-    const paid = (async (_p, _orderId, legs) => {
-      const total = legs.reduce((a, l) => a + l.spoils, 0);
-      return { status: "paid", paid: total, legs: { "100k": { debited: total, ok: true } } };
-    }) as typeof payLegs;
-    const player = { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) };
-    const failing = { season_pass: async () => { throw new Error("down"); } };
+  test("overlapping retryGrants runs grant a stuck purchase once", async () => {
     const users = [await makeUser(db), await makeUser(db), await makeUser(db)];
-    for (const u of users) {
-      const r = await startPassPurchase(db, u, { price, samples: null });
-      assert.ok(r.ok);
-      if (r.ok) await payIntentWithIdos(db, u, player, r.intent.id, { pay: paid, handlers: failing });
-    }
+    for (const u of users) await stuckStore(u);
     // Four cron calls at once (a slow run overlapping the next tick, two schedulers).
     const granted = await Promise.all([retryGrants(db), retryGrants(db), retryGrants(db), retryGrants(db)]);
     assert.equal(granted.reduce((a, b) => a + b, 0), users.length, "each intent granted by exactly one run");
-    const n = await db.execute<{ n: number; users: number }>(sql`select count(*)::int as n, count(distinct user_id)::int as users from season_passes`);
+    const n = await db.execute<{ n: number; users: number }>(sql`select count(*)::int as n, count(distinct user_id)::int as users from pass_unlocks where reward_id = 'c-store-teal'`);
     assert.deepEqual([n.rows[0]!.n, n.rows[0]!.users], [users.length, users.length]);
-    const st = await db.execute<{ status: string }>(sql`select distinct status from spoils_intents where reason = 'season_pass'`);
+    const st = await db.execute<{ status: string }>(sql`select distinct status from spoils_intents where reason = 'store'`);
     assert.deepEqual(st.rows.map((r) => r.status), ["granted"]);
     assert.equal(await retryGrants(db), 0);
   });

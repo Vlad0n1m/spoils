@@ -1,6 +1,6 @@
 /**
  * Channels and who may use them (docs/HEX_WORLD.md §11.1, §11.4): Global `g:<world>` (everyone reads,
- * guests included; writes — registered accounts ≥ 24 h old with level ≥ 3, or verified), Guild
+ * guests included; writes — registered accounts ≥ 24 h old with level ≥ 3), Guild
  * `guild:<id>` (members), Party `party:<id>` (the party), the feed `sys:<world>` (everyone reads, only W
  * writes). A chat context — the account's channels, its write state and blocks — is one query, cached per
  * process for CHAT.CACHE.CHANNELS_MS (poll.ts), dropped at once on the account's own block / unblock.
@@ -11,8 +11,6 @@
 import { sql, type SQL } from "drizzle-orm";
 import { CHAT, chatChannelKey, parseChatChannel, type ChatChannelKind, type GuildRole } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { seasonNow } from "../season/config";
-import { verifiedSql } from "../season/verified";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -52,7 +50,6 @@ export interface ChatContext {
   partyId: string | null;
   level: number;
   createdAt: number;
-  verified: boolean;
   feedHideName: boolean;
   restrictions: ChatRestrictions;
   blocked: Set<string>;
@@ -122,14 +119,13 @@ type ContextRow = {
   tag: string | null;
   guild_role: GuildRole | null;
   party_id: string | null;
-  verified: boolean;
   sanctions: SanctionRow[] | null;
   blocked: string[] | null;
 };
 
 /**
  * The chat context of an account: its channels (the guild only while it stands; the party it is in), its
- * level, age, pass and role, chat sanctions and blocks. A guest reads Global and the feed and writes nowhere.
+ * level, age and role, chat sanctions and blocks. A guest reads Global and the feed and writes nowhere.
  */
 export async function loadChatContext(
   q: Q,
@@ -157,17 +153,14 @@ export async function loadChatContext(
       partyId: null,
       level: 0,
       createdAt: now,
-      verified: false,
       feedHideName: false,
       restrictions: NO_RESTRICTIONS,
       blocked: new Set(),
     };
   }
-  const season = await seasonNow(q, now);
   const r = await q.execute<ContextRow>(sql`
     select u.nickname, u.level, u.created_at, u.role, u.feed_hide_name,
       g.id::text as guild_id, g.tag, gm.role as guild_role, pm.party_id::text as party_id,
-      ${verifiedSql(sql`u.id`, season.id)} as verified,
       (select json_agg(json_build_object('id', s.id::text, 'kind', s.kind, 'until', s.until, 'chat_scope', s.chat_scope))
          from user_sanctions s where s.user_id = u.id and s.revoked_at is null and (s.until is null or s.until > ${new Date(now)})
            and s.kind in (${sql.join(CHAT_SANCTION_KINDS.map((k) => sql`${k}`), sql`, `)})) as sanctions,
@@ -194,7 +187,6 @@ export async function loadChatContext(
     partyId: x?.party_id ?? null,
     level: Number(x?.level ?? 0),
     createdAt: x ? new Date(x.created_at).getTime() : now,
-    verified: Boolean(x?.verified),
     feedHideName: Boolean(x?.feed_hide_name),
     restrictions: restrictionsOf(x?.sanctions ?? [], now),
     blocked: new Set((x?.blocked ?? []).map((b) => b.toLowerCase())),
@@ -210,9 +202,9 @@ export function canRead(c: ChatContext, channel: string): boolean {
   return readableChannels(c).includes(channel);
 }
 
-/** Global write rule (HW §11.4): (account ≥ 24 h AND level ≥ 3) OR verified; admins always. */
-export function globalUnlocked(c: Pick<ChatContext, "createdAt" | "level" | "verified" | "admin">, now: number): boolean {
-  if (c.admin || c.verified) return true;
+/** Global write rule (HW §11.4): account ≥ 24 h AND level ≥ 3; admins always (the season-pass shortcut is gone, 21.10). */
+export function globalUnlocked(c: Pick<ChatContext, "createdAt" | "level" | "admin">, now: number): boolean {
+  if (c.admin) return true;
   return now - c.createdAt >= CHAT.GLOBAL_WRITE.ACCOUNT_AGE_MS && c.level >= CHAT.GLOBAL_WRITE.MIN_LEVEL;
 }
 

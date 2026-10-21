@@ -19,7 +19,7 @@ import {
 import { CHAT } from "./chat.js";
 import { REPLAY } from "./replay.js";
 import { RULES_BOOK } from "./rules-book.js";
-import { PRIZE_BLOCKING_SANCTIONS, SANCTION_KINDS, SEASON_RULES } from "./season-rules.js";
+import { SANCTION_KINDS, SEASON_RULES } from "./season-rules.js";
 
 test("integrity: the GS §8.2 weights — strong signals 3, visitor 2, threshold 3", () => {
   assert.equal(INTEGRITY.LINK_MIN_WEIGHT, 3);
@@ -62,10 +62,10 @@ test("integrity: median and the A-11 route repeat", () => {
   assert.ok(routeRepeat([1, 2, 3, 4, 5], [1, 2, 3, 4, 6]) >= INTEGRITY.A11.ROUTE_REPEAT);
 });
 
-test("integrity: sanctions — every kind has a scope; ban blocks sessions; prize blocking is seasonal", () => {
+test("integrity: sanctions — every kind has a scope; ban blocks sessions; no_points and the old no_prize are seasonal", () => {
   assert.deepEqual(Object.keys(SANCTION_SCOPE).sort(), [...SANCTION_KINDS].sort());
   for (const k of SEASON_SANCTIONS) assert.ok(SANCTION_KINDS.includes(k));
-  for (const k of PRIZE_BLOCKING_SANCTIONS) assert.ok(SEASON_SANCTIONS.includes(k));
+  for (const k of ["no_points", "no_prize", "ban"] as const) assert.ok(SEASON_SANCTIONS.includes(k));
   assert.deepEqual([...SESSION_BLOCKING_SANCTIONS], ["ban"]);
   assert.equal(appealMaxChars("ban"), SEASON_RULES.BOARD.APPEAL_MAX_CHARS);
   assert.equal(appealMaxChars("chat_mute"), CHAT.APPEAL_MAX_CHARS);

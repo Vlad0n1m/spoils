@@ -1,6 +1,6 @@
 /**
- * Score and prize holders of the guilds for the season engine (GS §5.5, M-8; WP-11). One adapter:
- * - before the roster lock (T−21) — the rules book's scoreHolders / prizeHolders over the membership spans
+ * Score holders of the guilds for the season engine (GS §5.5, M-8; WP-11). One adapter:
+ * - before the roster lock (T−21) — the rules book's scoreHolders over the membership spans
  *   (lib/integrity/membership.ts membershipSpans: WP-12's guild_member_history when the table exists, plus
  *   the current members). Without the history — the stub of the plan, «текущие участники»: only current
  *   members are holders (a kicked member's points leave the score until 038 brings the history);
@@ -11,10 +11,10 @@
  * Members who left before migration 038 have no span (a leave and a kick cannot be told apart): with the history,
  * a pair (guild, account) whose rows of the season are under the guild but which has no membership at all — no
  * history row, not a member — stays a score holder (their points stay in the score, WP-12 decision 134, GS §5.9),
- * never a prize holder (`ghosts`). The T−21 roster keeps them as score holders too, without a claim.
+ * (`ghosts`). The T−21 roster keeps them as score holders too. (Prize holders went with the prizes, 21.10.)
  */
 import { sql } from "drizzle-orm";
-import { isPrizeHolder, isScoreHolder, type MembershipSpan } from "@extract/shared";
+import { isScoreHolder, type MembershipSpan } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
 import { historyState, membershipSpans, type HistoryState } from "../integrity/membership";
 import type { SeasonInfo } from "./config";
@@ -31,13 +31,11 @@ export function lockOf(season: Pick<SeasonInfo, "rosterLockAt" | "preseason">): 
 export interface HolderView {
   /** guild id → score holders (lower-case user ids). */
   score: Map<string, Set<string>>;
-  /** guild id → prize holders (score holders who did not leave of their own will). */
-  prize: Map<string, Set<string>>;
   /** Where the answer came from: the roster snapshot, the membership history, or current members only (stub). */
   source: "roster" | "history" | "current";
-  /** Spans read (empty for the roster): tenure for the prize checklist. */
+  /** Spans read (empty for the roster). */
   spans: MembershipSpan[];
-  /** Score holders without any membership of the guild (`<user>|<guild>`): left before 038 — no prize right. */
+  /** Score holders without any membership of the guild (`<user>|<guild>`): left before 038. */
   ghosts: Set<string>;
 }
 
@@ -82,29 +80,17 @@ export async function holdersAt(q: Q, season: Pick<SeasonInfo, "pointsId" | "sta
       const { spans, history } = await seasonSpans(q, season);
       const ghosts = await ghostPairs(q, season, history);
       const score = new Map<string, Set<string>>();
-      const prize = new Map<string, Set<string>>();
-      const byUser = new Map<string, MembershipSpan[]>();
-      for (const s of spans) byUser.set(s.userId, [...(byUser.get(s.userId) ?? []), s]);
-      for (const x of r.rows) {
-        const g = x.guild_id.toLowerCase();
-        const u = x.user_id.toLowerCase();
-        add(score, g, u);
-        // A roster member who left of their own will after the lock keeps the score but not the right (M-4).
-        const left = (byUser.get(u) ?? []).some((s) => s.guildId === g && s.end === "left" && s.endedAt !== null && s.endedAt >= lockAt && s.endedAt <= at);
-        if (!left && !ghosts.has(`${u}|${g}`)) add(prize, g, u);
-      }
-      return { score, prize, source: "roster", spans, ghosts };
+      for (const x of r.rows) add(score, x.guild_id.toLowerCase(), x.user_id.toLowerCase());
+      return { score, source: "roster", spans, ghosts };
     }
   }
   const { spans, history } = await seasonSpans(q, season);
   const byUser = new Map<string, MembershipSpan[]>();
   for (const s of spans) byUser.set(s.userId, [...(byUser.get(s.userId) ?? []), s]);
   const score = new Map<string, Set<string>>();
-  const prize = new Map<string, Set<string>>();
   for (const [u, us] of byUser) {
     for (const g of new Set(us.map((s) => s.guildId))) {
       if (isScoreHolder(us, g, at, lockAt)) add(score, g, u);
-      if (isPrizeHolder(us, g, at, lockAt)) add(prize, g, u);
     }
   }
   const ghosts = await ghostPairs(q, season, history);
@@ -112,17 +98,5 @@ export async function holdersAt(q: Q, season: Pick<SeasonInfo, "pointsId" | "sta
     const [u, g] = key.split("|") as [string, string];
     add(score, g, u);
   }
-  return { score, prize, source: history.state === "ok" ? "history" : "current", spans, ghosts };
-}
-
-/** Days user `u` spent in guild g over [from, to] (GS §5.5 tenure: the sum of spans; a kick and a return do not reset it). */
-export function tenureDays(spans: readonly MembershipSpan[], u: string, g: string, from: number, to: number): number {
-  let ms = 0;
-  for (const s of spans) {
-    if (s.userId !== u || s.guildId !== g) continue;
-    const a = Math.max(from, s.joinedAt);
-    const b = Math.min(to, s.endedAt ?? to);
-    if (b > a) ms += b - a;
-  }
-  return ms / 86_400_000;
+  return { score, source: history.state === "ok" ? "history" : "current", spans, ghosts };
 }
