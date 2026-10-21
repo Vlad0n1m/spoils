@@ -30,7 +30,7 @@ after(() => closeTestDb(pool));
 
 const MINT = "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";
 const addr = () => Keypair.generate().publicKey.toBase58();
-const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: addr(), pool: addr() } };
+const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: addr() } };
 const NOW = new Date("2026-10-14T12:00:00Z");
 const LIST = { sellUnlockLevel: 1, now: NOW };
 

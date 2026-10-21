@@ -72,7 +72,6 @@ import { eventStatsByServer } from "../season/public-log";
 import { resourceChecks } from "../admin/invariants/resources";
 import { EVENT_LOADERS } from "../integrity/detectors/loaders";
 import { coexistDetector, afkHoldDetector, feederDetector, uncontestedDetector, groundPickupDetector, sparringDetector } from "../integrity/detectors/events";
-import { RESOURCE_UNIT_CHECKS } from "../season/review-hints";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
@@ -600,11 +599,10 @@ describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
         [`${did}:${ev}:2`, day(B), B, 12, 6, "uncontested"],
       ],
     );
-    // Once: the sweep finds the pair scored, a second scoring writes nothing; the review counts the 8 units once.
+    // Once: the sweep finds the pair scored, a second scoring writes nothing.
     assert.equal((await resourceScore(db, NOW + MIN)).pairs, 0);
     assert.equal(await scoreEvent(db, ev, NOW + MIN), 0);
     assert.equal((await db.execute(sql`select 1 from season_points where source = 'donate' and user_id = ${donor}::uuid`)).rows.length, 2);
-    assert.match(await RESOURCE_UNIT_CHECKS[0]!.run(db, await seasonAt(db, NOW), c.g), /^единиц засчитано 8, проходят P-4 8$/);
   });
 
   test("each P-4 condition alone gives its zero_reason; storage-dirty units and the market score 0", async () => {
@@ -667,8 +665,6 @@ describe("DONE, donations and their points (GS P-4, P-5, B-2)", () => {
     await finishEvent(db, summaryOf(ev3, m3, [side(away.g, 2)]), NOW);
     await donate(db, away.members[0]!, { requestId: rid(), resource: "oil", units: 2 }, NOW + MIN);
     assert.equal((await points(away.members[0]!))[0]!.reason, "home_server");
-    // The P-4 per-unit review check reads the counted row back: its 6 units, 2 of them pass (the row counts only those).
-    assert.match(await RESOURCE_UNIT_CHECKS[0]!.run(db, await seasonAt(db, NOW), g1.g), /единиц засчитано 6, проходят P-4 2; не проходят: foreign_resource ×4/);
   });
 
   test("a double click with one requestId donates once; a unit is donated once; an empty stash is refused", async () => {
@@ -1001,7 +997,7 @@ describe("P-4 one condition at a time, A-15 at DONE, the book's equation, the pl
 describe("P-4 p. 1 through the market, the book's journal (HW §9.11), resource_stash_v's deadline (HW §9.9)", () => {
   const CFG: SpoilsPayConfig = {
     mint: "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos", decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-    rpcUrl: "http://fake", seasonId: "ts1", wallets: { owner: Keypair.generate().publicKey.toBase58(), pool: Keypair.generate().publicKey.toBase58() },
+    rpcUrl: "http://fake", seasonId: "ts1", wallets: { owner: Keypair.generate().publicKey.toBase58() },
   };
 
   /** Seller lists `n` oil, buyer reserves the lot, the `p2p_res` grant moves them (the payment itself is resource-lots.test.ts's). */

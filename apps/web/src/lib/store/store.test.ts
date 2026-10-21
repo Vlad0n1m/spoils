@@ -28,7 +28,7 @@ after(() => closeTestDb(pgPool));
 
 const MINT = "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";
 const addr = () => Keypair.generate().publicKey.toBase58();
-const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: addr(), pool: addr() } };
+const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: addr() } };
 const NOW = new Date("2026-10-14T12:00:00Z");
 /** $1 = 250 000 SPOILS. */
 const PRICE = { usd: 0.000004, at: NOW.getTime() };
@@ -88,14 +88,14 @@ test("quotes: USD → SPOILS at the live rate, rounded up to 1 000; no price →
   assert.ok(q.some((p) => !p.onSale));
 });
 
-test("store purchase: intent at the USD price, 50/50 splits; paid → the kit lands once with the trade lock, bound (loot v2)", async () => {
+test("store purchase: intent at the USD price, all to the owner (21.10); paid → the kit lands once with the trade lock, bound (loot v2)", async () => {
   const u = await makeUser(db);
   const rid = randomUUID();
   const it = await buy(u, "raider_kit", rid);
   assert.equal(it.reason, "store");
   assert.equal(it.refId, `raider_kit.${rid}`);
   assert.equal(it.spoils, "1000000"); // $4
-  assert.deepEqual(it.splits.map((s) => [s.kind, s.spoils]), [["owner", "500000"], ["pool", "500000"]]);
+  assert.deepEqual(it.splits.map((s) => [s.kind, s.spoils]), [["owner", "1000000"]]);
   // Same request id → the same intent (a double click never makes two orders).
   assert.equal((await buy(u, "raider_kit", rid)).id, it.id);
 

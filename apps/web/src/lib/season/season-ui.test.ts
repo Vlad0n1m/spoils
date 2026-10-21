@@ -3,11 +3,10 @@
  * docs/HEX_WORLD.md §12.6) against the isolated test database (inventory/test-db.ts; schema from db:push). The plan's
  * tests and the package's own:
  *   - the board DTO's open maps: every `bySource` / `notCounted` key gets a line, a key this client does not know too;
- *   - the pass window always shows `Your prize share counts points from the day you get the pass.` (no T−28 cut-off);
- *   - /season/rules shows the sha256 that `node scripts/rules-digest.mjs` prints for «season»;
+ *   - pivot 21.10: no pass window, no /season/rules page, no pool / What-if / prize column, no verified marks;
  *   - the players' season board (GS §6.2): counted points, compensations in, rows under review out, staff and guests
  *     unranked, `My guild`, ties share a rank;
- *   - GET /api/season/board/me: this week by source (raw and counted), the season total, the pass;
+ *   - GET /api/season/board/me: this week by source (raw and counted), the season total;
  *   - the public journals of /season: the world's open level and the events per server read their tables when they
  *     exist and answer `available: false` before (034 / 036 come with WP-7 / WP-10);
  *   - the season UI files wire what the specs ask (Guilds and Season tabs, the v1 board on /season, the
@@ -56,10 +55,8 @@ import { listSeasons, resetSeasonCache, weekDateOf, type SeasonInfo } from "./co
 import { playersSeasonBoard, resetPlayersMemo } from "./players";
 import { boardMe, dailyStandings, digestsView, publicBoard, resetBoardMemo } from "./views";
 import { closeWeek, snapshotBoardDaily } from "./week-close";
-import { donationUnitPoints, rulesPageData } from "./rules-page";
 import { guildTotalLines } from "./digest";
 import { seasonMe, seasonRulesDto } from "./season";
-import { SEASON_CONTACT_EMAIL, officialRulesText, officialRulesView } from "./official-rules";
 import { eventStatsByServer, tileOpenLog } from "./public-log";
 import {
   journalDetail,
@@ -68,15 +65,12 @@ import {
   notCountedLabel,
   notCountedLines,
   ownRowOf,
-  prizeMissingLine,
   sourceLabel,
   sourceLines,
   stateBanner,
   trendLabel,
   weekHeaderBits,
 } from "../../components/season/board-text";
-import { poolSpendPct, spendShareHeading, spendShareWord } from "./format";
-import { passWindowNotes } from "../../components/season/pass-copy";
 
 const { db, pool } = openTestDb();
 before(async () => {
@@ -171,28 +165,22 @@ describe("board text: open maps (GS §6.8)", () => {
     assert.deepEqual(sourceLines({ extract: 30, verified_daily: 5, salvage_run: 7, boss: 0 }), [
       { key: "extract", label: "Extracts", points: 30 },
       { key: "salvage_run", label: "Salvage run", points: 7 },
-      { key: "verified_daily", label: "Verified daily", points: 5 },
+      { key: "verified_daily", label: "Verified daily (old)", points: 5 },
     ]);
     assert.equal(sourceLabel("pvp"), "PvP");
     assert.equal(sourceLabel(""), "Other");
   });
 
-  test("trend, state, the prize line, a journal row's reason", () => {
+  test("trend, state, a journal row's reason (no prize line since 21.10)", () => {
     assert.equal(trendLabel(3), "▲3");
     assert.equal(trendLabel(-2), "▼2");
     assert.equal(trendLabel(0), "");
     assert.equal(trendLabel(null), "");
     assert.equal(stateBanner("live", null), null);
     assert.equal(stateBanner("closing", Date.UTC(2026, 9, 23)), "Final donations until Oct 23, 00:00 UTC");
-    assert.equal(stateBanner("review", null), "Final standings under review");
-    const checks = [
-      { key: "pass", ok: true },
-      { key: "sessions", ok: false },
-      { key: "wallet", ok: false },
-    ];
-    assert.equal(prizeMissingLine({ eligible: false, spoils: false, checks, labels: ["✓ Season Pass", "✗ 7/10 raids", "✗ Link a wallet by Jan 8"] }), "Missing for the prize: 7/10 raids");
-    assert.match(prizeMissingLine({ eligible: true, spoils: false, checks, labels: [] })!, /NFT is yours.*payout wallet/);
-    assert.equal(prizeMissingLine({ eligible: false, spoils: false, checks: [], labels: [] }), null, "the preseason has no checklist");
+    assert.equal(stateBanner("review", null), "Final standings are settling");
+    assert.equal(stateBanner("final", null), "Final standings");
+    assert.doesNotMatch(String(stateBanner("final", null)), /prize/i);
     assert.equal(journalReason({ reasonLabel: null, rule: "P-12a", held: false, points: -40 }), "Removed: rule P-12a");
     assert.equal(journalReason({ reasonLabel: ZERO_REASON_LABEL.victim_daily, rule: null, held: false, points: 0 }), ZERO_REASON_LABEL.victim_daily);
     assert.equal(journalReason({ reasonLabel: null, rule: null, held: true, points: 30 }), "Under review");
@@ -221,82 +209,6 @@ describe("board text: open maps (GS §6.8)", () => {
     for (const k of Object.keys(row.notCounted)) assert.ok(notCountedLines(row.notCounted).some((l) => l.key === k), k);
     assert.ok(row.pvpProvisional > 0, "PvP of an open week is provisional");
     assert.equal(dto.weekClosed, false);
-  });
-});
-
-// ------------------------------------------------------------------ the pass window (Z-1)
-
-describe("the season pass window (GS §1, §7.1 Z-1)", () => {
-  test("always says the share counts from the day of the pass; the preseason plate joins it", () => {
-    const line = "Your prize share counts points from the day you get the pass.";
-    assert.equal(SEASON_RULES.PASS_SHARE_NOTE, line);
-    assert.deepEqual(passWindowNotes({ preseason: false }), [line]);
-    assert.deepEqual(passWindowNotes({ preseason: true }), [line, PRESEASON_NOTE]);
-    for (const n of [...passWindowNotes({ preseason: true }), ...passWindowNotes({ preseason: false })]) {
-      assert.doesNotMatch(n, /T−28|T-28|28 days/, "the T−28 cut-off (old Z-4) is gone");
-    }
-  });
-
-  test("the window renders the notes unconditionally and links the Official Season Rules", () => {
-    const s = src("../../components/menu/season-pass-dialog.tsx");
-    const line = s.split("\n").find((l) => l.includes("passWindowNotes({"))!;
-    assert.ok(line, "the dialog prints passWindowNotes");
-    assert.doesNotMatch(line, /&&|\?/, "not behind a condition");
-    assert.match(s, /<OfficialRulesLink \/>/);
-    assert.doesNotMatch(code("../../components/menu/season-pass-dialog.tsx"), /<form/i, "no <form> in the client (iDos frame)");
-    assert.match(src("../../components/menu/panels/season-tab.tsx"), /<SeasonPassDialog/, "the Season tab buys through the window");
-    assert.match(src("../../components/menu/panels/guild-panel.tsx"), /<OfficialRulesLink \/>/, "the guild founding window links the rules");
-  });
-});
-
-// ------------------------------------------------------------------ /season/rules
-
-describe("/season/rules (GS §0 p. 3, §6.6, §7.6)", () => {
-  test("shows the sha256 that rules-digest prints for the season", async () => {
-    const data = await rulesPageData(db, NOW);
-    assert.match(data.sha256, /^[0-9a-f]{64}$/);
-    const script = new URL("../../../../../scripts/rules-digest.mjs", import.meta.url);
-    const dist = new URL("../../../../../packages/shared/dist/index.js", import.meta.url);
-    assert.ok(existsSync(dist), "packages/shared/dist is built (pnpm shared:build)");
-    const out = JSON.parse(execFileSync(process.execPath, [script.pathname, "--json"], { encoding: "utf8" })) as { season: { version: string; sha256: string } };
-    assert.equal(data.sha256, out.season.sha256);
-    assert.equal(data.version, out.season.version);
-    const page = src("../../app/season/rules/page.tsx");
-    assert.match(page, /\{data\.sha256\}/, "the page prints that hash");
-    assert.match(page, /id="official"/, "the Official Season Rules block is the link target");
-  });
-
-  test("the official terms carry their own hash; the season row's frozen hash and changelog come with them", async () => {
-    const season = await s1();
-    await db.execute(sql`update seasons set rules_sha256 = ${"0".repeat(64)} where id = ${season.id}`);
-    await db.execute(sql`insert into season_rules_changelog (season_id, at, version, effective_week, param, old_value, new_value, reason)
-      values (${season.id}, ${new Date(NOW - DAY)}, '1.0-draft', 2, 'KNEE_K', '8000'::jsonb, '9000'::jsonb, 'econ-sim')`);
-    resetSeasonCache();
-    const data = await rulesPageData(db, NOW);
-    assert.equal(data.view?.season.rulesSha256, "0".repeat(64));
-    assert.equal(data.view?.frozenMatches, false);
-    assert.equal(data.view?.changelog[0]?.param, "KNEE_K");
-    const o = officialRulesView();
-    assert.match(o.sha256, /^[0-9a-f]{64}$/);
-    assert.ok(o.sections.length > 0);
-    for (const sec of o.sections) assert.ok(officialRulesText().includes(sec.title), sec.title);
-    assert.equal(o.draft, true, "a draft until Vlad and the lawyer publish the text");
-    // GS §7.6: «окно апелляции 72 ч и контакт» — the window from the book, the contact in the hashed text.
-    assert.equal(o.contact.email, SEASON_CONTACT_EMAIL);
-    assert.ok(o.contact.body.includes(appealWindowLabel()), "the appeal window comes from the rules book");
-    assert.ok(officialRulesText().includes(SEASON_CONTACT_EMAIL), "the contact is part of the hashed text");
-    const other = officialRulesView({ ...o, contact: { ...o.contact, email: "appeals@example.com" } });
-    assert.notEqual(other.sha256, o.sha256, "changing the contact changes the hash");
-    assert.match(src("../../app/season/rules/page.tsx"), /mailto:\$\{o\.contact\.email\}/, "the page prints the contact as a mail link");
-  });
-
-  test("lists every P-rule a zero reason cites (P-9 home server among them) and P-10 in full", () => {
-    const page = src("../../app/season/rules/page.tsx");
-    const cited = new Set(Object.values(ZERO_REASON_RULE).filter((r) => r.startsWith("P-")));
-    for (const r of cited) assert.match(page, new RegExp(`rule: "${r}"`), `${r} has its line`);
-    assert.match(page, /what: "Home server"/);
-    for (const cap of [/rowCap\("extract"\)/, /rowCap\("boss"\)/, /rowCap\("pvp"\)/, /rowCap\("donate", 4\)/, /rowCap\("trophy", 4\)/]) assert.match(page, cap, String(cap));
-    assert.match(page, /season points are paused/, "the pause → held");
   });
 });
 
@@ -365,7 +277,7 @@ describe("Leaderboards · Season: the players' counted season points (GS §6.2)"
 // ------------------------------------------------------------------ the Contribution tab's data (GS §6.3)
 
 describe("GET /api/season/board/me: the Contribution tab (GS §6.3, §9.5)", () => {
-  test("this week by source (raw and counted), the season total and the pass", async () => {
+  test("this week by source (raw and counted), the season total; no pass any more (21.10)", async () => {
     const season = await s1();
     const a = await user("Rook");
     const g = await guild("IW", [a]);
@@ -383,8 +295,7 @@ describe("GET /api/season/board/me: the Contribution tab (GS §6.3, §9.5)", () 
       { source: "verified_daily", raw: 5, counted: 5 },
     ]);
     assert.equal(me.seasonCounted, 98, "the held row counts nothing, earlier weeks do");
-    assert.equal(me.pass.has, true);
-    assert.equal(me.pass.usdCents > 0, true);
+    assert.ok(!("pass" in me), "an old pass row adds nothing to the answer");
     assert.ok(me.week.start <= NOW && NOW < me.week.end);
     const row = me.rows.find((r) => r.reason === "victim_daily")!;
     assert.equal(row.reasonLabel, ZERO_REASON_LABEL.victim_daily);
@@ -465,8 +376,8 @@ describe("season UI wiring (GS §6.1–§6.3, §7.6; HW §12.6)", () => {
     assert.match(board, /\/api\/season\/board\/me/);
     const live = src("../../app/season/season-live.tsx");
     assert.match(live, /<GuildBoard variant="page"/);
-    assert.match(live, /<SeedNote \/>|SeedNote/, "the dev seed badge stays");
-    assert.match(live, /<SeasonWhatIf /, "the What-if calculator stays");
+    // Pivot 21.10: a plain guild leaderboard — no dev seed badge, no What-if calculator, no pool, no medals.
+    assert.doesNotMatch(code("../../app/season/season-live.tsx"), /SeedNote|SeasonWhatIf|pool|Founders NFT|medal-/i);
     assert.match(live, /<DailyStandings \/>/);
     assert.match(src("../../app/season/page.tsx"), /<SeasonJournals /);
   });
@@ -475,8 +386,7 @@ describe("season UI wiring (GS §6.1–§6.3, §7.6; HW §12.6)", () => {
     assert.match(src("../../components/menu/panels/guild-panel.tsx"), /tab === "contribution" \? \(\s*<GuildContributionTab/);
     const tab = src("../../components/menu/panels/guild-contribution-tab.tsx");
     assert.match(tab, /\/api\/season\/board\/me/);
-    assert.match(tab, /checkLabels/);
-    assert.match(tab, /shareLabel/);
+    assert.doesNotMatch(tab, /checkLabels|shareLabel|VerifiedBadge/, "no prize checklist, no share, no verified marks (21.10)");
     assert.match(tab, /account\.label/);
     assert.doesNotMatch(code("../../components/menu/panels/guild-contribution-tab.tsx"), /<form/i);
   });
@@ -621,18 +531,15 @@ describe("board/me: the week rows of the own guild and the journal detail (GS §
 
 // ------------------------------------------------------------------ /season: the pool block and the polls
 
-describe("/season: the pool heading follows the split; the boards rest in a background tab", () => {
-  test("the heading, the landing strip and the What-if calculator say and use what the split says", () => {
-    assert.equal(spendShareHeading(50), "Half of every spend");
-    assert.equal(spendShareHeading(40), "40% of every spend");
-    assert.equal(spendShareWord(50), "Half");
-    assert.equal(poolSpendPct(), 50, "DEFAULT_SPLITS: half to the pool today");
-    assert.match(code("../../app/season/season-live.tsx"), /spendShareHeading\(poolPct\)/);
-    assert.doesNotMatch(code("../../app/season/season-live.tsx"), /"Half of every spend"/);
-    const whatIf = code("../../components/season/season-what-if.tsx");
-    assert.match(whatIf, /\(bought \* poolPct\) \/ 100/, "the What-if adds the pool's share, not a typed half");
-    assert.doesNotMatch(whatIf, /bought \/ 2|half of every spend|top 3 guilds/i);
-    assert.match(code("../../components/season/season-landing.tsx"), /spendShareWord\(/);
+describe("/season: no pool, no pass, no What-if (pivot 21.10); the boards rest in a background tab", () => {
+  test("the season DTO and the files carry no prize, pool or pass", () => {
+    const rules = seasonRulesDto();
+    for (const k of ["poolSpendPct", "passUsdCents", "verifiedDaily", "guildUsdCents"]) assert.ok(!(k in rules), k);
+    assert.equal(rules.guildCr, 5_000, "a guild costs 5 000 CR");
+    for (const f of ["../../components/season/season-what-if.tsx", "../../components/season/season-landing.tsx", "../../components/menu/season-pass-dialog.tsx", "./curve-estimate.ts", "./pass.ts", "./payout.ts"]) {
+      assert.equal(existsSync(new URL(f, import.meta.url)), false, `${f} is gone`);
+    }
+    assert.doesNotMatch(code("../../app/page.tsx"), /SeasonBadge|SeasonHeroBar|SeasonTeaser|Founders/, "no season blocks on the landing");
   });
 
   test("the board and the page poll only while the browser tab is visible", () => {
@@ -645,7 +552,7 @@ describe("/season: the pool heading follows the split; the boards rest in a back
 
 // ------------------------------------------------------------------ third pass: digest totals, P-4 units, members, polls
 
-describe("/season digests per guild (GS §8.7), the P-4 units of /season/rules (GS §2.5), Contribution in one request", () => {
+describe("/season digests per guild (GS §8.7), Contribution in one request", () => {
   test("a closed week publishes every guild's totals — counted, voided, under review, by source — with its tag and look", async () => {
     const season = await s1();
     const [a, b, c] = [await user("Rook"), await user("Moss"), await user("Solo")];
@@ -699,29 +606,6 @@ describe("/season digests per guild (GS §8.7), the P-4 units of /season/rules (
     assert.deepEqual(guildTotalLines(null), []);
   });
 
-  test("/season/rules prints each resource's weight and points per unit, as the GS §2.5 table", () => {
-    assert.deepEqual(
-      donationUnitPoints().map((u) => [u.resources, u.w, u.points, u.fullLoad]),
-      [
-        [["Oil", "Water"], 1, 3, 90],
-        [["Provisions", "Scrap"], 2, 6, 90],
-        [["Electronics"], 3, 9, 90],
-        [["Gold"], 4, 12, 84],
-        [["Serum"], 5, 15, 90],
-      ],
-    );
-    for (const r of ["oil", "water", "provisions", "scrap", "electronics", "gold", "serum"] as const) {
-      const line = donationUnitPoints().find((u) => u.w === resourceW(r))!;
-      assert.equal(line.points, resourceW(r) * SEASON_RULES.DONATE_PTS_PER_BP, r);
-    }
-    const page = code("../../app/season/rules/page.tsx");
-    assert.match(page, /rule: "P-4",\s*what: "Points per unit"/);
-    assert.match(page, /donationUnitPoints\(\)/);
-    assert.match(page, /fullLoadText\(\)/);
-    // The official terms say how long an appeal may be (appealLimitLabel — the book's BOARD.APPEAL_MAX_CHARS).
-    assert.ok(officialRulesText().includes(appealLimitLabel().toLowerCase()));
-  });
-
   test("board/me `members` lists the caller's guild like /api/season/me did, only when asked, memoized per guild", async () => {
     const season = await s1();
     const [a, b] = [await user("Rook"), await user("Kite")];
@@ -764,15 +648,12 @@ describe("/season digests per guild (GS §8.7), the P-4 units of /season/rules (
     assert.match(code("../../components/menu/panels/season-tab.tsx"), /href="\/season" target="_blank" rel="noreferrer"/, "the season page opens beside the game");
   });
 
-  test("the board heads its columns and points a provisional table at the appeal contact; the pool share has one source", () => {
+  test("the board heads its columns; no prize column, no pool, no rules page link (21.10)", () => {
     const board = code("../../components/season/guild-board.tsx");
     assert.equal(board.match(/<ColumnHeads tab=\{tab\} \/>/g)?.length, 2, "both variants");
     assert.match(board, /tab === "season" \? seasonScoreColumnLabel\(\)/);
-    assert.match(board, /data\.state === "provisional"/);
-    assert.match(board, /\/season\/rules#official-contact/);
-    assert.match(src("../../app/season/rules/page.tsx"), /id="official-contact"/);
-    assert.equal(seasonRulesDto().poolSpendPct, poolSpendPct());
-    assert.doesNotMatch(code("./season.ts"), /DEFAULT_SPLITS/);
+    assert.doesNotMatch(board, /prize|Prize|pool|\/season\/rules/);
+    assert.doesNotMatch(code("./season.ts"), /DEFAULT_SPLITS|seasonPool/);
   });
 });
 
@@ -813,7 +694,6 @@ describe("Home on the board, no last week in week 1, server names (GS §6.1, §6
     assert.equal(cur.weekNo, 1);
     assert.equal(cur.rows[0]?.counted, 30);
     assert.equal(last.state, cur.state, "the header's season state is the same");
-    assert.ok(last.pool !== null, "and the pool");
 
     const me = await boardMe(db, a, NOW, season, { weeks: true });
     assert.equal(me.guild?.weekRows?.current?.counted, 30);
@@ -845,52 +725,20 @@ describe("Home on the board, no last week in week 1, server names (GS §6.1, §6
     assert.doesNotMatch(board, /PvP of this week/, "the text lives in board-text.ts");
   });
 
-  test("the journals print server names, the guild window reads the pool share from the split, the snapshot names no clock", () => {
+  test("the journals print server names, the guild window founds for CR, the snapshot names no clock", () => {
     const journals = code("../../components/season/season-journals.tsx");
     assert.match(journals, /worldServerName\(t\.server\)/, "open world by server");
     assert.match(journals, /worldServerName\(x\.server\)/, "events by server");
     assert.doesNotMatch(journals, /\{t\.server\}: level|>\{x\.server\}</, "never the raw id as text (keys may use it)");
     const panel = code("../../components/menu/panels/guild-panel.tsx");
-    assert.match(panel, /spendShareWord\(poolSpendPct\(\)\)\.toLowerCase\(\)\} of it goes to the season prize pool/);
-    assert.doesNotMatch(panel, /half of it goes/i);
-    assert.equal(spendShareWord(poolSpendPct()).toLowerCase(), "half", "today's split: half of every spend");
+    assert.match(panel, /fmtCr\(data\.limits\.createCr\)/, "the price is the DTO's CR");
+    assert.doesNotMatch(panel, /prize pool|in SPOILS|PayBox|VerifiedBadge/);
     assert.doesNotMatch(code("../../components/season/daily-standings.tsx"), /past midnight|00:10/, "the cron's time is in deploy/cron/schedule.json");
   });
 });
 
-describe("review fixes: the season's prize column on the week tabs, the daily list's size", () => {
-  test("`This week` prints each guild's season prize place, not its place in the week (GS §6.1, §7.2)", async () => {
-    const season = await s1();
-    const [a, b] = [await user("Rook"), await user("Kite")];
-    const [ga, gb] = [await guild("IW", [a]), await guild("DUST", [b])];
-    // IW leads the season (an old big week), DUST leads this week.
-    await pt(season, a, ga, "extract", 100, S1_START + WEEK + DAY);
-    await pt(season, a, ga, "extract", 30, NOW - HOUR);
-    await pt(season, b, gb, "extract", 60, NOW - HOUR);
-
-    const seasonTab = await publicBoard(db, { scope: "season", week: "current", now: NOW, season });
-    assert.deepEqual(seasonTab.rows.map((r) => [r.guildId, r.pos, r.prizeRank]), [
-      [ga.toLowerCase(), 1, 1],
-      [gb.toLowerCase(), 2, 2],
-    ]);
-    const week = await publicBoard(db, { scope: "week", week: "current", now: NOW, season });
-    assert.deepEqual(
-      week.rows.map((r) => [r.guildId, r.pos, r.prizeRank]),
-      [
-        [gb.toLowerCase(), 1, 2],
-        [ga.toLowerCase(), 2, 1],
-      ],
-      "the week's leader is still 2nd for the prize; the season's leader keeps 1st",
-    );
-    assert.ok(week.rows.every((r) => r.prizeEligible !== null), "eligible counts by the season's places");
-
-    const me = await boardMe(db, b, NOW, season, { weeks: true });
-    assert.equal(me.guild?.weekRows?.current?.pos, 1);
-    assert.equal(me.guild?.weekRows?.current?.prizeRank, 2, "the pinned own row of a week tab too");
-    assert.match(code("../../components/season/guild-board.tsx"), /tab === "season" && r\.prizeRank !== null/, "medals colour the season tab only");
-  });
-
-  test("board/me `journal: false` (the board, the Season tab): the guild block and the pass without the caller's journal", async () => {
+describe("review fixes: the slim board/me, the daily list's size", () => {
+  test("board/me `journal: false` (the board, the Season tab): the guild block without the caller's journal", async () => {
     const season = await s1();
     const a = await user("Rook");
     const g = await guild("IW", [a]);
@@ -903,7 +751,7 @@ describe("review fixes: the season's prize column on the week tabs, the daily li
     assert.deepEqual([slim.journal, slim.rows, slim.week.bySource, slim.seasonCounted], [false, [], [], 0], "nothing of the journal is read");
     assert.deepEqual(slim.guild?.row, full.guild?.row, "the guild row is the same");
     assert.deepEqual(slim.guild?.weekRows, full.guild?.weekRows);
-    assert.deepEqual([slim.pass, slim.account, slim.weekNo], [full.pass, full.account, full.weekNo]);
+    assert.deepEqual([slim.account, slim.weekNo], [full.account, full.weekNo]);
     assert.match(code("../../components/season/guild-board.tsx"), /\/api\/season\/board\/me\?journal=0/, "the board polls the slim answer");
     assert.match(code("../../components/menu/panels/season-tab.tsx"), /\/api\/season\/board\/me\?journal=0/, "the Season tab too");
     assert.doesNotMatch(code("../../components/menu/panels/guild-contribution-tab.tsx"), /journal=0/, "Contribution prints the journal");

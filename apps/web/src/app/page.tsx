@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { BREAK_CHANCE_ON_DEATH, MATCH, PARTY, RARITY_NAMES, WORLD, type WeaponId } from "@extract/shared";
+import { BREAK_CHANCE_ON_DEATH, GUILD, MATCH, PARTY, RARITY_NAMES, WORLD, type WeaponId } from "@extract/shared";
 import { VisitBeacon } from "@/components/analytics/visit-beacon";
 import { PlayAnywhere, PlayAnywhereHint } from "@/components/play-anywhere";
 import { Reveal } from "@/components/reveal";
@@ -308,7 +308,7 @@ function ComingSoon() {
           Your own stash and a player-to-player market: sell your finds for CR, or for SPOILS wallet to wallet. Playing is free: every valuable you find was once lost by another raider.
         </p>
         <p className="font-body mt-5 max-w-[56ch] rounded-2xl border-[3px] border-black bg-black px-4 py-3 text-sm font-bold leading-relaxed text-[#ffd447] md:text-base">
-          Build a guild for 5,000 CR, climb the guild leaderboard and grow your base. Gear up: loot, build your kit, level up.
+          Build a guild for {GUILD.CREATE_CR.toLocaleString("en-US")} CR, climb the guild leaderboard and grow your base. Gear up: loot, build your kit, level up.
         </p>
       </Reveal>
     </section>

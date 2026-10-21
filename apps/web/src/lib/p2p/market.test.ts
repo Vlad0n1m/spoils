@@ -34,8 +34,7 @@ after(() => closeTestDb(pgPool));
 const MINT = "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";
 const addr = () => Keypair.generate().publicKey.toBase58();
 const OWNER = addr();
-const POOL = addr();
-const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: OWNER, pool: POOL } };
+const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: OWNER } };
 const NOW = new Date("2026-10-14T12:00:00Z");
 const at = (ms: number) => new Date(NOW.getTime() + ms);
 const LIST = { sellUnlockLevel: 1, now: NOW };
@@ -74,14 +73,15 @@ async function listed(seller: { id: string }, price = 10_000, def = "rifle") {
   return { item, lot: r.listingId };
 }
 
-test("split math: 95 % to the seller, the 5 % fee 50/50 owner / pool, sums exact", () => {
+test("split math: 95 % to the seller, the whole 5 % fee to the owner (no season pool since 21.10), sums exact", () => {
   for (const whole of [1, 7, 999, 10_000, 1_234_567]) {
     const total = spoilsToBase(whole);
-    const [seller, owner, pool] = splitAmounts(total, p2pSplits(addr()));
-    assert.equal(seller! + owner! + pool!, total);
+    const parts = splitAmounts(total, p2pSplits(addr()));
+    assert.equal(parts.length, 2);
+    const [seller, owner] = parts;
+    assert.equal(seller! + owner!, total);
     assert.equal(seller, (total * 9_500n) / 10_000n);
-    assert.equal(pool, (total * 250n) / 10_000n);
-    assert.ok(owner! >= pool!);
+    assert.ok(owner! >= (total * 500n) / 10_000n);
   }
 });
 
@@ -96,7 +96,7 @@ test("listing → reservation → wallet payment → the item moves to the buyer
   const it = r.intent;
   assert.equal(it.reason, "p2p");
   assert.equal(it.spoils, "20000");
-  assert.deepEqual(it.splits.map((s) => [s.kind, s.wallet, s.spoils]), [["recipient", seller.wallet, "19000"], ["owner", OWNER, "500"], ["pool", POOL, "500"]]);
+  assert.deepEqual(it.splits.map((s) => [s.kind, s.wallet, s.spoils]), [["recipient", seller.wallet, "19000"], ["owner", OWNER, "1000"]]);
   // The same buyer again gets the same intent back.
   const again = await reserve(buyer.id, lot);
   assert.ok(again.ok && again.intent.id === it.id && again.resumed);

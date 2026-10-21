@@ -1,7 +1,7 @@
 /**
  * Guilds layer 1 (docs/GUILDS.md) against the isolated `extract_test` database (lib/inventory/test-db.ts):
- * create (paid in SPOILS: an order holds the name and tag, the payment grant founds the guild once;
- * unique case-insensitive name and tag, the 7-day tag hold), verified marks (season pass), join
+ * create (5 000 CR through the CR ledger since the 21.10 pivot; a legacy SPOILS order is still founded by its grant;
+ * unique case-insensitive name and tag, the 7-day tag hold), join
  * modes, invites, requests (≤ 5 open), roles and kicks, the 12 h pause, leader succession, disband,
  * chat (WP-14's chat underneath: delete, report, unread dot, retention), party integration (guildmates invite without
  * friendship, Ask to join), the guild tag at raid entry and on the leaderboard, the soft shard
@@ -21,8 +21,7 @@ import { BASE, CHAT, GUILD, PARTY, worldCycleAt, worldCycleOf, type ShardOpenReq
 import { creditLedger, guilds, raidEntries } from "../../db/schema";
 import { chatRetention } from "../chat/retention";
 import type { payLegs } from "../idos/store-pay";
-import { INTENT_TTL_MS, payIntentWithIdos, runGrant } from "../spoils-pay/ledger";
-import { settlePaidGuildCreates, startGuildCreate, STARTED_GRACE_MS } from "./create-pay";
+import { createIntent, payIntentWithIdos, runGrant } from "../spoils-pay/ledger";
 import { closeTestDb, lockTestDb, makeUser, openTestDb, resetDb } from "../inventory/test-db";
 import { enterRaid, openShard } from "../inventory/world";
 import { worldJoin } from "../lobby/join";
@@ -139,7 +138,6 @@ describe("guild rules (pure)", () => {
       partyRoom: false,
       you: false,
       joinedAt: 0,
-      verified: false,
       ...o,
     });
     const lead = { id: "p", leader: "me", isLeader: true, follow: false, members: [], invited: [], requests: [], maxSize: PARTY.MAX_SIZE };
@@ -179,7 +177,7 @@ async function user(nick?: string, credits = 10_000): Promise<U> {
   return { kind: "user", userId: id, nickname: n };
 }
 
-const PRICE = async () => ({ usd: 0.00001, at: Date.now() }); // $10 → 1 000 000 SPOILS
+const PRICE = async () => ({ usd: 0.00001, at: Date.now() });
 const PLAYER = { titleId: "8YECHSD4", userId: "idos_1", ticket: "T".repeat(40) };
 /** A fake iDos payer: every leg paid. */
 const paidOk = (async (_p, _orderId, legs) => {
@@ -187,22 +185,23 @@ const paidOk = (async (_p, _orderId, legs) => {
   return { status: "paid", paid: total, legs: { "100k": { debited: total, ok: true } } };
 }) as typeof payLegs;
 
-/** Orders a guild (the name and tag held by a SPOILS payment intent), without paying. */
-const order = (u: U, name: string, tag: string, now = NOW) =>
-  startGuildCreate(db, u.userId, name, tag, now, { price: PRICE, now: () => new Date(now), samples: null });
-/** Pays an intent from the (fake) iDos balance: the grant founds the guild. */
-const payIdos = (u: U, intentId: string, now = NOW) => payIntentWithIdos(db, u.userId, PLAYER, intentId, { pay: paidOk, now: () => new Date(now) });
+/** POST /api/guild/create (pivot 21.10): founds the guild for GUILD.CREATE_CR in one step. */
+const create = (u: U, i: { name: string; tag: string }, now = NOW) => guildAction(db, u.userId, "create", i, now);
 
 /**
- * `create` as before the SPOILS price: order + pay. Answers { ok, tag } once founded, the order's
- * refusal code, or { ok: false, code: <intent status> } when paid but not founded.
+ * A guild ordered for SPOILS before the pivot (14.10–21.10): the order row and its `guild_create` intent, as the
+ * removed create-pay.ts wrote them. Only its grant (grantGuildCreate) still runs.
  */
-async function create(u: U, i: { name: string; tag: string }, now = NOW): Promise<{ ok: true; tag: string } | { ok: false; code: string; until?: number }> {
-  const r = await order(u, i.name, i.tag, now);
-  if (!r.ok) return r;
-  const p = await payIdos(u, r.intent.id, now);
-  return p.status === "granted" ? { ok: true, tag: r.tag } : { ok: false, code: p.status };
+async function legacyOrder(u: U, name: string, tag: string, now = NOW) {
+  const orderId = randomUUID();
+  const intent = await createIntent(db, { userId: u.userId, reason: "guild_create", refId: orderId, usdCents: 1_000 }, { price: PRICE, now: () => new Date(now), samples: null });
+  await db.execute(sql`
+    insert into guild_create_orders (id, user_id, intent_id, name, tag, created_at)
+    values (${orderId}::uuid, ${u.userId}::uuid, ${intent.id}::uuid, ${name}, ${tag}, ${new Date(now)})`);
+  return intent;
 }
+/** Pays an intent from the (fake) iDos balance: the grant runs. */
+const payIdos = (u: U, intentId: string, now = NOW) => payIntentWithIdos(db, u.userId, PLAYER, intentId, { pay: paidOk, now: () => new Date(now) });
 
 const act = (u: U, action: GuildAction, input: GuildActionInput = {}, now = NOW) => guildAction(db, u.userId, action, input, now);
 
@@ -241,105 +240,75 @@ function shardReq(over: Partial<ShardOpenRequest> = {}): ShardOpenRequest {
   };
 }
 
-describe("create (paid in SPOILS)", () => {
-  test("an order holds the name and tag; the guild exists only after the payment; no CR is charged", async () => {
+describe("create (5 000 CR, pivot 21.10)", () => {
+  test("founds the guild at once for GUILD.CREATE_CR: one ledger row, no SPOILS intent", async () => {
     const a = await user("Alpha");
-    const o = await order(a, "Spoils Crew", "SPL");
-    assert.ok(o.ok, JSON.stringify(o));
-    if (!o.ok) return;
-    assert.equal(o.intent.reason, "guild_create");
-    assert.equal(o.intent.usdCents, GUILD.CREATE_USD_CENTS);
-    assert.equal(o.intent.spoils, "1000000");
-    assert.deepEqual(o.intent.splits.map((x) => [x.kind, x.bps]), [["owner", 5000], ["pool", 5000]]);
-    assert.equal((await db.select().from(guilds)).length, 0, "nothing founded before the payment");
-    const st = await getGuildState(db, a.userId, NOW);
-    assert.equal(st.guild, null);
-    assert.deepEqual([st.pendingCreate?.tag, st.pendingCreate?.status], ["SPL", "pending"]);
-    // The same order again (another tap, another device): the same intent.
-    const again = await order(a, "spoils crew", "SPL");
-    assert.ok(again.ok && again.intent.id === o.intent.id);
-    // Paid → founded once; a replay of the payment founds nothing more.
-    assert.equal((await payIdos(a, o.intent.id)).status, "granted");
-    assert.equal((await payIdos(a, o.intent.id)).status, "granted");
-    assert.equal(await runGrant(db, o.intent.id), "granted");
-    assert.equal((await db.select().from(guilds)).length, 1);
+    assert.equal(GUILD.CREATE_CR, 5_000);
+    const r = await create(a, { name: "Spoils Crew", tag: "SPL" });
+    assert.deepEqual(r, { ok: true, tag: "SPL", name: "Spoils Crew" });
+    assert.equal(await credits(a), 10_000 - GUILD.CREATE_CR);
+    const g = await db.select().from(guilds);
+    assert.equal(g.length, 1);
+    const led = await db.select().from(creditLedger);
+    assert.deepEqual(led.map((x) => [x.reason, x.delta, x.refId]), [["guild_create", -GUILD.CREATE_CR, g[0]!.id]]);
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from spoils_intents`);
+    assert.equal(n.rows[0]!.n, 0, "no SPOILS payment any more");
     const s = await getGuildState(db, a.userId, NOW);
     assert.equal(s.guild?.tag, "SPL");
     assert.equal(s.guild?.myRole, "leader");
     assert.equal(s.guild?.members.length, 1);
-    assert.equal(s.pendingCreate, null);
+    assert.equal(s.limits.createCr, GUILD.CREATE_CR);
+    assert.equal(s.credits, 10_000 - GUILD.CREATE_CR);
     assert.equal(await guildTagOf(db, a.userId), "SPL");
-    assert.equal(await credits(a), 10_000, "CR untouched");
+    // The base comes with it (WP-12).
+    assert.equal((await db.execute(sql`select 1 from guild_bases where guild_id = ${g[0]!.id}::uuid`)).rows.length, 1);
+  });
+
+  test("not enough CR: no_credits, nothing written; exactly the price is enough", async () => {
+    const poor = await user(undefined, GUILD.CREATE_CR - 1);
+    assert.deepEqual(await create(poor, { name: "Poor Crew", tag: "POO" }), { ok: false, code: "no_credits" });
+    assert.equal(await credits(poor), GUILD.CREATE_CR - 1);
+    assert.equal((await db.select().from(guilds)).length, 0);
     assert.equal((await db.select().from(creditLedger)).length, 0);
-    // The old CR action is gone.
-    assert.deepEqual(await act(a, "create", { name: "X", tag: "XX" }), { ok: false, code: "bad_body" });
+    const exact = await user(undefined, GUILD.CREATE_CR);
+    assert.ok((await create(exact, { name: "Exact Crew", tag: "EXA" })).ok);
+    assert.equal(await credits(exact), 0);
   });
 
-  test("a held name / tag is refused to others while the order can be paid, and frees after it expires", async () => {
-    const [a, b] = [await user(), await user()];
-    const o = await order(a, "Spoils Crew", "SPL");
-    assert.ok(o.ok);
-    assert.deepEqual(await order(b, "Other", "SPL"), { ok: false, code: "tag_taken" });
-    assert.deepEqual(await order(b, "SPOILS CREW", "SPX"), { ok: false, code: "name_taken" });
-    // A minute past the intent's TTL (5 min, the price guard's) the unpaid price is dead: the name and tag are free again.
-    const later = NOW + INTENT_TTL_MS + 60_000;
-    const ob = await order(b, "Spoils Crew", "SPL", later);
-    assert.ok(ob.ok, JSON.stringify(ob));
-    // a's old intent cannot be paid any more (expired) and a's new order of the same tag is refused.
-    assert.deepEqual(await order(a, "Spoils Crew", "SPL", later), { ok: false, code: "tag_taken" });
+  test("two taps at once found one guild and charge once", async () => {
+    const a = await user();
+    const [r1, r2] = await Promise.all([create(a, { name: "Twin Crew", tag: "TWN" }), create(a, { name: "Twin Crew", tag: "TWN" })]);
+    assert.equal([r1, r2].filter((r) => r.ok).length, 1, JSON.stringify([r1, r2]));
+    assert.equal(await credits(a), 10_000 - GUILD.CREATE_CR);
+    assert.equal((await db.select().from(guilds)).length, 1);
   });
 
-  test("a started payment keeps the hold past the price's expiry; a new order of the payer is refused meanwhile", async () => {
-    const [a, b] = [await user(), await user()];
-    const o = await order(a, "Spoils Crew", "SPL");
-    assert.ok(o.ok);
-    if (!o.ok) return;
-    await db.execute(sql`update spoils_intents set backend = 'wallet', last_signature = 'sig' where id = ${o.intent.id}::uuid`);
-    const later = NOW + INTENT_TTL_MS + 60_000;
-    assert.deepEqual(await order(b, "Other", "SPL", later), { ok: false, code: "tag_taken" });
-    assert.deepEqual(await order(a, "Another", "ANO", later), { ok: false, code: "create_pending" });
-    assert.ok((await order(b, "Other", "SPL", NOW + INTENT_TTL_MS + STARTED_GRACE_MS + 1)).ok);
-  });
-
-  test("a new order of the same player with another name lets the old unpaid one go", async () => {
-    const [a, b] = [await user(), await user()];
-    const o1 = await order(a, "First Try", "ONE");
-    const o2 = await order(a, "Second Try", "TWO");
-    assert.ok(o1.ok && o2.ok);
-    if (!o1.ok || !o2.ok) return;
-    assert.notEqual(o1.intent.id, o2.intent.id);
-    const st = await db.execute<{ status: string }>(sql`select status from spoils_intents where id = ${o1.intent.id}::uuid`);
-    assert.equal(st.rows[0]!.status, "cancelled");
-    assert.ok((await order(b, "First Try", "ONE")).ok, "the first name and tag are free again");
-  });
-
-  test("name and tag are unique ignoring case; one guild per player; the pause", async () => {
+  test("name and tag are unique ignoring case; one guild per player; the pause; a refusal charges nothing", async () => {
     const [a, b] = [await user(), await user()];
     await found(a, "SPL", "Spoils Crew");
     assert.deepEqual(await create(b, { name: "Other", tag: "SPL" }), { ok: false, code: "tag_taken" });
     assert.deepEqual(await create(b, { name: "SPOILS CREW", tag: "SPX" }), { ok: false, code: "name_taken" });
     assert.deepEqual(await create(a, { name: "Second", tag: "TWO" }), { ok: false, code: "in_guild" });
-    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from spoils_intents where user_id = ${b.userId}::uuid`);
-    assert.equal(n.rows[0]!.n, 0, "a refused order creates no payment");
+    assert.equal(await credits(b), 10_000, "a refused founding charges nothing");
+    // The 12 h pause after leaving.
+    const c = await user();
+    await act(a, "settings", { joinMode: "open" });
+    assert.ok((await act(c, "join", { tag: "SPL" })).ok);
+    assert.ok((await act(c, "leave")).ok);
+    const paused = await create(c, { name: "Paused Crew", tag: "PAU" });
+    assert.equal(paused.ok, false);
+    assert.equal(!paused.ok && paused.code, "cooldown");
+    assert.equal(await credits(c), 10_000);
   });
 
-  test("paid while in another guild: the founding waits (paid, grant error) and happens after leaving", async () => {
-    const [a, b] = [await user(), await user()];
-    const o = await order(a, "Late Crew", "LAT");
-    assert.ok(o.ok);
-    if (!o.ok) return;
-    const tag = await found(b, "BBB", "Bees");
-    await act(b, "settings", { joinMode: "open" });
-    assert.ok((await act(a, "join", { tag })).ok);
-    const p = await payIdos(a, o.intent.id);
-    assert.equal(p.status, "paid");
-    assert.equal(p.intent.grantError, "in_guild");
-    assert.equal((await getGuildState(db, a.userId, NOW)).pendingCreate?.status, "paid");
-    assert.ok((await act(a, "leave")).ok);
-    await settlePaidGuildCreates(db, a.userId);
-    assert.equal(await guildTagOf(db, a.userId), "LAT");
-    await settlePaidGuildCreates(db, a.userId);
-    assert.equal((await db.execute<{ n: number }>(sql`select count(*)::int as n from guilds where tag = 'LAT'`)).rows[0]!.n, 1);
+  test("legacy: a guild ordered and paid in SPOILS before the pivot is still founded by its grant, once", async () => {
+    const a = await user();
+    const it = await legacyOrder(a, "Old Crew", "OLD");
+    assert.equal((await payIdos(a, it.id)).status, "granted");
+    assert.equal(await runGrant(db, it.id), "granted");
+    assert.equal(await guildTagOf(db, a.userId), "OLD");
+    assert.equal((await db.select().from(guilds)).length, 1);
+    assert.equal(await credits(a), 10_000, "no CR for a guild already paid in SPOILS");
   });
 
   test("a disbanded guild's tag is held 7 days, then free; its name frees at once", async () => {

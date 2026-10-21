@@ -4,8 +4,9 @@
  * intent idempotency, the wallet backend (prepare, relay of the signed transaction, confirm by
  * signature), exactly-once grant (replays, concurrent confirms, duplicate payments), verification
  * failures through the service (signer not linked, wrong amount / mint, missing memo, reused
- * signature), grant errors and retries, the iDos backend (owed-to-pool, refund_owed, unsupported
- * splits) and the season pool balance; loot v2's intent price guard (HW §10.14) and the spoils-price cron.
+ * signature), grant errors and retries, the iDos backend (developer share, refund_owed, unsupported
+ * splits), the 100 % owner split of the 21.10 pivot (no season pool); loot v2's intent price guard (HW §10.14) and
+ * the spoils-price cron.
  * Run: apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/spoils-pay/ledger.test.ts
  * No network: nothing here talks to Solana or iDos.
  */
@@ -27,7 +28,6 @@ import {
   payIntentWithIdos,
   prepareWalletPayment,
   retryGrants,
-  seasonPool,
   type WalletDeps,
 } from "./ledger";
 import type { PayRpc, SignatureStatus } from "./rpc";
@@ -45,14 +45,13 @@ after(() => closeTestDb(pgPool));
 const MINT = "2jWPc277xY4HQSnqNBJK9Md6YGaxQBwas3ofjJURidos";
 const addr = () => Keypair.generate().publicKey.toBase58();
 const OWNER = addr();
-const POOL = addr();
-const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: OWNER, pool: POOL } };
+const CFG: SpoilsPayConfig = { mint: MINT, decimals: 6, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", rpcUrl: "http://fake", seasonId: "t1", wallets: { owner: OWNER } };
 const NOW = new Date("2026-10-13T12:00:00Z");
 const PRICE = { usd: 0.000004, at: NOW.getTime() };
 const sig = () => bs58.encode(Keypair.generate().secretKey); // 64 random bytes, signature-shaped
 
 beforeEach(async () => {
-  await db.execute(sql`truncate table guild_create_orders, season_passes, spoils_pay_splits, spoils_payments, spoils_intents, spoils_season_pool cascade`);
+  await db.execute(sql`truncate table guild_create_orders, spoils_pay_splits, spoils_payments, spoils_intents, spoils_season_pool cascade`);
   await resetDb(db);
 });
 
@@ -122,12 +121,12 @@ const count = async (q: ReturnType<typeof sql>) => Number((await db.execute<{ n:
 
 // ------------------------------------------------------------------------------------------ intents
 
-test("intent: USD converts at the live price, 50/50 split, idempotent per (reason, refId)", async () => {
+test("intent: USD converts at the live price, all to the owner (no season pool), idempotent per (reason, refId)", async () => {
   const u = await userWithWallet();
   const a = await intentFor(u.id, { refId: "guild:1" });
   assert.equal(a.spoils, "2500000"); // $10 at $0.000004
   assert.equal(a.status, "pending");
-  assert.deepEqual(a.splits.map((s) => [s.kind, s.wallet, s.spoils]), [["owner", OWNER, "1250000"], ["pool", POOL, "1250000"]]);
+  assert.deepEqual(a.splits.map((s) => [s.kind, s.wallet, s.spoils]), [["owner", OWNER, "2500000"]]);
   assert.equal(a.memo, `spoils:pay:${a.id}`);
   // Same reason + refId → the same intent (even if the price moved).
   const again = await createIntent(db, { userId: u.id, reason: "test", refId: "guild:1", usdCents: 1000 }, { cfg: CFG, price: async () => ({ usd: 1, at: 0 }) });
@@ -169,11 +168,9 @@ test("wallet: confirm by signature grants once; replays and concurrent confirms 
   const splits = await db.execute<{ kind: string; settlement: string; amount_base: string; wallet: string }>(
     sql`select kind, settlement, amount_base::text, wallet from spoils_pay_splits where intent_id = ${it.id} order by idx`,
   );
-  assert.deepEqual(splits.rows.map((r) => [r.kind, r.settlement, r.amount_base, r.wallet]), [
-    ["owner", "onchain", "1250000000000", OWNER],
-    ["pool", "onchain", "1250000000000", POOL],
-  ]);
-  assert.deepEqual(await seasonPool(db, "t1"), { seasonId: "t1", onchain: "1250000", owed: "0", moved: "0", total: "1250000" });
+  assert.deepEqual(splits.rows.map((r) => [r.kind, r.settlement, r.amount_base, r.wallet]), [["owner", "onchain", "2500000000000", OWNER]]);
+  // No season pool any more: a payment adds nothing to spoils_season_pool.
+  assert.equal(await count(sql`select count(*)::int as n from spoils_season_pool`), 0);
 });
 
 test("wallet: a transaction not yet on chain stays pending", async () => {
@@ -193,10 +190,10 @@ test("wallet: verification failures never grant (signer not linked, wrong amount
   const deps = walletDeps(rpc, handlers);
   const cases: Array<[unknown, string]> = [
     [goodTx(it, addr()), "signer_not_linked"],
-    [goodTx(it, u.wallet!, (l) => [{ ...l[0]!, amount: l[0]!.amount - 1n }, l[1]!]), "wrong_amount"],
+    [goodTx(it, u.wallet!, (l) => [{ ...l[0]!, amount: l[0]!.amount - 1n }]), "wrong_amount"],
     [goodTx(it, u.wallet!, (l) => l.map((x) => ({ ...x, mint: addr() }))), "wrong_mint"],
     [goodTx(it, u.wallet!, (l) => l, null), "missing_memo"],
-    [goodTx(it, u.wallet!, (l) => [l[0]!, { ...l[1]!, wallet: addr() }]), "wrong_destination"],
+    [goodTx(it, u.wallet!, (l) => [{ ...l[0]!, wallet: addr() }]), "wrong_destination"],
   ];
   for (const [tx, code] of cases) {
     const s = sig();
@@ -205,7 +202,6 @@ test("wallet: verification failures never grant (signer not linked, wrong amount
   }
   assert.deepEqual(calls, []);
   assert.equal(await count(sql`select count(*)::int as n from spoils_payments`), 0);
-  assert.deepEqual((await seasonPool(db, "t1")).total, "0");
   // No linked wallet at all.
   const nw = await userWithWallet(null);
   const it2 = await intentFor(nw.id);
@@ -250,7 +246,6 @@ test("wallet: a second valid payment of a paid intent is a duplicate (kept for r
   assert.equal(r.duplicate, true);
   assert.deepEqual(calls, [it.id]);
   assert.equal(await count(sql`select count(*)::int as n from spoils_payments where duplicate`), 1);
-  assert.equal((await seasonPool(db, "t1")).onchain, "1250000");
   const admin = await adminSpoilsPay(db);
   assert.equal(admin.duplicates.length, 1);
   assert.equal(admin.duplicates[0]!.signature, s2);
@@ -268,7 +263,8 @@ test("wallet: prepare builds the transaction for the linked wallet, relay + conf
   assert.equal(p.payer, u.wallet);
   assert.equal(p.memo, payMemo(it.id));
   const tx = Transaction.from(Buffer.from(p.tx, "base64"));
-  assert.equal(tx.instructions.length, 5);
+  // One split (the owner): its ATA create-idempotent, its TransferChecked, the memo.
+  assert.equal(tx.instructions.length, 3);
 
   // Tampered: another amount in the same shape.
   const bad = Transaction.from(Buffer.from(p.tx, "base64"));
@@ -316,7 +312,7 @@ test("grant: a failing handler leaves the intent paid with the error; a retry gr
   assert.equal(r.status, "paid");
   assert.equal(r.intent.grantError, "guild name taken");
   // The money is on record even though nothing was delivered.
-  assert.equal((await seasonPool(db, "t1")).onchain, "1250000");
+  assert.equal(await count(sql`select count(*)::int as n from spoils_pay_splits where intent_id = ${it.id}`), 1);
   const { calls, handlers } = counter();
   assert.equal(await retryGrants(db, { handlers }), 1);
   assert.equal(await retryGrants(db, { handlers }), 0);
@@ -325,17 +321,16 @@ test("grant: a failing handler leaves the intent paid with the error; a retry gr
   assert.equal(admin.grantErrors.length, 0);
 });
 
-test("P2P split pays the seller on chain; the iDos backend refuses it", async () => {
+test("P2P split pays the seller on chain and the 5 % fee to the owner; the iDos backend refuses it", async () => {
   const buyer = await userWithWallet();
   const seller = addr();
   const it = await intentFor(buyer.id, { spoils: 20_000, splits: p2pSplits(seller) });
-  assert.deepEqual(it.splits.map((s) => [s.kind, s.spoils]), [["recipient", "19000"], ["owner", "500"], ["pool", "500"]]);
+  assert.deepEqual(it.splits.map((s) => [s.kind, s.spoils]), [["recipient", "19000"], ["owner", "1000"]]);
   assert.equal(it.splits[0]!.wallet, seller);
   const { rpc, txs } = fakeRpc();
   const s = sig();
   txs.set(s, goodTx(it, buyer.wallet!));
   assert.equal((await confirmWalletPayment(db, walletDeps(rpc, counter().handlers), buyer.id, it.id, { signature: s })).status, "granted");
-  assert.equal((await seasonPool(db, "t1")).onchain, "500");
   const it2 = await intentFor(buyer.id, { spoils: 20_000, splits: p2pSplits(seller) });
   await rejects(payIntentWithIdos(db, buyer.id, { titleId: "T", userId: "U", ticket: "t".repeat(20) }, it2.id, {}), "idos_unsupported");
 });
@@ -357,7 +352,7 @@ function fakePay(outcome: "paid" | "unknown" | "failed" | "refund_owed") {
   return { pay, calls };
 }
 
-test("iDos: pays with the store offers, owner part in the developer share, pool part owed", async () => {
+test("iDos: pays with the store offers, the whole amount in the developer share (no pool part)", async () => {
   const u = await userWithWallet(null);
   const it = await intentFor(u.id); // 2 500 000 SPOILS → 25 × pay_100k
   const { pay, calls } = fakePay("paid");
@@ -369,8 +364,8 @@ test("iDos: pays with the store offers, owner part in the developer share, pool 
   const splits = await db.execute<{ kind: string; settlement: string; wallet: string | null }>(
     sql`select kind, settlement, wallet from spoils_pay_splits where intent_id = ${it.id} order by idx`,
   );
-  assert.deepEqual(splits.rows.map((r) => [r.kind, r.settlement, r.wallet]), [["owner", "idos_dev_share", null], ["pool", "owed_to_pool", null]]);
-  assert.deepEqual(await seasonPool(db, "t1"), { seasonId: "t1", onchain: "0", owed: "1250000", moved: "0", total: "1250000" });
+  assert.deepEqual(splits.rows.map((r) => [r.kind, r.settlement, r.wallet]), [["owner", "idos_dev_share", null]]);
+  assert.equal(await count(sql`select count(*)::int as n from spoils_season_pool`), 0);
   // Replay: no second payment, no second grant.
   const r2 = await payIntentWithIdos(db, u.id, PLAYER, it.id, { pay, handlers: g.handlers });
   assert.equal(r2.status, "granted", JSON.stringify(r2));
@@ -395,14 +390,13 @@ test("iDos: no answer stays pending; a refusal frees the backend; a partial debi
   const ro = await payIntentWithIdos(db, u.id, PLAYER, c.id, { pay: fakePay("refund_owed").pay, now: () => NOW });
   assert.equal(ro.status, "refund_owed");
   assert.equal((await adminSpoilsPay(db)).refundsOwed.length, 1);
-  assert.equal((await seasonPool(db, "t1")).total, "0");
 
   // An exact price that is not a multiple of 1 000 cannot be paid with the offers.
   const d = await intentFor(u.id, { spoils: 1_500 });
   await rejects(payIntentWithIdos(db, u.id, PLAYER, d.id, { pay: fakePay("paid").pay }), "idos_unpayable");
 });
 
-test("season pool sums both backends; admin view lists intents and balances", async () => {
+test("admin view lists the intents of both backends (no pool balances since 21.10)", async () => {
   const w = await userWithWallet();
   const i1 = await intentFor(w.id, { spoils: 4_000 });
   const { rpc, txs } = fakeRpc();
@@ -411,9 +405,8 @@ test("season pool sums both backends; admin view lists intents and balances", as
   await confirmWalletPayment(db, walletDeps(rpc, counter().handlers), w.id, i1.id, { signature: s });
   const i2 = await intentFor(w.id, { spoils: 10_000 });
   await payIntentWithIdos(db, w.id, PLAYER, i2.id, { pay: fakePay("paid").pay, handlers: counter().handlers, now: () => NOW });
-  assert.deepEqual(await seasonPool(db, "t1"), { seasonId: "t1", onchain: "2000", owed: "5000", moved: "0", total: "7000" });
   const admin = await adminSpoilsPay(db);
-  assert.deepEqual(admin.pools, [{ seasonId: "t1", onchain: "2000", owed: "5000", moved: "0", owedNotMoved: "5000", total: "7000" }]);
+  assert.deepEqual(admin.pools, []);
   assert.equal(admin.recent.length, 2);
   assert.equal(admin.recent.find((r) => r.id === i1.id)?.signature, s);
   assert.deepEqual(

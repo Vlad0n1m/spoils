@@ -1,6 +1,6 @@
 /**
  * Integrity, the pure parts (WP-13): network prefixes and HMAC marks (never a raw value), device hints,
- * re-auth windows, the season locks, the quest-SPOILS faucet arithmetic, the writers allowlist and the
+ * re-auth windows, the season locks, the writers allowlist and the
  * exit telemetry schema (bad telemetry is dropped, never the exit).
  * Run (from apps/web): ../game-server/node_modules/.bin/tsx --test src/lib/integrity/pure.test.ts
  */
@@ -13,7 +13,6 @@ import { writerOnly } from "./admin-route";
 import { freshAuth, guildReauthAction, reauthRequired, walletReauthCounts } from "./reauth";
 import { inMergeLock, seasonLocks } from "./season-clock";
 import { deviceString, ipPrefix, markHash, marksOf, marksSecret, parseDeviceHint } from "./signals";
-import { faucetCovered, moveToOwner } from "../spoils-pay/faucet";
 import { flagPinUntil, windowStart } from "./replay-pins";
 import { dayKey, pairSubject, weekKey } from "./flags";
 import { markDone, markDue } from "./device-hint";
@@ -130,27 +129,6 @@ describe("ban cache (GS §8.4)", () => {
     noteBan(u, t(5_000));
     assert.equal(await isBanned(empty, u, t(10_000)), true, "the later end wins");
     resetSessionGate();
-  });
-});
-
-describe("quest SPOILS faucet (GS §8.9)", () => {
-  test("a spend is paid by quest SPOILS first; only the rest feeds the pool", () => {
-    assert.equal(faucetCovered(0n, 100n, 0n), 0n, "no quest SPOILS: all of it is own money");
-    assert.equal(faucetCovered(0n, 100n, 300n), 100n);
-    assert.equal(faucetCovered(250n, 100n, 300n), 50n, "the part above received_base is own money");
-    assert.equal(faucetCovered(400n, 100n, 300n), 0n);
-  });
-  test("the skipped pool part moves to the owner split; the total never changes", () => {
-    const splits = [
-      { kind: "owner" as const, wallet: null, bps: 5000, amount: "500" },
-      { kind: "pool" as const, wallet: null, bps: 5000, amount: "500" },
-    ];
-    const out = moveToOwner(splits, 200n);
-    assert.deepEqual(out.map((s) => s.amount), ["700", "300"]);
-    assert.deepEqual(moveToOwner(splits, 0n).map((s) => s.amount), ["500", "500"]);
-    assert.deepEqual(moveToOwner(splits, 900n).map((s) => s.amount), ["1000", "0"], "never more than the pool part");
-    const noOwner = moveToOwner([{ kind: "pool", wallet: null, bps: 10000, amount: "100" }], 40n);
-    assert.deepEqual(noOwner.map((s) => [s.kind, s.amount]), [["pool", "60"], ["owner", "40"]]);
   });
 });
 
