@@ -9,7 +9,8 @@
  * popover a raider reaches mid-raid (the HUD's chip on PC, next to the touch menu on a phone); the row shows only while
  * a raid's ticker is up (useRaidTickerUp): the lobby's top bars mount this popover too, and there the chat dock's Chat
  * settings hold the same switch. "Battery saver" (game/power-saver.ts, `extract.power.v1`) draws 120 Hz screens at
- * 60 FPS; left unset it is on for Android (the Seeker app, the TWA) and off elsewhere.
+ * 60 FPS; left unset it is on for Android (the Seeker app, the TWA) and off elsewhere. "Graphics" Auto / High / Low
+ * (game/gfx-quality.ts, `extract.gfx.v1`) is for weak PCs and browsers drawing without the graphics card.
  *
  * Everything persists through game/audio/settings.ts (localStorage `extract.audio.v1`, wrapped in
  * try/catch there); the AudioEngine and WeatherFx subscribe to the same store, so a slider drag is
@@ -22,6 +23,7 @@ import { useUiSound } from "../game/audio/ui-sounds";
 import { useHaptics } from "../game/haptics";
 import { setFeedInRaid, useFeedInRaid, useRaidTickerUp } from "../game/feed-ticker";
 import { usePowerSaver } from "../game/power-saver";
+import { useGfxQuality, type GfxPref } from "../game/gfx-quality";
 
 export type VolumeKey = "master" | "sfx" | "ambience" | "ui";
 export type ToggleKey = "muted" | "visualize" | "reduceFlashes" | "reduceShake";
@@ -45,6 +47,14 @@ export const HAPTICS_ROW = { label: "Vibration", hint: "Short buzzes for hits, d
 
 /** Battery saver (game/power-saver.ts, `extract.power.v1`, on by default on Android): 60 FPS on 120 Hz screens. */
 export const POWER_ROW = { label: "Battery saver", hint: "60 FPS on 120 Hz screens: a cooler phone and steadier frames in long sessions" } as const;
+
+/** Graphics quality (game/gfx-quality.ts, `extract.gfx.v1`): Auto starts High and steps down on slow frames or without a GPU. */
+export const GFX_ROW = { label: "Graphics", hint: "Low helps old or weak PCs. Smoothing changes from the next raid" } as const;
+export const GFX_OPTIONS: ReadonlyArray<{ value: GfxPref; label: string }> = [
+  { value: "auto", label: "Auto" },
+  { value: "high", label: "High" },
+  { value: "low", label: "Low" },
+];
 
 /** The raid ticker's switch (game/feed-ticker.ts feedInRaid; the dock's Chat settings say the same): world feed lines only. */
 export const RAID_FEED_ROW = { label: "World feed in raid", hint: "World events as a short line at the top of the raid screen" } as const;
@@ -97,6 +107,7 @@ export function AudioSettingsButton({ className, align = "right", direction = "d
   const feedOn = useFeedInRaid();
   const inRaid = useRaidTickerUp();
   const [powerSaver, setPowerSaver] = usePowerSaver();
+  const [gfxPref, gfxLevel, setGfx] = useGfxQuality();
 
   // Close on outside pointer and on Escape (focus goes back to the button for keyboard users).
   useEffect(() => {
@@ -243,6 +254,35 @@ export function AudioSettingsButton({ className, align = "right", direction = "d
                 <span className="font-body text-xs lg:text-[0.8125rem] text-white/70">{POWER_ROW.hint}</span>
               </span>
             </label>
+            <div className="flex flex-col gap-1.5 text-sm" title={GFX_ROW.hint}>
+              <span className="flex items-baseline justify-between gap-2">
+                <span id={`${panelId}-gfx`} className="font-body">
+                  {GFX_ROW.label}
+                </span>
+                {gfxPref === "auto" && <span className="mono text-xs lg:text-[0.8125rem] text-white/70">now {gfxLevel === "low" ? "Low" : "High"}</span>}
+              </span>
+              <div role="radiogroup" aria-labelledby={`${panelId}-gfx`} className="grid grid-cols-3 gap-1.5">
+                {GFX_OPTIONS.map((o) => (
+                  <button
+                    key={o.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={gfxPref === o.value}
+                    onClick={() => {
+                      ui.click();
+                      setGfx(o.value);
+                    }}
+                    className={clsx(
+                      "font-body min-h-9 rounded-lg border-2 border-black px-2 text-sm font-bold transition-transform active:translate-y-[1px]",
+                      gfxPref === o.value ? "bg-zooa-lime text-black" : "bg-black/30 text-white hover:bg-black/45",
+                    )}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+              <span className="font-body text-xs lg:text-[0.8125rem] text-white/70">{GFX_ROW.hint}</span>
+            </div>
             {inRaid && (
               <label htmlFor={`${panelId}-raid-feed`} className="flex cursor-pointer items-start gap-3 text-sm" title={RAID_FEED_ROW.hint}>
                 <input

@@ -43,6 +43,7 @@ import { ReplayOverlay, SpectateBar, nextMateKey } from "./spectate-replay";
 import { writeLastRaidSeen } from "@/lib/lobby/news-seen";
 import { RECONNECT, fetchRejoinTicket, reconnectDelayMs, rejoinStepAfter, shouldAutoReconnect } from "@/lib/lobby/reconnect";
 import { TutorialOverlay } from "./tutorial-overlay";
+import { GfxNotices } from "./gfx-notice";
 import { useTouchMode } from "./use-touch-mode";
 import { RotateOverlay, usePortrait } from "./rotate-overlay";
 import { useBackTrap } from "./use-back-trap";
@@ -753,6 +754,8 @@ export function BattleScreen({ ticket, battleRoomId, nickname, onLeave, onRetry,
       ) : (
         <>
           <Hud store={hudStore} selfNickname={nickname} onLeave={onLeave} earnsXp={earnsXp} />
+          {/* Weak PCs (game/gfx-quality.ts): no graphics card behind WebGL, or Auto stepped down to Low. */}
+          <GfxNotices hidden={overlayVisible} />
           {/* Hex tiles: the M overlay's Tile | World tabs (HW §12.3). */}
           <RaidWorldMap store={hudStore} serverId={worldId ?? hex?.worldId ?? ticketWorldId(ticket) ?? DEFAULT_SERVER_ID} />
           {/* First raid (the server runs the quest chain: SelfState.quest): the quest line, for guests and

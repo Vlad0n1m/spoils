@@ -331,11 +331,13 @@ export class FogOfWar {
     map: OccluderSource,
     screenW: number,
     screenH: number,
+    /** RT size as a fraction of the screen (gfx-quality.ts: 0.5 High, 1/3 Low — the same visible area, softer edges). */
+    private rtRes: number = FOG.RT_RES,
   ) {
     this.grid = buildOccluderGrid(map);
     this.w = Math.max(1, Math.round(screenW));
     this.h = Math.max(1, Math.round(screenH));
-    this.rt = RenderTexture.create({ width: this.w, height: this.h, resolution: FOG.RT_RES, antialias: false });
+    this.rt = RenderTexture.create({ width: this.w, height: this.h, resolution: this.rtRes, antialias: false });
 
     this.dark = new Sprite(Texture.WHITE);
     this.dark.width = this.w;
@@ -417,12 +419,19 @@ export class FogOfWar {
     // A fresh RT instead of rt.resize(): resizing a live render target in place left the GL
     // framebuffer at the old size (darkness covered only the old screen area, seen in the harness).
     const old = this.rt;
-    this.rt = RenderTexture.create({ width: this.w, height: this.h, resolution: FOG.RT_RES, antialias: false });
+    this.rt = RenderTexture.create({ width: this.w, height: this.h, resolution: this.rtRes, antialias: false });
     this.sprite.texture = this.rt;
     old.destroy(true);
     this.last.length = 0;
     this.dark.width = this.w;
     this.dark.height = this.h;
+  }
+
+  /** A new RT size fraction (graphics quality changed): a fresh RT, redrawn on the next update. */
+  setResolution(rtRes: number): void {
+    if (this.destroyed || !(rtRes > 0) || rtRes === this.rtRes) return;
+    this.rtRes = rtRes;
+    this.resize(this.w, this.h);
   }
 
   destroy(): void {

@@ -114,7 +114,8 @@ import { playUi } from "./audio/ui-sounds";
 import { DelayQueue, shotCentre } from "./shots";
 import type { CameraView, GameContext, GameLayers, GameSystem, SystemCommand } from "./systems";
 import { SYSTEM_FACTORIES } from "./systems-registry";
-import { rememberGpu } from "../lib/integrity/gpu-hint";
+import { rememberGpu, rendererOf } from "../lib/integrity/gpu-hint";
+import { COSMETIC_SYSTEMS, FrameWatch, GFX, frameWatchWanted, gfxLevel, gfxParams, noteRenderer, noteSlowFrames, resolutionOf, softwareRendering, subscribeGfx, type GfxLevel } from "./gfx-quality";
 import { worldEventsView } from "./world-events-marks";
 import type { GameRendererApi, GpuSession, HudSnapshot, KillFeedEntry, RendererOptions, XpGain } from "./types";
 import { resetRaidSingletons } from "./raid-reset";
@@ -136,8 +137,22 @@ const CORPSE_HANDOVER_MS = ANIM.DEATH_MS;
 /** About this many world units are visible (by area), whatever the window size. */
 const VIEW_W = 1600;
 const VIEW_H = 900;
-/** Retina at full resolution is expensive for little gain with this art style. */
-const MAX_RESOLUTION = 1.5;
+/** Retina at full resolution is expensive for little gain with this art style (High: 1.5, Low: 1 — gfx-quality.ts). */
+function resolutionFor(level: GfxLevel): number {
+  return resolutionOf(level, softwareRendering(), (typeof window !== "undefined" && window.devicePixelRatio) || 1);
+}
+
+function appOptions(mountEl: HTMLElement, level: GfxLevel) {
+  return {
+    background: COLORS.background,
+    resizeTo: mountEl,
+    antialias: GFX[level].antialias,
+    autoDensity: true,
+    resolution: resolutionFor(level),
+    powerPreference: "high-performance" as const,
+    preference: "webgl" as const,
+  };
+}
 /** Remote players are drawn this far in the past (two patches) so there is always a pair to interpolate. */
 const INTERP_DELAY_MS = 2 * SERVER_TICK_MS;
 /** Phones' aim assist lead: drawn velocity over this window (ms); faster than ASSIST_MAX_SPEED (px/s) = a jump, no lead. */
@@ -499,24 +514,33 @@ export class GameRenderer implements GameRendererApi {
 
     // A hex hop hands over the previous room's Application and textures (switchRoom): no new context.
     const gpu = this.opts.gpu as { app: Application; tex: Textures; icons: IconCache } | undefined;
-    const app = gpu?.app ?? new Application();
+    // Graphics quality (gfx-quality.ts): antialiasing and the starting resolution are fixed at app.init.
+    let level = gfxLevel();
+    let app = gpu?.app ?? new Application();
     if (!gpu) {
-      await app.init({
-        background: COLORS.background,
-        resizeTo: this.opts.mountEl,
-        antialias: true,
-        autoDensity: true,
-        resolution: Math.min(MAX_RESOLUTION, window.devicePixelRatio || 1),
-        powerPreference: "high-performance",
-        preference: "webgl",
-      });
+      await app.init(appOptions(this.opts.mountEl, level));
+      if (!this.stopped) {
+        rememberGpu(app.renderer); // WP-13 (GS §8.2): the device mark's GPU renderer, from this context only
+        // No graphics card behind WebGL (SwiftShader & co.): Auto goes Low. The first time on this device the context
+        // was made with High's antialiasing, so it is made again — once, before anything was uploaded to it.
+        noteRenderer(rendererOf((app.renderer as { gl?: Parameters<typeof rendererOf>[0] }).gl));
+        const now = gfxLevel();
+        if (now !== level) {
+          const remake = GFX[now].antialias !== GFX[level].antialias;
+          level = now;
+          if (remake) {
+            destroyAppAndContext(app);
+            app = new Application();
+            await app.init(appOptions(this.opts.mountEl, level));
+          }
+        }
+      }
     }
     if (this.stopped) {
       if (!gpu) destroyAppAndContext(app);
       return;
     }
     this.app = app;
-    if (!gpu) rememberGpu(app.renderer); // WP-13 (GS §8.2): the device mark's GPU renderer, from this context only
 
     const tex = gpu?.tex ?? (await loadTextures());
     if (this.stopped) {
@@ -665,6 +689,9 @@ export class GameRenderer implements GameRendererApi {
     app.ticker.add(this.tick);
     // Battery saver (power-saver.ts): half the panel rate on 120 Hz phones, on by default on Android.
     this.disposers.push(attachFrameCap(app.ticker));
+    // Graphics quality changed (the settings, Auto's step-down): resolution and the fog RT follow at once.
+    this.disposers.push(subscribeGfx(() => this.applyGfx()));
+    this.applyGfx();
   }
 
   stop(): void {
@@ -692,6 +719,23 @@ export class GameRenderer implements GameRendererApi {
 
   /** The room's first state has arrived (mapStateReady). */
   private stateSeen = false;
+
+  /** Auto graphics: slow-frame watch of this raid (gfx-quality.ts FrameWatch). */
+  private readonly frameWatch = new FrameWatch();
+
+  /** The graphics level now → renderer resolution and the fog RT (antialiasing stays as the context was made). */
+  private applyGfx(): void {
+    const app = this.app;
+    if (!app || this.stopped) return;
+    const p = gfxParams();
+    const res = resolutionFor(gfxLevel());
+    try {
+      if (app.renderer.resolution !== res) app.renderer.resize(app.screen.width, app.screen.height, res);
+    } catch (err) {
+      console.error("[game] resolution change failed", err);
+    }
+    this.fog?.setResolution(p.fogRes);
+  }
 
   /** switchRoom hands the Application over: teardown keeps it, its textures and its canvas. */
   private keepGpu = false;
@@ -1587,6 +1631,7 @@ export class GameRenderer implements GameRendererApi {
   private initSystems(app: Application) {
     this.ctx = this.makeContext(app);
     const ctx = this.ctx;
+    const cosmetics = gfxParams().cosmetics;
     for (const factory of SYSTEM_FACTORIES) {
       let s: GameSystem;
       try {
@@ -1595,6 +1640,8 @@ export class GameRenderer implements GameRendererApi {
         console.error("[game] system factory failed", err);
         continue;
       }
+      // Low graphics (gfx-quality.ts): purely decorative particles are not made at all.
+      if (!cosmetics && COSMETIC_SYSTEMS.has(s.id)) continue;
       this.systems.push(s);
       if (!s.init) continue;
       this.runSystem(s, () => {
@@ -1615,8 +1662,11 @@ export class GameRenderer implements GameRendererApi {
     const state = this.state;
     if (!app || this.stopped || !state) return;
     const now = performance.now();
-    const dt = Math.min(100, now - this.lastFrameAt);
+    const frameMs = now - this.lastFrameAt;
+    const dt = Math.min(100, frameMs);
     this.lastFrameAt = now;
+    // Auto graphics (gfx-quality.ts): a raid whose p95 frame stays above 25 ms for 10 s steps down to Low.
+    if (this.mapData && frameWatchWanted() && this.frameWatch.push(frameMs, now)) noteSlowFrames();
     const w = app.screen.width;
     const h = app.screen.height;
     const resized = w !== this.screenW || h !== this.screenH;
@@ -2193,7 +2243,7 @@ export class GameRenderer implements GameRendererApi {
     this.containerSlot.addChild(this.containers.root);
 
     try {
-      this.fog = new FogOfWar(this.app.renderer, map, this.app.screen.width, this.app.screen.height);
+      this.fog = new FogOfWar(this.app.renderer, map, this.app.screen.width, this.app.screen.height, gfxParams().fogRes);
       // Above the whole world (incl. canopy and weather), below the screen-space layer.
       this.app.stage.addChildAt(this.fog.sprite, this.app.stage.getChildIndex(this.layers.screen));
     } catch (err) {

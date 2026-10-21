@@ -23,6 +23,7 @@ import { envConfigOf, envSchedule, isIndoor, sampleEnv, type EnvConfig, type Env
 import type { GameContext, GameSystem } from "../systems";
 import { emptyEnvSource, firstStrikeAtOrAfter, rememberEnvSource, sameEnvSource } from "../audio/ambience";
 import { getSettings, subscribeSettings } from "../audio/settings";
+import { gfxParams } from "../gfx-quality";
 import { acquireWeatherTextures, releaseWeatherTextures, type WeatherTextures } from "./textures";
 
 // ---------------------------------------------------------------- tuning
@@ -325,7 +326,11 @@ class WeatherSystem implements GameSystem {
       dynamicProperties: { position: true, vertex: true, color: true, rotation: false, uvs: false },
     });
     const rings: Particle[] = [];
-    for (let i = 0; i < RAIN.MAX_SPLASHES; i++) {
+    // Low graphics (gfx-quality.ts): the same rain with fewer streaks and splashes.
+    const share = gfxParams().rainShare;
+    const nSplashes = Math.max(1, Math.round(RAIN.MAX_SPLASHES * share));
+    const nStreaks = Math.max(1, Math.round(RAIN.MAX_STREAKS * share));
+    for (let i = 0; i < nSplashes; i++) {
       rings.push(new Particle({ texture: tex.ring, anchorX: 0.5, anchorY: 0.5, tint: RAIN.STREAK_TINT, alpha: 0 }));
     }
     this.splashPc.addParticle(...rings);
@@ -342,7 +347,7 @@ class WeatherSystem implements GameSystem {
       dynamicProperties: { position: true, rotation: false, vertex: false, color: false, uvs: false },
     });
     const drops: Particle[] = [];
-    for (let i = 0; i < RAIN.MAX_STREAKS; i++) {
+    for (let i = 0; i < nStreaks; i++) {
       drops.push(
         new Particle({
           texture: tex.streak,

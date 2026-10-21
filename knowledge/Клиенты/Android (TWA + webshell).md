@@ -42,3 +42,9 @@ APK 0.4.0: `dist-mobile/spoils-0.4.0-release.apk` (2,3 МБ, подписан т
 - **Battery saver** (Audio settings, `extract.power.v1`): на экранах ≥ 100 Гц рисуем 60 FPS. По умолчанию включён на Android (Seeker, webshell, TWA). `?fps=max` — выключить для замера.
 - `?perf=1` — FPS / p95 кадра на экране; замер долгой сессии на стенде — `scripts/perf/long-session.mjs`.
 
+### Слабые ПК (21.10, все клиенты, не только Android)
+Жалоба: старый моноблок на Core 2 Duo «жутко лагает» — Chrome рисует WebGL без видеокарты (SwiftShader, процессором).
+- Настройка **Graphics: Auto / High / Low** в том же окне, что Battery saver (`extract.gfx.v1`, `game/gfx-quality.ts`). Low: разрешение 1 (без GPU — 0,75), без сглаживания, туман-RT 1/3 экрана, без декоративных частиц (пыльца, светлячки, птицы), меньше капель дождя. Видимость (туман войны, линия взгляда, погодный туман, ночь) одинакова на High и Low. Сглаживание меняется со следующего рейда, остальное сразу.
+- Auto: старт High; p95 кадра > 25 мс 10 с подряд в рейде → Low навсегда на устройстве + тост. Рендерер SwiftShader / Microsoft Basic Render Driver / llvmpipe → сразу Low и карточка «браузер рисует без видеокарты» с инструкцией (Chrome → Settings → System → Use graphics acceleration; драйверы).
+- Замеры и цифры: `docs/perf/2026-10-21-lag.md` → «Слабые ПК»; стенд — `scripts/perf/weak-pc.mjs`.
+
