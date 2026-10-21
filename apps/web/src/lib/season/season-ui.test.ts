@@ -42,8 +42,6 @@ import {
   SEASON_RULES,
   ZERO_REASON_LABEL,
   ZERO_REASON_RULE,
-  appealLimitLabel,
-  appealWindowLabel,
   leftMembersPointsLabel,
   resourceW,
   slotDesigns,

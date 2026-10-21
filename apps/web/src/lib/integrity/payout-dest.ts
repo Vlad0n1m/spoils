@@ -16,9 +16,15 @@ import { seasonLocks, type SeasonLocks } from "./season-clock";
 
 export type PayoutDestKind = "sol" | "idos";
 
-/** Payouts of the season are made until Final + the unclaimed window; a change after that holds nothing. */
+/**
+ * The old unclaimed-payout window (30 days after Final) the Z-6 records were judged by. The season prizes and payouts
+ * are gone since 21.10; the window stays only so existing records keep their meaning.
+ */
+const LEGACY_UNCLAIMED_DAYS = 30;
+
+/** Payouts of the season were made until Final + the unclaimed window; a change after that holds nothing. */
 export function payoutWindowEnd(l: SeasonLocks): number {
-  return l.endsAt + (SEASON_RULES.FINAL_DAYS + SEASON_RULES.PRIZE.UNCLAIMED_DAYS) * 86_400_000;
+  return l.endsAt + (SEASON_RULES.FINAL_DAYS + LEGACY_UNCLAIMED_DAYS) * 86_400_000;
 }
 
 /**

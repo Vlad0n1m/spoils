@@ -9,7 +9,7 @@
  * the competition and goes into the public changelog once the rules are frozen.
  *
  * Every detector only raises a flag for a human to look at (GS §8.3: no automatic bans); the account
- * links feed Z-7 and Z-9 (season-rules.ts prizeEligibleLinked, sisterGuilds).
+ * links feed Z-9 (season-rules.ts sisterGuilds; Z-7 went with the prizes, 21.10).
  */
 import { CHAT } from "./chat.js";
 import { SEASON_RULES, type SanctionKind } from "./season-rules.js";
@@ -264,7 +264,7 @@ export function guildSanctionAllowed(i: GuildSanctionInput): { ok: boolean; miss
 
 // ---------------------------------------------------------------- §8.4 sanctions
 
-/** Where a sanction acts: the chat, the season (points and prizes), the whole account. */
+/** Where a sanction acts: the chat, the season (points; `no_prize` only on old rows), the whole account. */
 export type SanctionScope = "chat" | "season" | "account";
 export const SANCTION_SCOPE: Readonly<Record<SanctionKind, SanctionScope>> = {
   warn: "account",
