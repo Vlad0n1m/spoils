@@ -13,7 +13,6 @@ import { sql } from "drizzle-orm";
 import {
   SEASON_RULES,
   compareGuilds,
-  fmtOrdinal,
   guildWeek,
   seasonPhaseAt,
   seasonScore,
@@ -24,11 +23,10 @@ import {
   type TieStep,
 } from "@extract/shared";
 import type { Db, Tx } from "../inventory/db";
-import { verifiedSql } from "./verified";
 import { lockAtOf, weekBounds, weekDateOf, weekNoOf, weekNoOfDate, type SeasonInfo, type SeasonKeys } from "./config";
 import { holdersAt, lockOf, type HolderView } from "./holders";
 import { adminVoidSql } from "./marks";
-import type { BoardDto, BoardPoolDto, BoardRowDto, SeasonGuildRowDto, SeasonMemberDto } from "./types";
+import type { BoardDto, BoardRowDto, SeasonGuildRowDto, SeasonMemberDto } from "./types";
 
 type Q = Pick<Db, "execute"> | Pick<Tx, "execute">;
 
@@ -60,8 +58,6 @@ export interface GuildWeek {
   week: string;
   /** S: counted points of the score holders (compensations included). */
   s: number;
-  /** The verified part of S. */
-  bonus: number;
   /** Raw points of the original rows (what they would have been). */
   raw: number;
   /** W = guildWeek(S). */
@@ -91,7 +87,7 @@ const bump = (m: Record<string, number>, k: string, v: number) => {
 function weekOf(m: Map<string, GuildWeek>, week: string): GuildWeek {
   let w = m.get(week);
   if (!w) {
-    w = { week, s: 0, bonus: 0, raw: 0, w: 0, donate: 0, lastAt: null, bySource: {}, notCounted: {} };
+    w = { week, s: 0, raw: 0, w: 0, donate: 0, lastAt: null, bySource: {}, notCounted: {} };
     m.set(week, w);
   }
   return w;
@@ -188,7 +184,6 @@ export async function guildCalcs(
       continue;
     }
     wk.s += points;
-    if (x.source === "verified_daily") wk.bonus += points;
     if (x.source === "donate" || x.source === "trophy") wk.donate += points;
     bump(wk.bySource, x.source, points);
     if (x.comp) bump(wk.notCounted, `rule:${x.rule ?? "?"}`, -points);
@@ -247,7 +242,6 @@ interface GuildMeta {
   foundedAt: number;
   disbanded: boolean;
   members: number;
-  verified: number;
   staff: boolean;
   /** Base level (WP-12 guild_bases; a guild without its row is L1, lib/guild/base.ts). */
   baseLevel: number;
@@ -255,14 +249,13 @@ interface GuildMeta {
   homeServerId: string | null;
 }
 
-async function guildMeta(q: Q, season: SeasonKeys, ids: readonly string[]): Promise<Map<string, GuildMeta>> {
+async function guildMeta(q: Q, ids: readonly string[]): Promise<Map<string, GuildMeta>> {
   const out = new Map<string, GuildMeta>();
   if (ids.length === 0) return out;
-  const r = await q.execute<{ id: string; tag: string; name: string; created_at: Date | string; disbanded: boolean; members: number; verified: number; staff: boolean; base_level: number | null; home_server_id: string | null }>(sql`
+  const r = await q.execute<{ id: string; tag: string; name: string; created_at: Date | string; disbanded: boolean; members: number; staff: boolean; base_level: number | null; home_server_id: string | null }>(sql`
     with staff as (select id from users where role = 'admin' union select actor_id from analytics_exclude)
     select g.id::text as id, g.tag, g.name, g.created_at, (g.disbanded_at is not null) as disbanded,
       (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
-      (select count(*)::int from guild_members m where m.guild_id = g.id and ${verifiedSql(sql`m.user_id`, season.id)}) as verified,
       exists (select 1 from guild_members m where m.guild_id = g.id and (m.user_id in (select id from staff)
         or exists (select 1 from account_links l where l.linked and ((l.user_lo = m.user_id and l.user_hi in (select id from staff))
           or (l.user_hi = m.user_id and l.user_lo in (select id from staff)))))) as staff,
@@ -276,7 +269,6 @@ async function guildMeta(q: Q, season: SeasonKeys, ids: readonly string[]): Prom
       foundedAt: new Date(x.created_at).getTime(),
       disbanded: Boolean(x.disbanded),
       members: Number(x.members),
-      verified: Number(x.verified),
       staff: Boolean(x.staff),
       baseLevel: x.base_level === null || x.base_level === undefined ? 1 : Number(x.base_level),
       homeServerId: x.home_server_id ? x.home_server_id : null,
@@ -324,7 +316,7 @@ export async function rankBoard(
   const holders = opts.holders ?? (await holdersAt(q, season, opts.at));
   const calcs = await guildCalcs(q, season, holders);
   const weekDate = opts.weekDate ?? weekDateOf(season, opts.at);
-  const meta = await guildMeta(q, season, [...calcs.keys()]);
+  const meta = await guildMeta(q, [...calcs.keys()]);
   const items: Array<{ calc: GuildCalc; meta: GuildMeta; standing: GuildStanding; week: GuildWeek | null }> = [];
   for (const c of calcs.values()) {
     const m = meta.get(c.guildId);
@@ -374,46 +366,8 @@ export async function boardTopGuildIds(q: Q, season: BoardSeason, n: number, at:
   return b.ranked.slice(0, Math.max(0, n)).map((r) => r.calc.guildId);
 }
 
-/** Prize column of the board (GS §6.1): `1st` / `2nd` / `3rd` / `4–10`, or why not. */
-export function prizeStatusLabel(i: { prizeRank: number | null; staff: boolean; disbanded: boolean; removedRule: string | null; recipients: number | null }): string | null {
-  if (i.removedRule) return `Removed: rule ${i.removedRule}`;
-  if (i.disbanded) return "Disbanded";
-  if (i.staff) return "Staff guild — no prize";
-  if (i.prizeRank === null || i.prizeRank > SEASON_RULES.TOP_PLACES) return null;
-  if (i.recipients === 0) return "No prize recipients";
-  const [from, to] = SEASON_RULES.PRIZE.COSMETIC_PLACES;
-  return i.prizeRank < from ? fmtOrdinal(i.prizeRank) : `${from}–${to}`;
-}
-
-/** Guilds removed at the review (season_results, `Removed: rule N`): guild id → rule. */
-async function removedRules(q: Q, season: SeasonKeys): Promise<Map<string, string>> {
-  const removed = await q.execute<{ guild_id: string; rule: string | null }>(sql`
-    select guild_id::text as guild_id, rule from season_results where season_id = ${season.pointsId} and status = 'removed'`);
-  return new Map(removed.rows.map((x) => [x.guild_id.toLowerCase(), x.rule ?? "?"] as const));
-}
-
 /**
- * Prize places (GS §7.2) of a ranked board: guild id → place 1, 2, … in board order, skipping staff, disbanded
- * and removed guilds; none in the preseason. `removed` — removedRules, if the caller has it.
- */
-export async function prizePlaces(q: Q, season: SeasonInfo, ranked: readonly RankedGuild[], removed?: Map<string, string>): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (season.preseason) return out;
-  const rm = removed ?? (await removedRules(q, season));
-  let n = 0;
-  for (const r of ranked) if (!r.meta.staff && !r.meta.disbanded && !rm.has(r.calc.guildId)) out.set(r.calc.guildId, ++n);
-  return out;
-}
-
-/** The guilds of the SPOILS / NFT places (1…PRIZE.POOL_BPS.length): the only ones whose holders block by Z-7. */
-export function nftPlaceGuilds(places: ReadonlyMap<string, number>): string[] {
-  return [...places].filter(([, p]) => p <= SEASON_RULES.PRIZE.POOL_BPS.length).map(([g]) => g);
-}
-
-/**
- * The public board DTO (GS §6.8). `eligible` — prize-eligible members per guild (claims.ts), computed by the
- * caller for the rows it shows (null where not computed); it gets the prize places too (Z-7 blocking). `limit`
- * rows from the top, plus the rows of `include` guilds below it (GS §6.1: the player's own row at the bottom).
+ * The public board DTO (GS §6.8). `limit` rows from the top, plus the rows of `include` guilds below it (GS §6.1: the player's own row at the bottom).
  * `board` — the same rankBoard read if the caller has it; `honor: false` skips last week's honour read.
  * `week: "prev"` in the season's first week has no week to show: `weekNo` 0 and no rows (`No guild scored last week.`),
  * never week 1's live rows under the `Last week` tab.
@@ -429,15 +383,6 @@ export async function boardDto(
     include?: readonly string[];
     honor?: boolean;
     board?: Awaited<ReturnType<typeof rankBoard>>;
-    /**
-     * The season board (scope `season`) at `at`, for a week scope's prize column: prizes are decided by the season
-     * board only (GS §6.1, §7.2), so `This week` / `Last week` print each guild's season place, never its place in
-     * the week. Read here when not given; ignored on the season scope (`board` is the season board there).
-     */
-    seasonBoard?: Awaited<ReturnType<typeof rankBoard>>;
-    eligible?: (guildIds: string[], b: Awaited<ReturnType<typeof rankBoard>>, places: Map<string, number>) => Promise<Map<string, number>>;
-    /** The header's live prize pool (views.ts reads it; the board itself never touches the chain). */
-    pool?: BoardPoolDto | null;
   },
 ): Promise<BoardDto> {
   const season = full(seasonIn);
@@ -449,7 +394,6 @@ export async function boardDto(
     scope: opts.scope,
     state: seasonState(season, opts.at),
     rosterLocked: !season.preseason && season.rosterLockAt !== null && opts.at >= season.rosterLockAt,
-    pool: opts.pool ?? null,
     updatedAt: opts.at,
   };
   // Week 1 has no last week (module doc above): an empty tab, not the current week relabelled.
@@ -460,17 +404,10 @@ export async function boardDto(
   const limit = Math.max(0, opts.limit ?? SEASON_RULES.BOARD.TOP);
   const include = new Set((opts.include ?? []).map((g) => g.toLowerCase()));
   const shown = [...b.ranked.slice(0, limit), ...b.ranked.slice(limit).filter((r) => include.has(r.calc.guildId))];
-  const removedRule = await removedRules(q, season);
-  // The prize column is the season's (GS §7.2): on a week tab the places come from the season board, not the week's
-  // order — the week's leader is not `1st` unless it leads the season (and Z-7 blocks by the season's NFT places).
-  const seasonRanked =
-    opts.scope === "season" ? b.ranked : (opts.seasonBoard ?? (await rankBoard(q, season, { at: opts.at, scope: "season", holders: b.holders }))).ranked;
-  const places = await prizePlaces(q, season, seasonRanked, removedRule);
   // GS §2.8: PvP stays provisional until its week is closed (P-12 cuts at the close; the digest row is the mark).
   const closedRows = await q.execute<{ week: string }>(sql`
     select to_char(week, 'YYYY-MM-DD') as week from season_week_digests where season_id = ${season.pointsId}`);
   const closedWeeks = new Set(closedRows.rows.map((x) => x.week));
-  const eligible = opts.eligible ? await opts.eligible(shown.map((r) => r.calc.guildId), b, places) : new Map<string, number>();
   // The trend arrow against yesterday's snapshot: the season place, or — on the This week tab — the place on the same
   // week's board (a snapshot of an earlier week compares nothing); the closed week (`prev`) has no daily movement.
   const yesterday = new Date(Math.floor(opts.at / DAY_MS) * DAY_MS - DAY_MS).toISOString().slice(0, 10);
@@ -489,8 +426,6 @@ export async function boardDto(
   });
   const rows: BoardRowDto[] = shown.map((r) => {
     const g = r.calc.guildId;
-    const rule = removedRule.get(g) ?? null;
-    const rank = places.get(g) ?? null;
     const wk = r.week;
     const seasonNot: Record<string, number> = {};
     const seasonBy: Record<string, number> = {};
@@ -507,7 +442,6 @@ export async function boardDto(
       const weeksSum = [...r.calc.weeks.values()].reduce((n, w) => n + w.w, 0);
       bump(seasonNot, "best_weeks", weeksSum - counted);
     }
-    const eligibleN = eligible.get(g);
     return {
       pos: r.pos,
       guildId: g,
@@ -519,14 +453,8 @@ export async function boardDto(
       staff: r.meta.staff,
       baseLevel: r.meta.baseLevel,
       members: r.meta.members,
-      verified: r.meta.verified,
       // GS §6.1 `Home EU-1`: WP-7's home server by its display name (worldServerName), none until the guild has one.
       homeServer: r.meta.homeServerId ? worldServerName(r.meta.homeServerId) : null,
-      prizeEligible: eligibleN ?? null,
-      prizeRank: rank !== null && rank <= SEASON_RULES.TOP_PLACES ? rank : null,
-      prizeStatus: season.preseason
-        ? null
-        : prizeStatusLabel({ prizeRank: rank, staff: r.meta.staff, disbanded: r.meta.disbanded, removedRule: rule, recipients: eligibleN ?? null }),
       counted: opts.scope === "season" ? r.calc.score : (wk?.w ?? 0),
       raw: opts.scope === "season" ? rawS : (wk?.s ?? 0),
       w: wk?.w ?? 0,
@@ -612,47 +540,6 @@ export async function topContributors(
   return out;
 }
 
-/** One guild of the review's reference top (reviewWeekTop). */
-export interface ReviewTopGuild {
-  guildId: string;
-  tag: string;
-  pos: number;
-  /** S and W of the week before any admin hold or void (P-11 / P-12 cuts applied). */
-  s: number;
-  w: number;
-  /** Counted points by source (the score mix of GS §7.4 p. 4). */
-  bySource: Record<string, number>;
-}
-
-/**
- * GS §7.4 p. 4 and §8.7 «a voided member does not give up the place»: the week's top `n` (SEASON_RULES.REVIEW_MEDIAN_TOP)
- * whose median score mix the review compares a guild with — ranked (compareGuilds over the week's W) from the journal
- * before any admin hold or void, so voiding or holding a guild neither drops it from the reference set nor lets another
- * guild in. The week close's P-11 / P-12 cuts stay (they are the rules). WP-16's review reads it for every week of the
- * season (`pre.calcs` — the before-admin calcs it already read, so the journal is read once, not once per week).
- */
-export async function reviewWeekTop(
-  q: Q,
-  seasonIn: BoardSeason,
-  weekDate: string,
-  at: number,
-  n: number = SEASON_RULES.REVIEW_MEDIAN_TOP,
-  pre?: { calcs: ReadonlyMap<string, GuildCalc> },
-): Promise<ReviewTopGuild[]> {
-  const season = full(seasonIn);
-  const calcs = pre?.calcs ?? (await guildCalcs(q, season, await holdersAt(q, season, at), null, { beforeAdmin: true }));
-  const meta = await guildMeta(q, season, [...calcs.keys()]);
-  const items: Array<{ c: GuildCalc; m: GuildMeta; wk: GuildWeek; standing: GuildStanding }> = [];
-  for (const c of calcs.values()) {
-    const wk = c.weeks.get(weekDate);
-    const m = meta.get(c.guildId);
-    if (!wk || !m || wk.w <= 0) continue;
-    items.push({ c, m, wk, standing: { guildId: c.guildId, score: wk.w, reachedAt: wk.lastAt, donatePoints: wk.donate, foundedAt: m.foundedAt } });
-  }
-  items.sort((a, b) => compareGuilds(a.standing, b.standing));
-  return items.slice(0, Math.max(0, n)).map((x, k) => ({ guildId: x.c.guildId, tag: x.m.tag, pos: k + 1, s: x.wk.s, w: x.wk.w, bySource: { ...x.wk.bySource } }));
-}
-
 // ---------------------------------------------------------------------------- the /api/season DTO (lobby, /season)
 
 /**
@@ -674,7 +561,6 @@ export async function seasonLeaderboard(
     name: r.meta.name,
     points: r.calc.score,
     members: r.meta.members,
-    verified: r.meta.verified,
     tie: r.tie,
     tieLabel: r.tie ? tieLabel(r.tie) : null,
   });
@@ -682,24 +568,22 @@ export async function seasonLeaderboard(
   const rows = live.slice(0, limit).map(toRow);
   let mine: SeasonGuildRowDto | null = null;
   if (me) {
-    const g = await q.execute<{ guild_id: string; tag: string; name: string; members: number; verified: number }>(sql`
+    const g = await q.execute<{ guild_id: string; tag: string; name: string; members: number }>(sql`
       select g.id::text as guild_id, g.tag, g.name,
-        (select count(*)::int from guild_members m where m.guild_id = g.id) as members,
-        (select count(*)::int from guild_members m where m.guild_id = g.id and ${verifiedSql(sql`m.user_id`, season.id)}) as verified
+        (select count(*)::int from guild_members m where m.guild_id = g.id) as members
       from guild_members gm join guilds g on g.id = gm.guild_id and g.disbanded_at is null where gm.user_id = ${me}::uuid`);
     const x = g.rows[0];
     if (x) {
       const r = live.find((y) => y.calc.guildId === x.guild_id.toLowerCase());
-      mine = r ? toRow(r) : { rank: null, tag: x.tag, name: x.name, points: 0, members: Number(x.members), verified: Number(x.verified), tie: null, tieLabel: null };
+      mine = r ? toRow(r) : { rank: null, tag: x.tag, name: x.name, points: 0, members: Number(x.members), tie: null, tieLabel: null };
     }
   }
   return { rows, mine };
 }
 
 /**
- * A guild's standing for its members (legacy DTO): the season score, this week's raid points, the verified
- * bonus and W, each member's contribution — their share of each counted week, Σ c × W / S (rounded down; GS
- * «Вклад участника» without the Z-1 pass filter of the prize split). Former members whose rows still count
+ * A guild's standing for its members (legacy DTO): the season score, this week's points and W, each member's
+ * contribution — their share of each counted week, Σ c × W / S (rounded down; GS «Вклад участника»). Former members whose rows still count
  * (kicked, or after the roster lock) are listed too. `given.holders` — the score holders if the caller has them.
  */
 export async function guildSeasonStanding(
@@ -709,7 +593,7 @@ export async function guildSeasonStanding(
   me: string,
   now: number,
   given?: { holders?: HolderView },
-): Promise<{ points: number; weekPoints: number; weekBonus: number; weekCounted: number; weekStart: number; weekEnd: number; members: SeasonMemberDto[]; mine: number }> {
+): Promise<{ points: number; weekPoints: number; weekCounted: number; weekStart: number; weekEnd: number; members: SeasonMemberDto[]; mine: number }> {
   const season = full(seasonIn);
   const g = guildId.toLowerCase();
   const holders = given?.holders ?? (await holdersAt(q, season, now));
@@ -717,7 +601,7 @@ export async function guildSeasonStanding(
   const weekDate = weekDateOf(season, now);
   const wk = calc?.weeks.get(weekDate) ?? null;
   const holderIds = [...(holders.score.get(g) ?? [])];
-  const m = await q.execute<{ user_id: string; nickname: string; week: string | null; c: number | null; verified: boolean; member: boolean }>(sql`
+  const m = await q.execute<{ user_id: string; nickname: string; week: string | null; c: number | null; member: boolean }>(sql`
     with people as (
       select user_id from guild_members where guild_id = ${g}::uuid
       union select unnest(${uuidArray(holderIds)}::uuid[])
@@ -728,13 +612,13 @@ export async function guildSeasonStanding(
         and ${HOLDER_KEY} = any(${uuidArray(holderIds)}::uuid[])
       group by 1, 2
     )
-    select u.id::text as user_id, u.nickname, mine.week, mine.c, ${verifiedSql(sql`u.id`, season.id)} as verified,
+    select u.id::text as user_id, u.nickname, mine.week, mine.c,
       exists (select 1 from guild_members gm where gm.user_id = u.id and gm.guild_id = ${g}::uuid) as member
     from people p join users u on u.id = p.user_id left join mine on mine.user_id = p.user_id`);
-  const per = new Map<string, { nickname: string; points: number; verified: boolean; member: boolean }>();
+  const per = new Map<string, { nickname: string; points: number; member: boolean }>();
   for (const x of m.rows) {
     const u = x.user_id.toLowerCase();
-    const cur = per.get(u) ?? { nickname: x.nickname, points: 0, verified: Boolean(x.verified), member: Boolean(x.member) };
+    const cur = per.get(u) ?? { nickname: x.nickname, points: 0, member: Boolean(x.member) };
     if (x.week && x.c !== null) {
       const w = calc?.weeks.get(x.week);
       const c = Number(x.c);
@@ -744,13 +628,12 @@ export async function guildSeasonStanding(
   }
   const self = me.toLowerCase();
   const members: SeasonMemberDto[] = [...per.entries()]
-    .map(([u, v]) => ({ nickname: v.nickname, points: v.points, verified: v.verified, member: v.member, you: u === self }))
+    .map(([u, v]) => ({ nickname: v.nickname, points: v.points, member: v.member, you: u === self }))
     .sort((a, b) => b.points - a.points || (a.nickname < b.nickname ? -1 : a.nickname > b.nickname ? 1 : 0));
   const bounds = weekBounds(season, weekNoOfDate(season, weekDate));
   return {
     points: calc?.score ?? 0,
-    weekPoints: wk ? wk.s - wk.bonus : 0,
-    weekBonus: wk?.bonus ?? 0,
+    weekPoints: wk?.s ?? 0,
     weekCounted: wk?.w ?? 0,
     weekStart: bounds.start,
     weekEnd: bounds.end,

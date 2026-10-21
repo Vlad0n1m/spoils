@@ -74,7 +74,7 @@ export function alphaRulesCopy(sol: boolean = true): AlphaRulesCopy {
         ],
       },
       earn: [
-        "The only payouts during the alpha are $SPOILS for daily tasks, through iDos Games. Items, CR and the test balance have no cash value — what you earn are exclusive rewards: Alpha Pass titles, frames, name colours and the Alpha Veteran skin that stay with you forever.",
+        "The game pays nobody during the alpha. Items, CR and the test balance have no cash value — what you earn are exclusive rewards: Alpha Pass titles, frames, name colours and the Alpha Veteran skin that stay with you forever.",
         "During the alpha the game pays nobody from its own wallet. Everything it takes in is shown on the Economy page.",
       ],
       economyLink: true,
@@ -96,7 +96,7 @@ export function alphaRulesCopy(sol: boolean = true): AlphaRulesCopy {
       ],
     },
     earn: [
-      "The only payouts during the alpha are $SPOILS for daily tasks, through iDos Games. Items and CR have no cash value — what you earn are exclusive rewards: Alpha Pass titles, frames, name colours and the Alpha Veteran skin that stay with you forever.",
+      "The game pays nobody during the alpha. Items and CR have no cash value — what you earn are exclusive rewards: Alpha Pass titles, frames, name colours and the Alpha Veteran skin that stay with you forever.",
     ],
     economyLink: false,
     wipeRemoves: "The wipe removes items (stash and gear), stacks of ammo and meds, and CR.",

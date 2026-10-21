@@ -2055,8 +2055,9 @@ export type GuildMember = typeof guildMembers.$inferSelect;
 // ---------------------------------------------------------------------------- guilds on SPOILS + seasons (migration 030)
 
 /**
- * A guild founded for SPOILS (lib/guild/create-pay.ts): the name and tag held by one payment intent
- * (reason guild_create, ref = this id). The guild is created by the grant after the payment (guild_id).
+ * A guild founded for SPOILS (14.10–21.10; since the pivot guilds cost CR and no new order is written): the name
+ * and tag held by one payment intent (reason guild_create, ref = this id). The guild is created by the grant after
+ * the payment (guild_id, lib/guild/guild.ts grantGuildCreate).
  */
 export const guildCreateOrders = pgTable(
   "guild_create_orders",

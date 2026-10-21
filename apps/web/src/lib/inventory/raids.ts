@@ -55,7 +55,6 @@ import { worldDate } from "../world/clock";
 import { enqueueMatchSettled, enqueueRareExtracts } from "../chain/queue";
 import { advanceQuestsForExit } from "../quests/quests";
 import { advancePassForExit } from "../pass/pass";
-import { enqueueSpoilsGrants } from "../idos/spoils-grants";
 import { awardSessionPoints } from "../season/award";
 import { FIRST_CROSSING, HOP, hexLayout, layoutTile, tierName, type EndTransit, type InflightHop } from "@extract/shared";
 import { postFeed, type FeedPost } from "../world/events";
@@ -596,9 +595,6 @@ export async function applyExitTx(tx: Tx, report: PlayerExitReport, now = new Da
             : {}),
         });
       }
-      // SPOILS for the tasks above (lib/idos/spoils-grants, off unless SPOILS_REWARDS_ENABLED): pending
-      // grants for linked iDos accounts, sent later with the player's live iDos ticket. Never throws.
-      if (quests.completed.length > 0) await enqueueSpoilsGrants(tx, user!.id, quests.completed, level, now);
       if (entry.loadout_id) {
         await tx
           .update(loadouts)

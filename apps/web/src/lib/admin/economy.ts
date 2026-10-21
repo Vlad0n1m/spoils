@@ -3,8 +3,6 @@ import { MARKET, PASS_TIERS, passTierOf, type TileTier } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { mintMd } from "../economy/daily";
 import { getNumberParam, mintMultParam } from "../economy/params";
-import { SOCIAL_TASKS } from "../idos/spoils-social";
-import { spoilsRewardFor } from "../idos/spoils-rules";
 import { countedActorUnless } from "./exclude";
 import { fillDays, type AdminPeriod } from "./period";
 
@@ -83,8 +81,6 @@ const num = (v: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
-const SOCIAL_BY_ID = new Map(SOCIAL_TASKS.map((t) => [t.id as string, t]));
-
 /** Reason key of a spoils_grants row: "daily:1".."daily:3" or "social:<task>". */
 export function spoilsReason(questSlot: number, grantId: string): string {
   if (questSlot > 0) return `daily:${questSlot}`;
@@ -92,16 +88,13 @@ export function spoilsReason(questSlot: number, grantId: string): string {
   return `social:${task}`;
 }
 
+/**
+ * SPOILS for tasks and the social task board were removed on 21.10 (pivot: game first): this block only reads the
+ * grants written before, with the amount each row recorded (amount_hint).
+ */
 function spoilsReasonLabel(reason: string): string {
   if (reason.startsWith("daily:")) return `Дневное задание №${reason.slice(6)}`;
-  const t = SOCIAL_BY_ID.get(reason.slice(7));
-  return t ? `Соцзадание: ${t.title}` : `Соцзадание: ${reason.slice(7)}`;
-}
-
-/** The SPOILS a grant pays (the iDos quest reward), or 0 when unknown. */
-function spoilsAmount(reason: string): number {
-  if (reason.startsWith("daily:")) return spoilsRewardFor(Number(reason.slice(6))) ?? 0;
-  return SOCIAL_BY_ID.get(reason.slice(7))?.reward ?? 0;
+  return `Соцзадание: ${reason.slice(7)}`;
 }
 
 export async function adminEconomyExtra(db: Db, p: AdminPeriod): Promise<AdminEconomyExtra> {
@@ -161,8 +154,8 @@ export async function adminEconomyExtra(db: Db, p: AdminPeriod): Promise<AdminEc
         select key, from_value, to_value, reason, at from economy_param_log
         where at >= ${since} and at <= ${now}
         order by at desc, id desc limit 20`),
-      db.execute<{ day: string; slot: number; grant_id: string; status: string }>(sql`
-        select to_char(g.day, 'YYYY-MM-DD') as day, g.quest_slot::int as slot, g.grant_id, g.status
+      db.execute<{ day: string; slot: number; grant_id: string; status: string; amount: number | null }>(sql`
+        select to_char(g.day, 'YYYY-MM-DD') as day, g.quest_slot::int as slot, g.grant_id, g.status, g.amount_hint as amount
         from spoils_grants g
         where g.day >= ${sinceDay}::date and g.day <= ${lastDay}::date and ${ex(sql`g.user_id`)}`),
       db.execute<{ n: number }>(sql`
@@ -220,7 +213,7 @@ export async function adminEconomyExtra(db: Db, p: AdminPeriod): Promise<AdminEc
   const amountDays: Array<{ day: string; v: number }> = [];
   for (const g of grants.rows) {
     const reason = spoilsReason(num(g.slot), g.grant_id);
-    const amount = spoilsAmount(reason);
+    const amount = num(g.amount);
     const x = reasons.get(reason) ?? { n: 0, spoils: 0 };
     x.n += 1;
     x.spoils += amount;
@@ -287,7 +280,7 @@ export async function adminEconomyExtra(db: Db, p: AdminPeriod): Promise<AdminEc
       players: num(grantPlayers.rows[0]?.n),
       titleDaily: num(titleDays.rows[0]?.n),
       titleSocial: num(socialDays.rows[0]?.n),
-      social: social.rows.map((r) => ({ task: r.task, title: SOCIAL_BY_ID.get(r.task)?.title ?? r.task, started: num(r.started), done: num(r.done) })),
+      social: social.rows.map((r) => ({ task: r.task, title: r.task, started: num(r.started), done: num(r.done) })),
     },
     pass: {
       apByDay: fillDays(p.dayKeys, ap.rows.map((r) => ({ day: r.day, v: num(r.ap) }))),

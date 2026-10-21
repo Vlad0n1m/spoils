@@ -8,12 +8,11 @@
  * 1 000 SPOILS, never below one step — so the same intent can be paid from a wallet or from the iDos
  * balance (whose offers are 1 000 and 100 000 SPOILS).
  *
- * Splits. Every SPOILS spend is divided by basis points (10 000 = 100 %). The default is Vlad's rule
- * of 13.10: 50 % to the owner wallet, 50 % to the season prize pool. A split can also name any wallet
- * (a P2P seller): p2pSplits gives the seller the price minus the market fee, and the fee itself goes
- * 50 / 50 to the owner and the pool. Amounts are floor(total × bps / 10 000); the rounding remainder
- * (a few base units at most) goes to the owner split, else to the first one, so the parts always sum
- * to the total exactly.
+ * Splits. Every SPOILS spend is divided by basis points (10 000 = 100 %). The default (pivot 21.10: no
+ * season prize pool) is 100 % to the owner wallet. A split can also name any wallet (a P2P seller):
+ * p2pSplits gives the seller the price minus the market fee, and the fee goes to the owner. Amounts are
+ * floor(total × bps / 10 000); the rounding remainder (a few base units at most) goes to the owner
+ * split, else to the first one, so the parts always sum to the total exactly.
  */
 
 import { MARKET } from "@extract/shared";
@@ -29,38 +28,38 @@ export const BPS_TOTAL = 10_000;
 /** A transaction holds two instructions per split plus the memo: keep it far below the size limit. */
 export const MAX_SPLITS = 4;
 /**
- * P2P market fee (docs/SPOILS_ECONOMY_V2.md «Цифры»: 5 %, itself 50/50 owner / pool): the rules book's
+ * P2P market fee (docs/SPOILS_ECONOMY_V2.md «Цифры»: 5 %, to the owner): the rules book's
  * ITEM_SINKS.MARKET_FEE (loot v2, WP-3: one number, MARKET.FEE_BPS reads it).
  */
 export const P2P_FEE_BPS: number = MARKET.FEE_BPS;
 
-/** Who receives a split: the owner wallet, the season pool wallet (both from env), or a named wallet. */
-export type SplitTo = "owner" | "pool" | { wallet: string; role?: string };
+/** Who receives a split: the owner wallet (from env) or a named wallet (a P2P seller). */
+export type SplitTo = "owner" | { wallet: string; role?: string };
 
 export interface SplitSpec {
   to: SplitTo;
   bps: number;
 }
 
-export const DEFAULT_SPLITS: readonly SplitSpec[] = [
-  { to: "owner", bps: 5_000 },
-  { to: "pool", bps: 5_000 },
-];
+/** Everything to the owner wallet (pivot 21.10: the 50 % season pool share is gone). */
+export const DEFAULT_SPLITS: readonly SplitSpec[] = [{ to: "owner", bps: BPS_TOTAL }];
 
-/** Buyer → seller (price − fee) + the fee 50/50 to owner and pool. */
+/** Buyer → seller (price − fee) + the fee to the owner. */
 export function p2pSplits(sellerWallet: string, feeBps: number = P2P_FEE_BPS): SplitSpec[] {
-  const owner = Math.floor(feeBps / 2);
   return [
     { to: { wallet: sellerWallet, role: "seller" }, bps: BPS_TOTAL - feeBps },
-    { to: "owner", bps: owner },
-    { to: "pool", bps: feeBps - owner },
+    { to: "owner", bps: feeBps },
   ];
 }
 
+/**
+ * The kind of a stored split. `pool` exists only on intents created before 21.10 (the season pool share):
+ * such a split is still paid to the wallet fixed at creation and recorded like any other.
+ */
 export type SplitKind = "owner" | "pool" | "recipient";
 
 export function splitKind(to: SplitTo): SplitKind {
-  return to === "owner" || to === "pool" ? to : "recipient";
+  return to === "owner" ? "owner" : "recipient";
 }
 
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -79,7 +78,7 @@ export function validateSplits(specs: readonly SplitSpec[]): string | null {
     sum += s.bps;
     const key = typeof s.to === "string" ? s.to : s.to?.wallet;
     if (typeof s.to !== "string" && !isBase58Address(s.to?.wallet)) return "a recipient wallet is not a Solana address";
-    if (typeof s.to === "string" && s.to !== "owner" && s.to !== "pool") return "unknown split target";
+    if (typeof s.to === "string" && s.to !== "owner") return "unknown split target";
     if (seen.has(key!)) return "the same receiver twice";
     seen.add(key!);
   }
@@ -137,7 +136,7 @@ export function payMemo(intentId: string): string {
   return `${PAY_MEMO_PREFIX}${intentId}`;
 }
 
-/** Reasons are short machine names chosen by the calling feature ("guild_create", "season_pass", "shop:<id>", "p2p"). */
+/** Reasons are short machine names chosen by the calling feature ("store", "p2p", "guild_design"). */
 export const REASON_RE = /^[a-z][a-z0-9_:.-]{1,47}$/;
 /** refId: the caller's unique key of the thing being bought (one intent per (reason, refId)). */
 export const REF_ID_RE = /^[A-Za-z0-9_:.-]{1,96}$/;

@@ -4,7 +4,6 @@ import { BREAK_CHANCE_ON_DEATH, MATCH, PARTY, RARITY_NAMES, WORLD, type WeaponId
 import { VisitBeacon } from "@/components/analytics/visit-beacon";
 import { PlayAnywhere, PlayAnywhereHint } from "@/components/play-anywhere";
 import { Reveal } from "@/components/reveal";
-import { Medal, SeasonBadge, SeasonHeroBar, SeasonTeaser } from "@/components/season/season-landing";
 import { Trailer } from "@/components/trailer";
 import { ALPHA_SHORT, alphaWipeText } from "@/content/alpha";
 import { BRAND } from "@/lib/brand";
@@ -49,7 +48,7 @@ function LandingNav() {
       <nav className="flex items-center gap-2 md:gap-3">
         <span className="hidden md:inline-flex">
           <Link href="/season" className="toon-btn-ghost min-h-11 px-4 text-sm tracking-wide md:text-base">
-            <span className="optical-center">Season 1</span>
+            <span className="optical-center">Guilds</span>
           </Link>
         </span>
         {/* Wrapped: .toon-btn-ghost sets its own display and would beat a `hidden` on the link itself. */}
@@ -125,7 +124,6 @@ function Hero() {
 
       <div className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 pb-10 pt-24 text-center short:pb-6 short:pt-16">
         <Reveal delay={0}>
-          <SeasonBadge />
           <h1
             className="toon-text text-[clamp(4rem,15vw,11rem)] leading-none short:text-[4.5rem] tracking-wide text-zooa-lime"
             style={{ textShadow: "0 10px 0 #000" }}
@@ -170,7 +168,6 @@ function Hero() {
             className="absolute left-[12%] top-[0%] hidden h-24 w-36 rotate-12 animate-float-sm motion-reduce:animate-none sm:block md:left-[18%]"
             style={{ animationDelay: "300ms" }}
           />
-          <Medal kind="gold" className="season-float-b absolute right-[26%] top-[30%] hidden h-28 w-28 md:block" />
           <Sprite
             name="medkit"
             className="absolute bottom-[4%] left-[22%] hidden h-16 w-16 animate-float-sm motion-reduce:animate-none sm:block"
@@ -186,15 +183,11 @@ function Hero() {
             >
               <span className="optical-center">Play</span>
             </Link>
-            <Link href="/season" className="toon-btn-ghost min-h-20 px-6 text-2xl tracking-wide md:min-h-24 md:px-8 md:text-3xl short:min-h-16">
-              <span className="optical-center">Season 1 →</span>
-            </Link>
           </div>
           <PlayAnywhereHint />
           <p className="font-body text-sm font-semibold text-white/80">Alpha test · free to play · no wallet needed · real players only</p>
         </Reveal>
       </div>
-      <SeasonHeroBar />
     </section>
   );
 }
@@ -312,10 +305,10 @@ function ComingSoon() {
           A real item economy
         </h2>
         <p className="font-body mt-6 max-w-[56ch] text-base font-semibold leading-relaxed text-black/75 md:text-lg">
-          Your own stash, a player-to-player marketplace and items with real value, powered by iDos. Playing is free, and there are no real-money payouts during the alpha: every valuable you find was once lost by another raider.
+          Your own stash and a player-to-player market: sell your finds for CR, or for SPOILS wallet to wallet. Playing is free: every valuable you find was once lost by another raider.
         </p>
         <p className="font-body mt-5 max-w-[56ch] rounded-2xl border-[3px] border-black bg-black px-4 py-3 text-sm font-bold leading-relaxed text-[#ffd447] md:text-base">
-          $SPOILS rewards are live: daily tasks pay 100, 200 and 500 SPOILS to accounts linked to iDos Games. Gear up: loot, build your kit, level up.
+          Build a guild for 5,000 CR, climb the guild leaderboard and grow your base. Gear up: loot, build your kit, level up.
         </p>
       </Reveal>
     </section>
@@ -508,7 +501,6 @@ export default function Home() {
     <div className="min-h-screen bg-[#0a100c] text-white">
       <VisitBeacon step="landing_view" trackPlay />
       <Hero />
-      <SeasonTeaser />
       <PlayAnywhere />
       <Marquee />
       <TrailerSection />

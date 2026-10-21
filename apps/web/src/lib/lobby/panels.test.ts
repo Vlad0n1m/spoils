@@ -95,16 +95,17 @@ describe("hotkeys", () => {
 });
 
 describe("Shop tabs (economy v2: SPOILS store + player market), one build everywhere", () => {
-  it("Shop is Store, Market, Traders and SPOILS; market links stay on Market", () => {
-    assert.deepEqual(PANEL_TABS.shop, ["store", "market", "traders", "spoils"]);
+  it("Shop is Store, Market and Traders (pivot 21.10: no Buy SPOILS tab); market links stay on Market", () => {
+    assert.deepEqual(PANEL_TABS.shop, ["store", "market", "traders"]);
     assert.deepEqual(normalizePanel("shop", "market"), { panel: "shop", tab: "market", period: null });
-    assert.deepEqual(normalizePanel("shop", "spoils"), { panel: "shop", tab: "spoils", period: null });
+    // An old Shop · SPOILS link opens the Store.
+    assert.deepEqual(normalizePanel("shop", "spoils"), { panel: "shop", tab: "store", period: null });
     assert.deepEqual(normalizePanel("shop", null), { panel: "shop", tab: "store", period: null });
   });
 
   it("the tabs show everywhere (iDos: Store from the iDos balance; spoils.gg / Android: from the wallet)", () => {
-    assert.deepEqual(visibleTabs(PANEL_TABS.shop, false), ["store", "market", "traders", "spoils"]);
-    assert.deepEqual(visibleTabs(PANEL_TABS.shop, true), ["store", "market", "traders", "spoils"]);
+    assert.deepEqual(visibleTabs(PANEL_TABS.shop, false), ["store", "market", "traders"]);
+    assert.deepEqual(visibleTabs(PANEL_TABS.shop, true), ["store", "market", "traders"]);
     assert.deepEqual(visibleTabs(PANEL_TABS.inventory, false), PANEL_TABS.inventory);
   });
 });

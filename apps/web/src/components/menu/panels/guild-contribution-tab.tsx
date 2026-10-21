@@ -6,15 +6,13 @@ import { weekCountedLabel } from "@extract/shared";
 import { api } from "@/components/lobby/use-lobby";
 import type { BoardMeDto } from "@/lib/season/types";
 import { Paged } from "@/components/paged";
-import { VerifiedBadge } from "../verified-badge";
-import { journalDetail, journalReason, prizeMissingLine, sourceLabel } from "@/components/season/board-text";
+import { journalDetail, journalReason, sourceLabel } from "@/components/season/board-text";
 import { useVisiblePoll } from "@/components/season/use-visible-poll";
 
 /**
  * Guild · Contribution (GS §6.3, §9.5; WP-15): where the player's season points come from and what they are worth.
- * - `You`: the weekly account limit (P-11, weeklyAccountLimitLabel), the share of the guild prize if the season ended
- *   now (prizeShareLabel — a percent, never an amount), the prize checklist (prizeEligible → prizeCheckLabel) and one
- *   line on what is missing;
+ * - `You`: the weekly account limit (P-11, weeklyAccountLimitLabel) and the season points counted (no prizes, no
+ *   prize checklist since the 21.10 pivot);
  * - this week by source, raw and counted, and the guild's week (weekCountedLabel);
  * - the journal: the latest rows, each with its zero reason (`Weekly account limit`, `Victim already counted today`,
  *   `Removed: rule P-12`, `Under review` — the answer to «where do my 118 come from», GS §9.5) and what it comes from:
@@ -52,7 +50,6 @@ export function GuildContributionTab({ onSeason }: { onSeason: () => void }) {
 
   const g = me.guild;
   const used = Math.min(100, Math.round((me.account.weekCounted / Math.max(1, me.account.weekLimit)) * 100));
-  const missing = g ? prizeMissingLine({ eligible: g.eligible, spoils: g.spoils, checks: g.checks, labels: g.checkLabels }) : null;
   const weekRaw = me.week.bySource.reduce((s, x) => s + x.raw, 0);
   const weekCounted = me.week.bySource.reduce((s, x) => s + x.counted, 0);
   const members = g?.members ?? [];
@@ -71,28 +68,11 @@ export function GuildContributionTab({ onSeason }: { onSeason: () => void }) {
         </div>
         <p className="font-body text-sm text-white/80">
           Season points counted: <b className="tabular-nums text-white">{n(me.seasonCounted)}</b>
-          {g && !me.season.preseason && (
-            <>
-              {" "}
-              · prize contribution <b className="tabular-nums text-white">{n(Math.floor(g.contributionMilli / 1000))}</b>
-            </>
-          )}
         </p>
-        {g && !me.season.preseason && <p className="font-body text-sm font-bold text-amber-300">{g.shareLabel}</p>}
-        {g && g.checkLabels.length > 0 && (
-          <ul className="font-body flex flex-wrap gap-x-3 gap-y-1 text-sm" aria-label="Prize checklist">
-            {g.checkLabels.map((l, k) => (
-              <li key={g.checks[k]?.key ?? k} className={g.checks[k]?.ok ? "text-zooa-lime" : "text-rose-300"}>
-                {l}
-              </li>
-            ))}
-          </ul>
-        )}
-        {missing && <p className="font-body text-xs text-white/70">{missing}</p>}
-        {me.season.preseason && <p className="font-body text-xs text-white/65">Preseason points do not carry over: prizes start with the season.</p>}
-        {!g && <p className="font-body text-xs text-white/65">Points count for a guild only. Join or found one to take part in the season.</p>}
+        {me.season.preseason && <p className="font-body text-xs text-white/65">Preseason points do not carry over into the season.</p>}
+        {!g && <p className="font-body text-xs text-white/65">Points count for a guild only. Join or found one to climb the guild leaderboard.</p>}
         <button type="button" onClick={onSeason} className="font-body self-start text-sm text-sky-300 underline underline-offset-4">
-          Season pass and the guild standing
+          The guild standing
         </button>
       </section>
 
@@ -182,7 +162,6 @@ export function GuildContributionTab({ onSeason }: { onSeason: () => void }) {
                   {m.nickname}
                   {!m.member && " (left)"}
                 </span>
-                {m.verified && <VerifiedBadge />}
                 <span className="tabular-nums text-white/85">{n(m.points)}</span>
               </li>
             ))}

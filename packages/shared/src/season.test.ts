@@ -11,15 +11,15 @@ test("season: weeks turn on Monday 00:00 UTC (the preseason s0 starts on a Monda
   assert.equal(seasonDay(Date.UTC(2026, 9, 14, 23, 59)), "2026-10-14");
 });
 
-test("season: the pass price is Vlad's number; the board size is the rules book's", () => {
-  assert.equal(SEASON.PASS_USD_CENTS, 500);
+test("season (pivot 21.10): no season pass; the board size is the rules book's", () => {
+  assert.ok(!("PASS_USD_CENTS" in SEASON), "the season pass is gone");
   assert.equal(SEASON.LEADERBOARD_SIZE, SEASON_RULES.BOARD.TOP);
 });
 
 test("season: the preseason note is GS §1's text, built by the rules book", () => {
   assert.equal(
     PRESEASON_NOTE,
-    "Preseason — points reset when the hex world launches; Season 1 runs 100 days from launch. Your pass stays valid for Season 1.",
+    "Preseason — points reset when the hex world launches; Season 1 runs 100 days from launch.",
   );
   assert.equal(PRESEASON_NOTE, preseasonBannerLabel("Season 1"));
 });

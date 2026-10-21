@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { prizeSplitLabel, prizeTopLabel } from "@extract/shared";
 import { TopBar } from "@/components/top-bar";
 import { db } from "@/db/client";
 import { BRAND } from "@/lib/brand";
@@ -12,21 +11,19 @@ import { SeasonLive } from "./season-live";
 import { EconomyChanges } from "@/components/season/economy-changes";
 import { SeasonJournals } from "@/components/season/season-journals";
 import { economyChanges, emptyEconomyChanges, type EconomyChangesDto } from "@/lib/economy/changes";
-import { SeasonResultsLink } from "@/components/season/results-link";
-import { endedSeasons } from "@/lib/season/final";
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
   const s = await seasonNow(db).catch(() => currentSeason());
-  const title = `${s.name} — ${BRAND.name} guild season`;
-  const description = `Guilds race ${s.name} in ${BRAND.name}. The ${prizeTopLabel("guilds").toLowerCase()} split a live SPOILS prize pool ${prizeSplitLabel()}, and every eligible verified member of those guilds gets a gold, silver or bronze Founders NFT.`;
+  const title = `Guild leaderboard — ${BRAND.name}`;
+  const description = `Which guild leads ${s.name} of ${BRAND.name}: guilds score points for extracts, boss kills, raids on rival guilds and resource events. Found a guild, raid together and climb the board.`;
   return {
     title,
     description,
     alternates: { canonical: "/season" },
-    openGraph: { title, description, images: [{ url: "/season/medal-gold.jpg", width: 720, height: 720, alt: "Founders gold medal" }] },
-    twitter: { card: "summary_large_image", title, description },
+    openGraph: { title, description },
+    twitter: { card: "summary", title, description },
   };
 }
 
@@ -38,7 +35,7 @@ async function load(now: number): Promise<{ data: SeasonPublicDto; season: Seaso
     console.error("[season] page failed", e);
     const s = await seasonNow(db, now).catch(() => currentSeason());
     return {
-      data: { serverTime: now, season: seasonInfoDto(s, now), pool: { total: "0", usdPerSpoils: null, wallet: null }, leaderboard: [], mine: null, rules: seasonRulesDto(s) },
+      data: { serverTime: now, season: seasonInfoDto(s, now), leaderboard: [], mine: null, rules: seasonRulesDto(s) },
       season: null,
     };
   }
@@ -63,28 +60,17 @@ async function loadEconomy(): Promise<EconomyChangesDto> {
   }
 }
 
-/** The latest ended season with published results (GS §7.5, WP-16: the link to /season/results); null — none yet. */
-async function loadResults(now: number): Promise<{ id: string; name: string; state: "provisional" | "final" } | null> {
-  try {
-    const x = (await endedSeasons(db, now)).filter((e) => e.state !== "none").at(-1);
-    return x ? { id: x.season.pointsId, name: x.season.name, state: x.state as "provisional" | "final" } : null;
-  } catch (e) {
-    console.error("[season] results link failed", e);
-    return null;
-  }
-}
-
 /**
- * Public season page /season (GS §6, docs/GUILDS.md «Сезон», docs/SPOILS_ECONOMY_V2.md «Призы сезона»): a full-bleed
- * hero over the gameplay loop with the countdown, the live prize pool (with its public wallet and the dev seed), the
- * What-if calculator, the podium with the Founders medals, how a season works, the guild board v1 (Season | This week
- * | Last week, the prize column, a tap opens what counted — GS §6.1), the daily standings (§6.6) and the public
- * journals: week digests, the rules changelog, the world's open level and the events per server, the economy steps
- * (HW §10.15). Server-rendered for sharing and search; season-live.tsx refreshes it. No <form>.
+ * Public guild leaderboard /season (GS §6, docs/GUILDS.md «Сезон»). Pivot 21.10 (knowledge «Решения Влада»): a plain
+ * leaderboard — no prize pool, no pass, no NFTs, no token talk. The hero names the season and its countdown, then the
+ * guild board v1 (Season | This week | Last week, a tap opens what counted — GS §6.1), how guilds score, the daily
+ * standings (§6.6) and the public journals: week digests, the rules changelog, the world's open level and the events
+ * per server, the economy steps (HW §10.15). Server-rendered for sharing and search; season-live.tsx refreshes it.
+ * The old /season/rules and /season/results redirect here (next.config.mjs). No <form>.
  */
 export default async function SeasonPage() {
   const now = Date.now();
-  const [{ data, season }, economy, results] = await Promise.all([load(now), loadEconomy(), loadResults(now)]);
+  const [{ data, season }, economy] = await Promise.all([load(now), loadEconomy()]);
   const [board, digests, rules, changelog] = season
     ? await Promise.all([
         soft<BoardDto>("board", () => publicBoard(db, { scope: "season", week: "current", now, season })),
@@ -96,7 +82,6 @@ export default async function SeasonPage() {
   return (
     <div className="min-h-[100dvh] overflow-x-clip bg-[#0b0f14] text-white">
       <TopBar />
-      <SeasonResultsLink results={results} />
       <SeasonLive
         initial={data}
         board={board}

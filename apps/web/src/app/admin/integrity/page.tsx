@@ -1,7 +1,7 @@
 import { INTEGRITY } from "@extract/shared";
 import { db } from "@/db/client";
 import { requireAdminPage } from "@/lib/admin/server";
-import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks, payoutsView } from "@/lib/integrity/admin";
+import { crowdedFunders, findGuild, guildDossier, integrityOverview, listLinks } from "@/lib/integrity/admin";
 import { auditSeasonRead, isIntegrityWriter } from "@/lib/integrity/audit";
 import { listFlags, type FlagDto } from "@/lib/integrity/flags";
 import { listSanctions } from "@/lib/integrity/sanctions";
@@ -18,7 +18,6 @@ const TABS = [
   ["links", "Связи"],
   ["dossier", "Досье гильдии"],
   ["sanctions", "Санкции и апелляции"],
-  ["payouts", "Выплаты"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -29,14 +28,10 @@ const STATUS_CLS: Record<string, string> = {
 };
 
 const short = (id: string) => (id.length > 12 ? `${id.slice(0, 8)}…` : id);
-const base = (s: string) => {
-  const n = BigInt(s || "0");
-  return (n / 1_000_000n).toLocaleString("en-US");
-};
 
 /**
  * /admin/integrity (GS §8.6, WP-13): flags of the nightly detectors, the account graph, guild dossiers,
- * sanctions and appeals, payout holds and the quest-SPOILS share of the pool. Every admin reads; only the
+ * sanctions and appeals (the Payouts tab went with the season prizes, 21.10). Every admin reads; only the
  * accounts in INTEGRITY_WRITERS write (resolve, sanction, appeal, session reset, run), each write an
  * admin_audit row. A dossier opened while a season runs is journaled too.
  */
@@ -83,7 +78,6 @@ export default async function AdminIntegrityPage({ searchParams }: { searchParam
       {tab === "links" ? <LinksTab user={one("user")} writer={writer} /> : null}
       {tab === "dossier" ? <DossierTab guild={one("guild")} adminId={admin.id} adminNick={admin.nickname} /> : null}
       {tab === "sanctions" ? <SanctionsTab filter={one("filter") || "live"} writer={writer} /> : null}
-      {tab === "payouts" ? <PayoutsTab /> : null}
     </div>
   );
 }
@@ -384,25 +378,6 @@ async function SanctionsTab({ filter, writer }: { filter: string; writer: boolea
           </ul>
         )}
       </Panel>
-    </div>
-  );
-}
-
-async function PayoutsTab() {
-  const season = await seasonNow(db);
-  const p = await payoutsView(db, season);
-  return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Tile label="Фонд через iDos" value={base(p.faucet.poolFromIdos)} sub={`сезон ${season.id}, SPOILS`} />
-        <Tile label="Не попало в фонд" value={base(p.faucet.poolSkipped)} sub="доля трат квестовыми SPOILS" />
-        <Tile label="Квестовых SPOILS получено" value={base(p.faucet.received)} sub={`у ${p.faucet.accounts} аккаунтов с тратами`} />
-        <Tile label="Адрес выплаты" value={`${p.destinations.sol + p.destinations.idos}`} sub={`кошелёк ${p.destinations.sol} · iDos ${p.destinations.idos}`} />
-      </div>
-      <Panel title={`Удержано до проверки (Z-6): ${p.held.length}`} aside="адрес выплаты задан или сменён после T−14">
-        {p.held.length === 0 ? <p className="text-sm text-white/55">Нет.</p> : <ul className="space-y-3">{p.held.map((f) => <FlagRow key={f.id} f={f} writer={false} />)}</ul>}
-      </Panel>
-      <p className="text-xs text-white/45">Манифест и сами выплаты — в WP-16.</p>
     </div>
   );
 }

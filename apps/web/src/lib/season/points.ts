@@ -25,7 +25,6 @@ import {
   pvpVictimStakeMin,
   rowCap,
   sumPoints,
-  verifiedDaily,
   deepestTier,
   type PointSource,
   type PointsResult,
@@ -181,25 +180,3 @@ export function pvpRow(s: SessionSummary, kill: SessionKill, k: KillContext, p1:
   });
 }
 
-/** P-8: the verified daily bonus row (counted ref `<season>:<day>:<user>`; a zero row keeps the entry in its ref). */
-export function verifiedRow(
-  s: SessionSummary,
-  i: { passAtEntry: boolean; tenureMsAtEntry: number; guildVerifiedToday: number; ref: string },
-  p1: P1Verdict,
-): PointRowDraft {
-  const r = verifiedDaily({
-    session8m: s.onMapMs >= SEASON_RULES.MIN_SESSION_MS,
-    passAtEntry: i.passAtEntry,
-    tenureMsAtEntry: i.tenureMsAtEntry,
-    guildVerifiedToday: i.guildVerifiedToday,
-  });
-  const row = withP1(r, p1);
-  return capRow({
-    source: "verified_daily",
-    ref: row.points > 0 ? i.ref : `${i.ref}:${s.entryId.toLowerCase()}`,
-    ...row,
-    tier: null,
-    legNo: null,
-    at: s.exitAt,
-  });
-}

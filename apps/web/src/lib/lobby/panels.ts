@@ -4,8 +4,8 @@
  * it, the tests cover it. Old links keep working: `?tab=raid|loadout|stash|market` map to none /
  * Inventory·Loadout (the Stash tab is gone) / Shop·Market. Friends (friends, requests, party) and Guild
  * (guild, base, chat, manage, season; docs/GUILDS.md) have panels; Guild · Base is the guild base (WP-12,
- * GUILD_SEASON_RULES.md §6.4); Guild · Season is the season pass and
- * the guild's season points (/season is the public page). `/play?guild=<TAG>` (the /g/<TAG> invite page's
+ * GUILD_SEASON_RULES.md §6.4); Guild · Season is the guild's season points and place (/season is the public
+ * guild leaderboard; no prizes since the 21.10 pivot). `/play?guild=<TAG>` (the /g/<TAG> invite page's
  * Join / Request) opens the Guild panel, which shows that guild. World (map, servers; WP-9, HW §12.2) is
  * the hex world map: anyone may open it, only the drop choice is limited.
  */
@@ -29,19 +29,12 @@ export type PanelTabs = Readonly<Record<LobbyPanel, readonly string[]>>;
 
 /**
  * Tabs of each panel. Shop · Store is the SPOILS store (lib/store; economy v2), Shop · Market the player
- * market in SPOILS (lib/p2p). Shop · SPOILS is "Buy SPOILS" (linked wallet balance + SOL → SPOILS via
- * Jupiter, components/lobby/buy-spoils.tsx) on spoils.gg and Android, the iDos wallet link inside iDos.
- * Loot v2 (WP-3) removed the legacy switch and its CR market / iDos crate shop tabs.
+ * market (lots for CR or SPOILS, lib/p2p). The Buy SPOILS tab (SOL → SPOILS swap) went with the 21.10 pivot:
+ * an old `tab=spoils` link opens the Store. Loot v2 (WP-3) removed the CR market / iDos crate shop tabs.
  */
-export const PANEL_TABS: PanelTabs = {
-  ...MAIN_PANEL_TABS,
-  shop: ["store", "market", "traders", "spoils"],
-};
+export const PANEL_TABS: PanelTabs = MAIN_PANEL_TABS;
 
-/**
- * The tabs a player sees. Since the SPOILS payment rails (13.10) the SPOILS tab shows everywhere; the
- * panel itself picks the iDos shop or Buy SPOILS. `idosClient` is kept for callers and future splits.
- */
+/** The tabs a player sees (the same everywhere). `idosClient` is kept for callers and future splits. */
 export function visibleTabs(tabs: readonly string[], _idosClient: boolean): readonly string[] {
   return tabs;
 }
@@ -70,7 +63,6 @@ export const TAB_LABEL: Readonly<Record<string, string>> = {
   store: "Store",
   market: "Market",
   traders: "Traders",
-  spoils: "SPOILS",
   howto: "How to play",
   rules: "Rules",
   controls: "Controls",

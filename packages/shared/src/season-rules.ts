@@ -1196,7 +1196,7 @@ export function reviewChecksFor(place: number): ReviewCheckKey[] {
  * `season` — the season's name from the `seasons` row.
  */
 export function preseasonBannerLabel(season: string): string {
-  return `Preseason — points reset when the hex world launches; ${season} runs ${SEASON_RULES.LENGTH_DAYS} days from launch. Your pass stays valid for ${season}.`;
+  return `Preseason — points reset when the hex world launches; ${season} runs ${SEASON_RULES.LENGTH_DAYS} days from launch.`;
 }
 
 /** Board header prize split (GS §6.1) from PRIZE.POOL_BPS: "Prize: 1st 50% · 2nd 30% · 3rd 20%". */

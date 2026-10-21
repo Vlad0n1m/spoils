@@ -7,10 +7,10 @@ export const GUILD = {
   /** Members of one guild, leader included. */
   MAX_MEMBERS: 20,
   /**
-   * Price of founding a guild in US cents, paid in SPOILS at the live rate (docs/SPOILS_ECONOMY_V2.md
-   * «Цифры»: $10; 50 % owner / 50 % season prize pool). Replaced the 5 000 CR price on 14.10.
+   * Price of founding a guild in CR, debited once through the CR ledger (reason `guild_create`). Vlad's pivot
+   * of 21.10 brought back the 5 000 CR price of layer 1 (the $10-in-SPOILS founding of 14.10 is gone).
    */
-  CREATE_USD_CENTS: 1_000,
+  CREATE_CR: 5_000,
   NAME_MIN: 3,
   NAME_MAX: 24,
   TAG_MIN: 2,

@@ -6,7 +6,6 @@ import { db } from "@/db/client";
 import { publicGuild } from "@/lib/guild/guild";
 import type { GuildPublicDto } from "@/lib/guild/types";
 import { BRAND } from "@/lib/brand";
-import { VerifiedBadge } from "@/components/menu/verified-badge";
 import { GuildEmblem, GuildStrip, GuildTag } from "@/components/menu/guild-look";
 
 export const dynamic = "force-dynamic";
@@ -44,9 +43,8 @@ export async function generateMetadata({ params }: { params: Promise<{ tag: stri
 /**
  * Public guild invite page /g/<TAG> (docs/GUILDS.md "Ссылка-приглашение", for Telegram / Discord /
  * X): name, tag, the base level (GS §4.1: the base is the guild's status here), what the guild wears (B-7:
- * tag colour and frame, emblem, flag, banner), main and recruit seats (M-1, M-2), verified = season pass
- * holders, description, the roster with
- * verified checks; Join / Request leads to /play?guild=<TAG>, which opens
+ * tag colour and frame, emblem, flag, banner), main and recruit seats (M-1, M-2), description, the roster;
+ * Join / Request leads to /play?guild=<TAG>, which opens
  * the lobby's Guild panel on this guild (sign-in / register first when needed). Server-rendered.
  */
 export default async function GuildPage({ params }: { params: Promise<{ tag: string }> }) {
@@ -94,10 +92,6 @@ export default async function GuildPage({ params }: { params: Promise<{ tag: str
                 <dt className="text-xs leading-normal text-white/60">Joining</dt>
                 <dd className="mt-1 text-xl font-bold leading-tight">{MODE[g.joinMode].label}</dd>
               </div>
-              <div className="rounded-xl bg-white/[0.05] p-3">
-                <dt className="text-xs leading-normal text-white/60">Verified</dt>
-                <dd className="mt-1 text-xl font-bold leading-tight tabular-nums">{g.verified}</dd>
-              </div>
               {g.leader && (
                 <div className="rounded-xl bg-white/[0.05] p-3">
                   <dt className="text-xs leading-normal text-white/60">Leader</dt>
@@ -115,7 +109,6 @@ export default async function GuildPage({ params }: { params: Promise<{ tag: str
                   {g.roster.map((m) => (
                     <li key={m.nickname} className="flex items-center gap-2 rounded-lg bg-white/[0.04] px-3 py-1.5 text-sm">
                       <span className="min-w-0 truncate">{m.nickname}</span>
-                      {m.verified && <VerifiedBadge />}
                       <span className="ml-auto shrink-0 text-xs text-white/55">
                         {m.role === "member" ? `${m.recruit ? "Recruit · " : ""}Lv ${m.level}` : `${m.role === "leader" ? "Leader" : "Officer"} · Lv ${m.level}`}
                       </span>
@@ -123,7 +116,7 @@ export default async function GuildPage({ params }: { params: Promise<{ tag: str
                   ))}
                 </ul>
                 <p className="mt-2 text-xs text-white/55">
-                  <VerifiedBadge className="mr-1 align-middle" /> verified: has the season pass. <Link href="/season" className="text-sky-300 underline">Season leaderboard</Link>
+                  <Link href="/season" className="text-sky-300 underline">Guild leaderboard</Link>
                 </p>
               </section>
             )}

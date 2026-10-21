@@ -54,8 +54,6 @@ import { PlayAgain } from "./play-again";
 import { RejoinBanner } from "./rejoin-banner";
 import { ReauthHost } from "@/components/account/reauth";
 import { SanctionNotice } from "@/components/account/sanction-notice";
-import { PrizeNotice } from "@/components/season/prize-notice";
-import { PayoutChangeNotice } from "@/components/account/payout-notice";
 import { ChatDock } from "./chat-dock";
 import { PassProvider, usePass } from "./pass-context";
 import { CoachMarks } from "./coach-marks";
@@ -67,7 +65,6 @@ import { GuestSaveSheet } from "./guest-save-sheet";
 import { MenuToast } from "./toast";
 import { WorldCard } from "./world-card";
 import { IdosCrossPlayCard } from "@/components/account/link-accounts";
-import { SpoilsRewardsBanner } from "@/components/spoils-rewards";
 import { InventoryPanel } from "./panels/inventory-panel";
 import { ShopPanel } from "./panels/shop-panel";
 import { InfoPanel } from "./panels/info-panel";
@@ -510,7 +507,7 @@ function MenuScreen({
         <LobbyBackdrop />
         <HeroStage armor={armor} skin={sessionKind === "user" ? (quests.data?.equipped.skin ?? null) : null} still={blocked} />
         <div className="relative z-10 flex h-full flex-col" inert={blocked}>
-          <MenuTopBar onCredits={() => openPanel("shop", "traders")} onSpoils={() => openPanel("shop", "spoils")} onRewards={() => openQuests("rewards")} />
+          <MenuTopBar onCredits={() => openPanel("shop", "traders")} onRewards={() => openQuests("rewards")} />
           <h1 className="sr-only">Main menu</h1>
           {/* Brawl Stars layout (landscape: desktops, tablets and phones held sideways): the tile grid on
               the left, the hero on its ring in the middle with the gear plate under it, the world card
@@ -606,12 +603,8 @@ function MenuScreen({
                   column-reverse + wrap: the first card sits right above PLAY, and a card that does not
                   fit wraps into a second column outside this clipped box — hidden whole, never cut — so
                   PLAY is never pushed off a short screen (iDos frames 500–550 px tall clipped it).
-                  SPOILS rewards for accounts (guests can't earn); cross-play after the first raid. */}
+                  Cross-play after the first raid (the SPOILS rewards card went with the 21.10 pivot). */}
               <div className="-m-1 flex min-h-0 flex-1 flex-col-reverse flex-wrap content-start gap-2 overflow-hidden p-1 short:hidden port:empty:hidden">
-                {/* Guests see it too once they have raided (Vlad 13.10: show that tokens can be earned). */}
-                {(sessionKind === "user" || (sessionKind === "guest" && raided === true)) && (
-                  <SpoilsRewardsBanner className="w-full" onOpen={() => openQuests("today")} />
-                )}
                 {raided === true && <IdosCrossPlayCard className="w-full" />}
               </div>
               {/* mt-auto: PLAY stays at the bottom of the column also when the cards box above is
@@ -708,8 +701,6 @@ function MenuScreen({
         <MenuToast />
         {/* WP-13 (GS §8.4, §8.8): the sanction notice with Appeal, and the re-auth prompt any action may ask for. */}
         <SanctionNotice hidden={hidden} />
-        <PrizeNotice hidden={hidden} />
-        <PayoutChangeNotice hidden={hidden} />
         {/* WP-14 (HW §11.6): the lobby chat — a dock on PC, a drawer from the top bar's bubble on phones; its
             spoils.gg/g/<TAG> and spoils.gg/season buttons open the Guild panel here (HW §11.3), no page load. */}
         <ChatDock hidden={hidden} onLink={openHref} />

@@ -5,10 +5,7 @@ import { deleteChat, reportChat } from "@/lib/guild/chat";
 import { guildAction, isGuildAction, type GuildAction, type GuildActionInput } from "@/lib/guild/guild";
 import { guildCaller, guildError } from "@/lib/guild/route";
 import { isJoinMode, parseDescription, parseGuildName, parseNewTag } from "@/lib/guild/rules";
-import type { GuildCreateOkBody, GuildOkBody } from "@/lib/guild/types";
-import { startGuildCreate } from "@/lib/guild/create-pay";
-import { spoilsSpot } from "@/lib/spoils-pay/spot-price";
-import { payErrorResponse } from "@/lib/spoils-pay/server";
+import type { GuildOkBody } from "@/lib/guild/types";
 import { parseNickname } from "@/lib/social/rules";
 import { worldNow } from "@/lib/world/clock";
 import { guildReauthAction } from "@/lib/integrity/reauth";
@@ -44,7 +41,7 @@ function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?
   if (r.runAt !== undefined) return delayedText(action, n, r.why);
   switch (action) {
     case "create":
-      return `${g} is reserved for you. Pay to found it.`;
+      return `${g} is founded. Invite your crew!`;
     case "join":
     case "accept-invite":
       return `Welcome to ${g}!`;
@@ -86,8 +83,8 @@ function okText(action: GuildAction, r: { tag?: string; nickname?: string; name?
 }
 
 /**
- * POST /api/guild/<action>. Bodies: `{ name, tag }` (create: answers GuildCreateOkBody with the SPOILS
- * payment intent to pay — the guild is founded after the payment; 503 no_price without a live price), `{ tag }` (join, request,
+ * POST /api/guild/<action>. Bodies: `{ name, tag }` (create: founds the guild for GUILD.CREATE_CR in-game credits,
+ * 409 no_credits without them), `{ tag }` (join, request,
  * cancel-request, accept-invite, decline-invite), `{ nickname }` (invite, uninvite, accept-request,
  * decline-request, kick, promote, demote, transfer), `{ joinMode?, description? }` (settings),
  * `{ id }` (chat-delete, chat-report), `{ confirmTag }` (disband of a guild with season points, M-6), `{ nickname }`
@@ -121,14 +118,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
     if (!name.ok) return guildError(name.code);
     const tag = parseNewTag(body?.tag);
     if (!tag.ok) return guildError(tag.code);
-    // Founding is paid in SPOILS (lib/guild/create-pay.ts): an order + payment intent; the grant founds it.
-    try {
-      const r = await startGuildCreate(db, who.userId, name.name, tag.tag, now, { price: () => spoilsSpot.get() });
-      if (!r.ok) return guildError(r.code, r.until ? { until: r.until } : {});
-      return json({ ok: true, message: okText("create", r), name: r.name, tag: r.tag, intent: r.intent } satisfies GuildCreateOkBody);
-    } catch (e) {
-      return payErrorResponse(e);
-    }
+    input.name = name.name;
+    input.tag = tag.tag;
   } else if (TAG_ACTIONS.has(action)) {
     const tag = parseGuildTag(body?.tag);
     if (!tag) return guildError("not_found");

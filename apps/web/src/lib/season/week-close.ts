@@ -143,7 +143,7 @@ export async function refreshGuildWeeks(tx: Pick<Tx, "execute">, season: SeasonI
     const digest = own.length > 0 ? digestOf(own) : null;
     await tx.execute(sql`
       insert into season_guild_weeks (season_id, guild_id, week, points, bonus, raw, w, closed, reached_at, digest, updated_at)
-      values (${season.pointsId}, ${c.guildId}::uuid, ${week}::date, ${Math.max(0, wk.s - wk.bonus)}, ${Math.max(0, wk.bonus)}, ${wk.raw}, ${wk.w},
+      values (${season.pointsId}, ${c.guildId}::uuid, ${week}::date, ${Math.max(0, wk.s)}, 0, ${wk.raw}, ${wk.w},
         ${closed}, ${wk.lastAt === null ? null : new Date(wk.lastAt)}, ${digest}, ${new Date(at)})
       on conflict (season_id, guild_id, week) do update set points = excluded.points, bonus = excluded.bonus, raw = excluded.raw,
         w = excluded.w, closed = season_guild_weeks.closed or excluded.closed, reached_at = excluded.reached_at, digest = excluded.digest,

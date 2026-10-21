@@ -13,7 +13,7 @@ export const SOURCE_LABEL: Readonly<Record<PointSource, string>> = {
   extract: "Extracts",
   boss: "Bosses",
   pvp: "PvP",
-  verified_daily: "Verified daily",
+  verified_daily: "Verified daily (old)",
   donate: "Donations",
   trophy: "Trophies",
 };
@@ -85,8 +85,8 @@ export function utcDeadline(at: number): string {
 
 /**
  * The board's season state line (GS §6.5): `live` — none; `closing` — `Final donations until …` (the end of the
- * donation window, `donateUntil`); `review` — `Final standings under review`; `provisional` — the table is published
- * and the guild leaders may appeal; `final` — the standings are frozen.
+ * donation window, `donateUntil`); `review` / `provisional` — the last donations and PvP cuts are settling; `final` —
+ * the standings are frozen. No prizes follow (pivot 21.10).
  */
 export function stateBanner(state: BoardStateDto, donateUntil: number | null): string | null {
   switch (state) {
@@ -95,11 +95,11 @@ export function stateBanner(state: BoardStateDto, donateUntil: number | null): s
     case "closing":
       return donateUntil !== null ? `Final donations until ${utcDeadline(donateUntil)}` : "Final donations are open";
     case "review":
-      return "Final standings under review";
+      return "Final standings are settling";
     case "provisional":
-      return "Provisional standings — guild leaders can appeal";
+      return "Provisional standings";
     case "final":
-      return "Final standings — prizes are being paid";
+      return "Final standings";
   }
   return null;
 }
@@ -114,21 +114,6 @@ export function endsInLabel(endsAt: number | null, now: number): string | null {
   if (d > 0) return `ends in ${d}d ${h % 24}h`;
   const m = Math.floor((left % 3_600_000) / 60_000);
   return `ends in ${h}h ${String(m).padStart(2, "0")}m`;
-}
-
-/**
- * The one line under the prize checklist (GS §6.3): what is still missing for the prize, or what the player holds.
- * The wallet (Z-6) only decides the SPOILS share — without it the NFT stays (GS §7.1).
- */
-export function prizeMissingLine(i: { eligible: boolean; spoils: boolean; checks: ReadonlyArray<{ key: string; ok: boolean }>; labels: readonly string[] }): string | null {
-  if (i.checks.length === 0) return null;
-  if (i.eligible && i.spoils) return "You hold the prize right: if your guild places, you get its NFT and a share of the prize.";
-  if (i.eligible) return "You hold the prize right: the NFT is yours if your guild places — link a payout wallet for the SPOILS share.";
-  const missing = i.checks
-    .map((c, k) => ({ c, label: (i.labels[k] ?? "").replace(/^✗\s*/, "") }))
-    .filter((x) => !x.c.ok && x.c.key !== "wallet" && x.label)
-    .map((x) => x.label);
-  return missing.length > 0 ? `Missing for the prize: ${missing.join(" · ")}` : null;
 }
 
 /** A journal row's reason (GS §6.3, §9.5): the zero reason label, `Removed: rule N` of a compensation, `Under review`. */

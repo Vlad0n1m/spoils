@@ -130,7 +130,7 @@ export const BUILT: Readonly<Record<string, () => string>> = {
   "Your 1,240 points leave [ABC]'s score": () => leaveGuildLabel({ tag: "ABC", points: 1_240, rosterLocked: false }),
   "Disbanding is scheduled in 72 h. Any officer can cancel.": () => disbandScheduledLabel(),
   "Prize: 1st 50% · 2nd 30% · 3rd 20%": () => prizePoolLabel(),
-  "Members 18/20 · ✓ 9": () => membersLabel(18, 9),
+  "Members 18/20": () => membersLabel(18),
   "Season (best 10 of 15)": () => seasonScoreColumnLabel(),
   "Counted 8,630 of raw 10,100 · above 8,000 counts at 30%": () => weekCountedLabel(8_630, 10_100),
   "Points of members who left are not counted (−1,240)": () => leftMembersPointsLabel(1_240),

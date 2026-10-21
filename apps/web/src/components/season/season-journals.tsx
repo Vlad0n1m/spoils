@@ -1,4 +1,3 @@
-import Link from "next/link";
 import clsx from "clsx";
 import { worldServerName } from "@extract/shared";
 import type { DigestDto, RulesDto } from "@/lib/season/types";
@@ -134,9 +133,7 @@ export function SeasonJournals({ digests, rules, changelog }: { digests: DigestD
       <Card id="j-rules" title="Rules changelog">
         {rules && (
           <p className="font-body text-sm text-white/75">
-            <Link href="/season/rules" className="text-sky-300 underline underline-offset-4">
-              Rules v{rules.season.rulesVersion}
-            </Link>{" "}
+            <span className="font-bold text-white">Rules v{rules.season.rulesVersion}</span>{" "}
             · {HASH} <code className="font-mono text-xs text-white/70" title={rules.code.sha256}>{rules.code.sha256.slice(0, 12)}…</code>
           </p>
         )}

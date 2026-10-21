@@ -1,20 +1,20 @@
 /**
  * SPOILS payment rails, the server service (docs/SPOILS_ECONOMY_V2.md «Платёжный слой», migration 029).
  *
- *   createIntent    a feature (guild, pass, shop, P2P) asks for `usdCents` (converted at the live
+ *   createIntent    a feature (store, P2P market, guild designs) asks for `usdCents` (converted at the live
  *                   spot — the DBC pool, Jupiter as the fallback — under the price guard, rounded up to 1 000 SPOILS like the iDos shop) or an exact number
  *                   of SPOILS, with a reason and a unique refId (one intent per (reason, refId): a
- *                   repeated call returns the same intent) and splits (default 50 % owner / 50 %
- *                   season pool). Amounts and receiver wallets are fixed at creation.
+ *                   repeated call returns the same intent) and splits (default 100 % owner, 21.10).
+ *                   Amounts and receiver wallets are fixed at creation.
  *   wallet backend  prepareWalletPayment builds ONE transaction (ATA create-idempotent + TransferChecked
  *                   per split + memo spoils:pay:<id>, fee payer = the linked wallet); the wallet signs;
  *                   confirmWalletPayment relays it (or takes a signature the wallet sent itself), waits
  *                   for `confirmed`, and verifies it on chain (verify.ts) before recording it.
  *   iDos backend    payIntentWithIdos pays the same amount from the iDos balance with the store offers
  *                   (lib/idos/store-pay.ts payLegs, RelatedEntityID `<intentId>:100k|1k`). It all lands
- *                   in the iDos developer share: the pool part is recorded as owed to the pool.
+ *                   in the iDos developer share.
  *   grant           recordPayment marks the intent paid in one DB transaction (payment row, split
- *                   rows, season pool balance), then runGrant calls the reason's handler (grants.ts)
+ *                   rows), then runGrant calls the reason's handler (grants.ts)
  *                   in a savepoint and marks it granted. Status guards + unique indexes make every
  *                   step exactly-once; a second valid payment of a paid intent is kept as a duplicate
  *                   (for a refund), never granted twice.
@@ -33,7 +33,6 @@ import { payLegs, type IdosCallOptions, type IdosPlayer, type LegProgress } from
 import type { TokenPrice } from "../idos/token-price";
 import { spoilsPayConfig, type SpoilsPayConfig } from "./config";
 import { GRANT_HANDLERS, grantHandlerFor, type GrantHandler } from "./grants";
-import { faucetShare } from "./faucet";
 import type { PayRpc } from "./rpc";
 import {
   DEFAULT_SPLITS,
@@ -279,7 +278,7 @@ export async function createIntent(db: Db, input: CreateIntentInput, deps: Creat
   }
   const splits: ResolvedSplit[] = specs.map((s, i) => {
     const kind = splitKind(s.to);
-    const wallet = kind === "owner" ? (cfg.wallets?.owner ?? null) : kind === "pool" ? (cfg.wallets?.pool ?? null) : (s.to as { wallet: string }).wallet;
+    const wallet = kind === "owner" ? (cfg.wallets?.owner ?? null) : (s.to as { wallet: string }).wallet;
     const role = typeof s.to === "object" ? s.to.role : undefined;
     return { kind, wallet, bps: s.bps, amount: amounts[i]!.toString(), ...(role ? { role } : {}) };
   });
@@ -325,7 +324,8 @@ export async function cancelIntent(db: Db, userId: string, id: string): Promise<
 
 // ---------------------------------------------------------------------------------------- record + grant
 
-type Settlement = "onchain" | "idos_dev_share" | "owed_to_pool";
+/** `owed_to_pool` appears only on split rows written before 21.10 (the removed season pool). */
+type Settlement = "onchain" | "idos_dev_share";
 
 interface PaymentProof {
   backend: PayBackend;
@@ -344,16 +344,15 @@ export interface ConfirmResult {
   message?: string;
 }
 
-function settlementOf(backend: PayBackend, kind: SplitKind): Settlement {
-  if (backend === "wallet") return "onchain";
-  return kind === "pool" ? "owed_to_pool" : "idos_dev_share";
+function settlementOf(backend: PayBackend): Settlement {
+  return backend === "wallet" ? "onchain" : "idos_dev_share";
 }
 
 const isUniqueViolation = (e: unknown) => (e as { code?: string; cause?: { code?: string } })?.code === "23505" || (e as { cause?: { code?: string } })?.cause?.code === "23505";
 
 /**
- * Records a verified payment once. Pending intent → paid with its payment, split rows and season pool
- * balance in one transaction; an already paid intent → the same proof is a no-op, a different one is a
+ * Records a verified payment once. Pending intent → paid with its payment and split rows in one
+ * transaction; an already paid intent → the same proof is a no-op, a different one is a
  * duplicate payment (kept, not granted). A proof already used for another intent → signature_reused.
  */
 async function recordPayment(db: Db, intentId: string, proof: PaymentProof, now: Date): Promise<{ duplicate: boolean }> {
@@ -384,20 +383,11 @@ async function recordPayment(db: Db, intentId: string, proof: PaymentProof, now:
         update spoils_intents set status = 'paid', paid_at = ${now}, updated_at = ${now}, backend = ${proof.backend},
           payer = coalesce(${proof.payer}, payer), last_signature = coalesce(${proof.signature ?? null}, last_signature)
         where id = ${intentId} and status = 'pending'`);
-      it.splits = await faucetShare(tx, it, proof.backend, now); // WP-13 (GS §8.9): quest SPOILS spent through iDos add nothing to the pool
-      let pool = 0n;
+      const settlement = settlementOf(proof.backend);
       for (const [i, s] of it.splits.entries()) {
-        const settlement = settlementOf(proof.backend, s.kind);
         await tx.execute(sql`
           insert into spoils_pay_splits (intent_id, idx, kind, wallet, amount_base, settlement, season_id, created_at)
           values (${intentId}, ${i}, ${s.kind}, ${proof.backend === "wallet" ? s.wallet : null}, ${s.amount}::bigint, ${settlement}, ${it.season_id}, ${now})`);
-        if (s.kind === "pool") pool += BigInt(s.amount);
-      }
-      if (pool > 0n) {
-        const col = proof.backend === "wallet" ? sql`onchain_base` : sql`owed_base`;
-        await tx.execute(sql`
-          insert into spoils_season_pool (season_id, ${col}, updated_at) values (${it.season_id}, ${pool.toString()}::bigint, ${now})
-          on conflict (season_id) do update set ${col} = spoils_season_pool.${col} + excluded.${col}, updated_at = excluded.updated_at`);
       }
       return { duplicate: false };
     });
@@ -684,7 +674,7 @@ const idosInFlight = new Set<string>();
 
 /**
  * Pays a pending intent from the player's iDos SPOILS balance (inside the iDos frame). The whole amount
- * lands in the iDos developer share; the pool split is recorded as owed to the season pool. Third-party
+ * lands in the iDos developer share. Third-party
  * splits are refused (iDos cannot pay a seller until ServerGrantPolicy Backed). Retry-safe: the same
  * intent re-sends the same iDos idempotency keys and skips legs already paid.
  */
@@ -743,26 +733,3 @@ export async function payIntentWithIdos(db: Db, userId: string, player: IdosPlay
   }
 }
 
-// ---------------------------------------------------------------------------------------- season pool
-
-export interface SeasonPoolDto {
-  seasonId: string;
-  /** Whole SPOILS (decimal strings). onchain: in the pool wallet; owed: from iDos spends, not moved yet. */
-  onchain: string;
-  owed: string;
-  moved: string;
-  /** Everything earmarked for the season's prize: onchain + owed. */
-  total: string;
-}
-
-/** The live prize pool of a season (for the season page). */
-export async function seasonPool(db: Db | Tx, seasonId: string = spoilsPayConfig().seasonId): Promise<SeasonPoolDto> {
-  const r = await db.execute<{ onchain_base: string; owed_base: string; moved_base: string }>(
-    sql`select onchain_base, owed_base, moved_base from spoils_season_pool where season_id = ${seasonId}`,
-  );
-  const row = r.rows[0];
-  const onchain = BigInt(row?.onchain_base ?? 0);
-  const owed = BigInt(row?.owed_base ?? 0);
-  const moved = BigInt(row?.moved_base ?? 0);
-  return { seasonId, onchain: formatBase(onchain), owed: formatBase(owed), moved: formatBase(moved), total: formatBase(onchain + owed) };
-}
