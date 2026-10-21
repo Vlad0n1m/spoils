@@ -505,7 +505,7 @@ test("ui numbers: strings in consts, objects, toasts, props and Pixi text are ch
 
 test("ui numbers: rule modules and imports are found the way the automatic registry needs", () => {
   const rules = ruleExportNames();
-  for (const n of ["GATE", "gateDenyLabel", "SEASON_RULES", "prizeSplit", "RES_EVENTS", "BASE", "CHAT", "RULES_BOOK", "stakeCentsOf", "extractPointsV1"]) {
+  for (const n of ["GATE", "gateDenyLabel", "SEASON_RULES", "leaveGuildLabel", "RES_EVENTS", "BASE", "CHAT", "RULES_BOOK", "stakeCentsOf", "extractPointsV1"]) {
     assert.ok(rules.has(n), `rule export ${n}`);
   }
   assert.ok(!rules.has("TileTier"), "types are not values");

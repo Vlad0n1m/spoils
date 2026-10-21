@@ -341,7 +341,7 @@ describe("history and score holders (M-4, M-5, M-8)", () => {
     assert.deepEqual(spans.filter((s) => s.userId === kickedAway.id).map((s) => s.end), ["kicked", null]);
     const lbl = await getGuildState(db, a.id, LOCK + 3 * DAY);
     assert.equal(lbl.guild!.season.rosterLocked, true);
-    assert.equal(lbl.guild!.season.leaveLabel, `Roster is locked: your points stay in [${g.tag}]'s score, but you lose your prize share`);
+    assert.equal(lbl.guild!.season.leaveLabel, `Roster is locked: your points stay in [${g.tag}]'s score`);
     assert.equal((await checkInvariants(db, [guildBaseCheck])).ok, true);
   });
 });

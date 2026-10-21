@@ -7,16 +7,16 @@ import type { Wallet } from "@wallet-standard/base";
 import { signingWallets } from "@/components/onchain/sign";
 import { api } from "@/components/lobby/use-lobby";
 import { idosClientSession } from "@/lib/idos/client-session";
-import { panelHref } from "@/lib/lobby/panels";
+import { SPOILS_TRADE_URL } from "@/lib/edition";
 import type { IntentDto } from "@/lib/spoils-pay/ledger";
 import { payIntent, type PayOutcome } from "./pay-client";
 
 /**
  * Pays one SPOILS payment intent (lib/spoils-pay) from the lobby, for features that sell for SPOILS
- * (guild founding, the season pass). Inside the iDos client: from the iDos balance (pay-client.ts
+ * (guild designs and the workshop print; guild founding and the season pass until the 21.10 pivot). Inside the iDos client: from the iDos balance (pay-client.ts
  * payIntent with the session ticket). On spoils.gg and Android: the linked wallet signs one transaction
  * (mainnet). Shows the amount, a wallet picker when several can sign, the stage, errors with the way
- * out (link a wallet, buy SPOILS). No <form> (the iDos iframe has no allow-forms).
+ * out (link a wallet, where to get SPOILS: the token's iDos page). No <form> (the iDos iframe has no allow-forms).
  */
 
 interface WalletInfo {
@@ -131,8 +131,7 @@ export function PayBox({
         {intent.usdCents !== null && <span className="text-white/70"> ({usd(intent.usdCents)} at the current price)</span>}
       </p>
       <p className="font-body text-xs text-white/65">
-        {idos ? "Paid from your iDos SPOILS balance." : linked ? `Paid from your linked wallet ${linked.slice(0, 4)}…${linked.slice(-4)} (Solana mainnet).` : ""}{" "}
-        Half goes to the season prize pool.
+        {idos ? "Paid from your iDos SPOILS balance." : linked ? `Paid from your linked wallet ${linked.slice(0, 4)}…${linked.slice(-4)} (Solana mainnet).` : ""}
         {intent.status === "pending" && !expired && <span className="tabular-nums"> Price held for {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}.</span>}
       </p>
       {noWallet && (
@@ -183,9 +182,9 @@ export function PayBox({
         <p className="font-body text-sm text-rose-300" role="alert">
           {err.text}{" "}
           {short && (
-            <Link href={panelHref({ panel: "shop", tab: "spoils" })} className="text-sky-300 underline">
-              Get SPOILS
-            </Link>
+            <a href={SPOILS_TRADE_URL} target="_blank" rel="noopener noreferrer" className="text-sky-300 underline">
+              Get SPOILS ↗
+            </a>
           )}
         </p>
       )}

@@ -9,9 +9,9 @@ import { describeWalletError } from "@/components/wallet/wallet-link-store";
 import { walletChain, type SolanaChain } from "@/lib/wallet/cluster";
 
 /**
- * Wallet signing for SPOILS payments (components/spoils-pay: pay-box, pay-client, use-spoils-payer) and the
- * Buy SPOILS swap (components/lobby/buy-spoils.tsx): the server prepares a transaction (lib/spoils-pay/tx.ts,
- * lib/spoils-pay/swap.ts), the player's linked wallet signs it here with solana:signTransaction (Phantom,
+ * Wallet signing for SPOILS payments (components/spoils-pay: pay-box, pay-client, use-spoils-payer; the Buy SPOILS
+ * swap went with the 21.10 pivot): the server prepares a transaction (lib/spoils-pay/tx.ts), the player's linked wallet
+ * signs it here with solana:signTransaction (Phantom,
  * Solflare, Backpack, and Seed Vault or any wallet app through the Mobile Wallet Adapter), and the server
  * relays it. The wallet must sign with the linked address; nothing is sent from the browser. (The /onchain
  * page and lib/onchain/ops.ts this file was first written for are gone with loot v2.)
