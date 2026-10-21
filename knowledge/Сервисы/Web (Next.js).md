@@ -14,7 +14,7 @@
     `{ product, requestId }` → интент `store`; оплата через `spoils/pay/*` или `idos/pay/*`
   - `p2p/*` (14.10, рынок игроков за SPOILS, `src/lib/p2p`): `GET /api/p2p/listings` (`?cat`, `?sort`, `?mine=1`),
     `POST /api/p2p/list|cancel|buy|release`; `buy` резервирует лот и отдаёт интент `p2p` (95 % продавцу, 5 % комиссия 50/50)
-  - `wallet/link` (SIWS), `withdraw`
+  - `wallet/link` (SIWS, привязка), `auth/wallet` + `auth/wallet/nonce` + `auth/wallet/nickname` (21.10: вход и регистрация кошельком, SIWS, `src/lib/wallet/login.ts`, миграция 042 — `docs/OPERATIONS.md` «Вход»), `withdraw`
   - `seeker` (SGT/SKR), `idos/*` (session, balance, pay)
   - `account/link-code`, `account/link` (код связки, слияние аккаунтов), `account/email`
   - `friends`, `party` (+ `ask` / `admit` / `deny` — «Ask to join» отряда гильдийца), `quests`, `pass`, `leaderboards`, `economy/stats`, `admin/*`, `cron/*`

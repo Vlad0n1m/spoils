@@ -195,8 +195,8 @@ docker compose logs -f web web2 cron
   /var/cache/nginx/spoils_world_hex`, 5 s, HW §12.1): its key and the upstream request carry no cookie or
   `Authorization`, a `Set-Cookie` is neither cached nor passed on, the `X-Cache` header says `HIT`/`MISS`. Build the web with `NEXT_PUBLIC_GAME_SERVER_URL=wss://game.SPOILS_DOMAIN`:
   `NEXT_PUBLIC_*` values are baked in at build time, so rebuild the `web` image after changing them. Install `deploy/nginx/catch-all.conf` once per host
-  (unknown Host names never reach the web) and set `SIWS_ALLOWED_HOSTS=SPOILS_DOMAIN` (wallet linking signs in to that
-  domain only; unset, it works on localhost only).
+  (unknown Host names never reach the web) and set `SIWS_ALLOWED_HOSTS=SPOILS_DOMAIN` (wallet linking and the wallet
+  sign-in sign in to that domain only; unset, they work on localhost only).
 - An existing database from before World v6: apply `apps/web/migrations/002_world_v6.sql` (idempotent) first, then the
   `migrate` service pushes the rest.
 - An existing database (staging, production): apply every migration newer than the database, in order, BEFORE the new
@@ -246,6 +246,8 @@ docker compose logs -f web web2 cron
   | `GET /api/cron/spoils-price` | cron (Bearer `CRON_SECRET`), every minute (loot v2: the intent price guard's samples) |
   | `POST /api/trader/repair`, `GET`/`POST /api/trader/cosmetic` | registered players (loot v2: repair for CR, CR cosmetics) |
   | `GET /api/cron/integrity` | cron (Bearer `CRON_SECRET`), daily 03:00 UTC, up to 120 s (WP-13) |
+  | `POST /api/auth/wallet/nonce`, `POST /api/auth/wallet` | anyone not signed in to a registered account (wallet sign-in / sign-up, SIWS; per-IP limits; migration 042) |
+  | `POST /api/auth/wallet/nickname` | registered players, once, within 24 h of a wallet sign-up |
   | `POST /api/integrity/device`, `POST /api/account/{logout-all,reauth,payout-dest}`, `GET /api/account/payout-dest`, `GET/POST /api/account/sanctions` | registered players (WP-13) |
   | `GET /api/admin/integrity[/flags,links,dossier,sanctions,payouts]`, `POST /api/admin/integrity/{flags,sanctions,sessions,replays,run}` | admins read; writes only `INTEGRITY_WRITERS` (WP-13) |
   | `GET /api/world/assignment`, `POST /api/world/{heartbeat,evac}` | hex world hosts (HMAC; the GET signs its query string) (WP-7) |
@@ -1420,6 +1422,54 @@ Colyseus и протокол не меняются; старая оболочк�
 пост в X — публичный oEmbed (`publish.twitter.com/oembed`) должен содержать код игрока (`SPOILS-XXXXXX`),
 id поста и автор X не могут повторяться между аккаунтами.
 
+### Вход: email, кошелёк Solana (SIWS), iDos (миграция 042)
+
+Три способа войти в один аккаунт (`users`):
+
+| Способ | Где | Как |
+| - | - | - |
+| Email + пароль | spoils.gg, APK (второй вариант) | `POST /api/auth/register`, `POST /api/auth/login` |
+| **Кошелёк Solana** (решение 21.10) | spoils.gg — «Sign in with wallet» рядом с email; APK / Seeker — главная кнопка «Connect Seeker wallet» | Sign-In With Solana, ниже |
+| iDos Games | только внутри iDos (рамка `idosgames.com`, оболочка `*.idos.games`) | `POST /api/idos/session`, без изменений |
+
+**Поток кошелька** (`apps/web/src/lib/wallet/login.ts`, клиент — `components/wallet/wallet-sign-in*.ts(x)`):
+
+1. Лист входа открывается → `POST /api/auth/wallet/nonce` заранее берёт вызов SIWS: одноразовый nonce (10 мин) в
+   таблице `wallet_login_nonces`, домен = `Host` запроса, только из `SIWS_ALLOWED_HOSTS` (иначе 400 `bad_host`),
+   statement «Sign in to SPOILS with this wallet». Лимит: 20 вызовов сразу, потом 1 в 15 с на IP.
+2. Кошелёк подписывает SIWS: `solana:signIn` (Phantom, Seed Vault через Mobile Wallet Adapter), иначе connect +
+   `signMessage` того же текста. Только подпись — ни одной транзакции.
+3. `POST /api/auth/wallet { address, message, signature }`: nonce гасится первой же попыткой (повтор подписи →
+   `nonce_used`), проверяются домен, URI, сеть, statement, время, подпись ed25519. Дальше:
+   - кошелёк уже привязан к аккаунту (`users.wallet_pubkey`) → вход в него (после слияния — в основной, по `merged_into`);
+   - не привязан → **новый аккаунт** с этим кошельком: email-заглушка `…@wallet.invalid`, пароля нет (вход только
+     кошельком), сгенерированный ник (у гостя — его гостевой ник), гостевой рейд переносится как при регистрации
+     по email. Ответ `created` + `nicknamePick.until`: 24 ч на один бесплатный выбор ника
+     (`POST /api/auth/wallet/nickname`, окно показывается сразу после входа; «Keep …» оставляет ник).
+   Ошибки проверки считаются по IP (10 за 15 мин → пауза); новые аккаунты делят бюджет регистрации по email
+   (5 на IP, потом 1 в 10 мин). Подпись кошелька засчитывается как вход для повторной проверки (re-auth).
+4. Уже вошедший (не гость) → 400 `already_logged_in`: привязать кошелёк к существующему аккаунту — по-прежнему
+   «Connect wallet» в меню аккаунта (`/api/wallet/link`), объединить два аккаунта — код связи (`lib/account/merge.ts`).
+
+Правила: один кошелёк = один аккаунт (уникальный `users_wallet_pubkey_idx`; два одновременных входа одним новым
+кошельком дают один аккаунт). Подпись привязки не годится для входа и наоборот (разные statement и таблицы nonce).
+Аккаунт, созданный кошельком, не может отвязать кошелёк (409 `only_login`), пока не добавит email
+(`POST /api/account/email`, вкладка «Email login» в «Link accounts»). При слиянии кошелёк переезжает к основному
+аккаунту, если у того нет своего; email-логин переезжает к аккаунту-кошельку, если основной — он. Seeker-перк
+(SGT/SKR) работает сразу после входа: `GET /api/seeker` читает `users.wallet_pubkey`.
+
+Где что показывается: клиент определяется `lib/app-client.ts` (те же признаки, что у аналитики: UA webshell
+`Solana Mobile Web Shell`, модель Seeker/Saga, cookie-подсказка `sp_pf`, display-mode TWA). На Seeker / в APK —
+«Connect Seeker wallet» первой кнопкой, гость и email ниже, блок «код из iDos» на `/auth/login` скрыт. В браузере —
+«Sign in with wallet» под email-кнопками и карточкой над формой на `/auth/login` и `/auth/register`. Внутри iDos
+кнопок кошелька нет.
+
+Выкатка: миграция `apps/web/migrations/042_wallet_login.sql` (расширяющая, идемпотентная) до веба; на сервере должен
+быть задан `SIWS_ALLOWED_HOSTS=spoils.gg` (уже нужен для привязки кошелька). Тесты:
+`TEST_DATABASE_URL=postgresql://localhost:5432/extract_test_walletauth apps/game-server/node_modules/.bin/tsx --test apps/web/src/lib/wallet/login.test.ts`
+и из `apps/web`: `../game-server/node_modules/.bin/tsx --test src/lib/wallet/login-routes.test.ts`. Скриншоты —
+`docs/screens/wallet-login/`.
+
 ### Android app (TWA, WebView shell)
 
 Two wrappers, same web game:
@@ -1488,7 +1538,7 @@ Seeker card: its host does not serve the APK.
 - `GAME_SERVER_ID`
 - `GAME_SERVER_HMAC_SECRET`
 - `SESSION_SECRET`
-- `SIWS_ALLOWED_HOSTS` — публичный домен игры; без него привязка кошелька работает только на localhost (в издании iDos привязки кошелька нет, переменная не нужна)
+- `SIWS_ALLOWED_HOSTS` — публичный домен игры; без него привязка кошелька и вход кошельком работают только на localhost (в издании iDos кошелька нет, переменная не нужна)
 - `DATABASE_URL` (вне docker; в docker — `POSTGRES_PASSWORD`)
 - Ключи Solana: `HOT_WALLET_SECRET_B58`, `SOLANA_RPC_URL`, `SOLANA_CLUSTER`, `NEXT_PUBLIC_SOLANA_RPC_URL`, `NEXT_PUBLIC_SOLANA_CLUSTER`
 - Запись результатов в Solana (раздел On-chain): `CHAIN_AUTHORITY_SECRET` (содержимое `programs/.keys/authority.json`) и `CHAIN_HASH_SALT` (например, `openssl rand -hex 32`; после запуска не менять)
