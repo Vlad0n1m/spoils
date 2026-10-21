@@ -43,13 +43,14 @@ function NoWallet({ compact }: { compact?: boolean }) {
 }
 
 /**
- * Detected Solana wallets as ≥ 48 px rows. A tap starts the link flow for that wallet; rows are
- * disabled while a flow runs.
+ * Detected Solana wallets as ≥ 48 px rows. A tap starts the link (or sign-in) flow for that wallet; rows
+ * are disabled while a flow runs.
  */
-export function WalletChooser({ onPick, compact }: { onPick: (w: Wallet) => void; compact?: boolean }) {
+export function WalletChooser({ onPick, compact, busy: busyProp }: { onPick: (w: Wallet) => void; compact?: boolean; busy?: boolean }) {
   const { wallets, ready } = useWalletRegistry();
   const { phase } = useWalletLink();
-  const busy = phase !== "idle";
+  // The wallet sign-in (wallet-sign-in.tsx) passes its own flow state; the link uses the link store's.
+  const busy = busyProp ?? phase !== "idle";
 
   if (!ready) {
     return (

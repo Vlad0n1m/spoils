@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { useSession } from "@/lib/session-context";
-import { MAIN_SITE_URL, isIdosAccountEmail } from "@/lib/edition";
+import { MAIN_SITE_URL, isPlaceholderEmail } from "@/lib/edition";
 import { playPageUrl } from "@/lib/play-url";
 import { useInIdosClient } from "@/components/menu/use-idos-frame";
 import { onEnterKey } from "@/lib/enter-key";
@@ -302,7 +302,7 @@ export function LinkAccountsDialog({ onClose, initialTab }: { onClose: () => voi
   const { user, loading } = useSession();
   const inIdos = useInIdosClient();
   const registered = !!user && !user.isGuest;
-  const idosOnly = registered && isIdosAccountEmail(user.email);
+  const idosOnly = registered && isPlaceholderEmail(user.email);
   const [tab, setTab] = useState<Tab>(initialTab ?? (registered ? "get" : "enter"));
   const title = useRef<HTMLHeadingElement>(null);
 

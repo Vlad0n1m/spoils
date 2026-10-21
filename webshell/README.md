@@ -46,7 +46,7 @@ npx solana-mobile@0.5.0 webshell init android --force \
   --url https://spoils.gg/play \
   --application-id gg.spoils.app \
   --app-name SPOILS \
-  --version-code 3 --version-name 0.3.0 \
+  --version-code 4 --version-name 0.4.0 \
   --keystore-path ~/keys/spoils-dappstore.jks --keystore-alias spoils
 
 # 2. Game tweaks (landscape, no pull-to-refresh, immersive).
@@ -99,4 +99,7 @@ Notes:
 - `pnpm dlx solana-mobile@0.5.0 …` works the same as `npx`. The version is pinned so that `patch-android.sh`
   matches the template. After you upgrade the CLI, re-run the patch script. It exits with an error if a
   patch no longer applies.
-- Publishing: submit the signed APK through the regular Solana dApp Store flow.
+- Publishing: submit the signed APK through the regular Solana dApp Store flow (Publisher Portal → the SPOILS app
+  → new version → upload the APK, release notes, submit for review). Releases so far: 0.3.0 / versionCode 3
+  (14.10, live), 0.4.0 / versionCode 4 (21.10: built, not submitted — the wallet sign-in "Connect Seeker wallet" is
+  web-side; the wrapper itself only changed its version).

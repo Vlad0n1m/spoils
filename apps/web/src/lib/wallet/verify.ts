@@ -79,13 +79,15 @@ function sameInstant(text: string | undefined, at: Date): boolean {
 /**
  * Every check except nonce single-use and the unique wallet (both need the DB): the signed text is a
  * SIWS message for this address, carrying exactly the issued nonce, domain, URI, chain, statement,
- * version and times, the challenge has not expired, and the ed25519 signature over the signed bytes
+ * version and times (statement: the link one unless the caller names another), the challenge has not expired, and the ed25519 signature over the signed bytes
  * verifies with the address's key.
  */
 export function verifyLinkProof(
   proof: LinkProof,
   challenge: ChallengeRecord,
   now: Date,
+  /** The statement this kind of challenge carries: the link one, or SIWS_LOGIN_STATEMENT for a sign-in. */
+  statement: string = SIWS_STATEMENT,
 ): { ok: true; fields: SiwsFields } | { ok: false; error: ProofError } {
   const publicKey = decodeSolanaAddress(proof.address);
   if (!publicKey) return { ok: false, error: "bad_address" };
@@ -96,7 +98,7 @@ export function verifyLinkProof(
   if (f.domain !== challenge.domain) return { ok: false, error: "wrong_domain" };
   if (f.uri !== challenge.uri) return { ok: false, error: "wrong_uri" };
   if (f.chainId !== challenge.chainId) return { ok: false, error: "wrong_chain" };
-  if (f.statement !== SIWS_STATEMENT) return { ok: false, error: "wrong_statement" };
+  if (f.statement !== statement) return { ok: false, error: "wrong_statement" };
   if (
     f.version !== SIWS_VERSION ||
     !sameInstant(f.issuedAt, challenge.issuedAt) ||

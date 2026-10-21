@@ -11,6 +11,9 @@ import { Reveal } from "@/components/reveal";
 import { authInputClass, authLabelClass } from "@/components/auth-field-styles";
 import { BRAND } from "@/lib/brand";
 import { LinkCodeEntry } from "@/components/account/link-accounts";
+import { WalletAuthCard } from "@/components/wallet/wallet-auth-card";
+import { useInIdosClient } from "@/components/menu/use-idos-frame";
+import { useAppClient } from "@/hooks/use-app-client";
 
 const glass =
   "rounded-[2rem] border border-white/10 bg-zooa-dark/80 p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_20px_40px_-15px_rgba(0,0,0,0.35)] backdrop-blur md:p-8";
@@ -25,6 +28,10 @@ export function LoginForm() {
   const [error, setError] = useState<string | null>(null);
 
   const nextPath = safeAuthRedirect(searchParams.get("next"));
+  const client = useAppClient();
+  const inIdos = useInIdosClient();
+  // Seeker / the Android app: the wallet is the main way in, and no iDos Games sign-in is offered (Vlad 21.10).
+  const app = client !== "web" && !inIdos;
 
   useEffect(() => {
     if (user && !user.isGuest) {
@@ -85,7 +92,9 @@ export function LoginForm() {
           <p className="font-display text-xs uppercase tracking-[0.2em] text-zooa-lime/80">{BRAND.name}</p>
           <h1 className="mt-3 font-display text-3xl tracking-wide text-[#c4f07a] md:text-4xl">Sign in</h1>
           <p className="font-body mt-4 max-w-[52ch] text-base leading-relaxed text-white/65">
-            Use the email and password you registered with. New here? Create an account — it takes under a minute.
+            {app
+              ? "Connect your Solana wallet (Seed Vault on the Seeker): it signs you in, or makes your account in one tap. Email works too."
+              : "Use your Solana wallet, or the email and password you registered with. New here? A new wallet makes an account in one tap, or register by email — it takes under a minute."}
           </p>
           {/* Only a sign-up carries a guest's last extraction over (api/auth/register): say so before they sign in. */}
           {user?.isGuest && (
@@ -102,6 +111,7 @@ export function LoginForm() {
         </Reveal>
 
         <Reveal as="div" delay={100} className="lg:col-span-7">
+          {!inIdos && <WalletAuthCard client={client} nextPath={nextPath} />}
           <form onSubmit={submit} className={`${glass} space-y-4`}>
             <label className="flex flex-col gap-2">
               <span className={authLabelClass}>Email</span>
@@ -150,6 +160,7 @@ export function LoginForm() {
               </button>
             </div>
           </form>
+          {!app && (
           <details className={`${glass} group mt-4`}>
             <summary className="font-display flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-base tracking-wide text-zooa-lime [&::-webkit-details-marker]:hidden">
               Have a code from iDos? Enter it
@@ -168,6 +179,7 @@ export function LoginForm() {
               />
             </div>
           </details>
+          )}
         </Reveal>
       </div>
     </div>

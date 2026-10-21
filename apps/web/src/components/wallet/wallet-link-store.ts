@@ -66,9 +66,9 @@ export function useWalletLink(): WalletLinkState {
   return useSyncExternalStore(subscribe, () => state, () => INITIAL);
 }
 
-class FlowError extends Error {}
+export class FlowError extends Error {}
 
-async function readError(res: Response, fallback: string): Promise<FlowError> {
+export async function readError(res: Response, fallback: string): Promise<FlowError> {
   try {
     const body = (await res.json()) as { error?: string; message?: string };
     if (res.status === 429) return new FlowError(body.message ?? "Too many attempts. Wait a minute and try again.");
@@ -81,7 +81,7 @@ async function readError(res: Response, fallback: string): Promise<FlowError> {
 const JSON_HEADERS = { "content-type": "application/json" } as const;
 
 /** fetch() whose network failure reads as a player message. */
-async function request(url: string, init?: RequestInit): Promise<Response> {
+export async function request(url: string, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(url, { credentials: "include", cache: "no-store", ...init });
   } catch {
@@ -146,7 +146,7 @@ function takeChallenge(): Promise<SiwsChallenge> {
 
 // ── signing ─────────────────────────────────────────────────────────────────────────────────────
 
-interface SignedProof {
+export interface SignedProof {
   address: string;
   signedMessage: Uint8Array;
   signature: Uint8Array;
@@ -170,7 +170,7 @@ export function isMissingSignInResult(e: unknown): boolean {
   return /no sign in result/i.test(`${String(err?.message ?? "")} ${String(err?.cause?.message ?? "")}`);
 }
 
-async function signChallenge(wallet: Wallet, ch: SiwsChallenge): Promise<SignedProof> {
+export async function signChallenge(wallet: Wallet, ch: SiwsChallenge): Promise<SignedProof> {
   const signIn = signInWithoutResult.has(wallet.name) ? undefined : (wallet.features[SolanaSignIn] as SignInMethod | undefined);
   if (signIn) {
     let out: Awaited<ReturnType<SignInMethod["signIn"]>>[number] | undefined;
@@ -188,7 +188,7 @@ async function signChallenge(wallet: Wallet, ch: SiwsChallenge): Promise<SignedP
     } catch (e) {
       if (!isMissingSignInResult(e)) throw e;
       signInWithoutResult.add(wallet.name);
-      throw new FlowError("This wallet needs one more step. Tap it again to sign the link message.");
+      throw new FlowError("This wallet needs one more step. Tap it again to sign the message.");
     }
     if (!out) throw new FlowError("The wallet didn't return a signature. Try again.");
     return { address: out.account.address, signedMessage: out.signedMessage, signature: out.signature };
@@ -208,7 +208,7 @@ async function signChallenge(wallet: Wallet, ch: SiwsChallenge): Promise<SignedP
   return { address: account.address, signedMessage: out.signedMessage, signature: out.signature };
 }
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]!);
   return btoa(s);

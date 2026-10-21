@@ -115,3 +115,18 @@ export const IDOS_ACCOUNT_EMAIL_DOMAIN = "idos.invalid";
 export function isIdosAccountEmail(email: string | null | undefined): boolean {
   return typeof email === "string" && email.toLowerCase().endsWith(`@${IDOS_ACCOUNT_EMAIL_DOMAIN}`);
 }
+
+/**
+ * Accounts made by the wallet sign-in (lib/wallet/login.ts) have no email either: a placeholder at
+ * `wallet.invalid` (never deliverable) and no usable password; the linked wallet is their login.
+ */
+export const WALLET_ACCOUNT_EMAIL_DOMAIN = "wallet.invalid";
+
+export function isWalletAccountEmail(email: string | null | undefined): boolean {
+  return typeof email === "string" && email.toLowerCase().endsWith(`@${WALLET_ACCOUNT_EMAIL_DOMAIN}`);
+}
+
+/** No real email login: an iDos-made or a wallet-made account (it may add one, POST /api/account/email). */
+export function isPlaceholderEmail(email: string | null | undefined): boolean {
+  return isIdosAccountEmail(email) || isWalletAccountEmail(email);
+}

@@ -6,6 +6,7 @@ import { checkSameOriginRequest } from "@/lib/request-guard";
 import { SOLANA_CLUSTER } from "@/lib/wallet/cluster";
 import { LINK_ERRORS } from "@/lib/wallet/errors";
 import { getLinkedWallet, linkWallet, unlinkWallet } from "@/lib/wallet/link";
+import { walletIsOnlyLogin } from "@/lib/wallet/login";
 import { linkBodySchema, proofFromBody, walletLinkLimiter } from "@/lib/wallet/request";
 import { markWalletReauth, reauthGate } from "@/lib/integrity/reauth-route";
 import { isPayoutWallet, linkGone, payoutDestLocks } from "@/lib/integrity/payout-dest";
@@ -95,6 +96,10 @@ export async function DELETE(req: Request) {
   // WP-13 (GS §8.8, Z-6): unlinking the payout wallet changes the payout address — a fresh sign-in first,
   // and the address goes with the link (lib/integrity/payout-dest.ts linkGone).
   const linked = await getLinkedWallet(db, c.userId);
+  // An account made by the wallet sign-in has no other login: unlinking would lock its owner out for good.
+  if (linked && (await walletIsOnlyLogin(db, c.userId))) {
+    return apiError(409, "only_login", "This wallet is how you sign in. Add an email login first, then you can unlink it.");
+  }
   if (linked && (await isPayoutWallet(db, c.userId, linked.address))) {
     const reauth = await reauthGate("payout_dest");
     if (reauth) return reauth;
