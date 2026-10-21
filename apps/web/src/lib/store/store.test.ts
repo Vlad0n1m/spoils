@@ -86,9 +86,33 @@ test("quotes: USD → SPOILS at the live rate, rounded up to 1 000; no price →
   assert.equal(q.find((p) => p.id === "pistol")!.spoils, 125_000);
   assert.ok(quoteStoreProducts(null).every((p) => p.spoils === null));
   assert.ok(q.some((p) => !p.onSale));
+  // Starter packs (21.10): the price of the parts shows next to the pack's.
+  assert.deepEqual(
+    q.filter((p) => p.section === "kit").map((p) => [p.id, p.usdCents, p.partsUsdCents]),
+    [["scout_kit", 125, 175], ["raider_kit", 400, 500], ["veteran_kit", 750, 950]],
+  );
+  assert.equal(q.find((p) => p.id === "pistol")!.partsUsdCents, null);
 });
 
-test("store purchase: intent at the USD price, all to the owner (21.10); paid → the kit lands once with the trade lock, bound (loot v2)", async () => {
+test("starter packs: the Scout and Veteran packs deliver their gun, armor, backpack and ammo, trade-locked", async () => {
+  for (const [id, want, ammo] of [
+    ["scout_kit", [["armor_1", 0], ["backpack_1", 0], ["pistol", 0]], 60],
+    ["veteran_kit", [["armor_3", 2], ["backpack_3", 2], ["rifle", 2]], 180],
+  ] as const) {
+    const u = await makeUser(db);
+    const it = await buy(u, id, randomUUID());
+    const { pay } = fakePay();
+    assert.equal((await payIntentWithIdos(db, u, PLAYER, it.id, { pay, now: () => NOW })).status, "granted");
+    const rows = await db.execute<{ def_id: string; rarity: number; lock_raids: number; bound: boolean }>(
+      sql`select def_id, rarity, lock_raids, bound from items where owner_id = ${u} order by def_id`,
+    );
+    assert.deepEqual(rows.rows.map((x) => [x.def_id, x.rarity]), want.map((w) => [...w]), id);
+    assert.ok(rows.rows.every((x) => x.lock_raids === STORE.LOCK_RAIDS && !x.bound), id);
+    assert.equal(await count(sql`select qty as n from stash_stacks where user_id = ${u} and def_id = 'ammo_light'`), ammo);
+  }
+});
+
+test("store purchase: intent at the USD price, all to the owner (21.10); paid → the starter pack lands once, trade-locked, not bound (21.10)", async () => {
   const u = await makeUser(db);
   const rid = randomUUID();
   const it = await buy(u, "raider_kit", rid);
@@ -108,9 +132,9 @@ test("store purchase: intent at the USD price, all to the owner (21.10); paid �
   assert.deepEqual(
     rows.rows.map((x) => [x.def_id, x.rarity, x.origin, x.lock_raids, x.bound, x.state, x.durability]),
     [
-      ["armor_2", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
-      ["backpack_2", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
-      ["smg", 1, "primary_sale", STORE.LOCK_RAIDS, true, "in_stash", 100],
+      ["armor_2", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
+      ["backpack_2", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
+      ["smg", 1, "primary_sale", STORE.LOCK_RAIDS, false, "in_stash", 100],
     ],
   );
   assert.equal(await count(sql`select qty as n from stash_stacks where user_id = ${u} and def_id = 'ammo_light'`), 120);

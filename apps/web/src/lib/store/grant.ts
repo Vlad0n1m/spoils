@@ -2,7 +2,7 @@
  * The SPOILS store's grant handler (lib/spoils-pay/grants.ts, reason "store"). Runs once per paid
  * intent, inside the transaction that marks it granted (lib/spoils-pay/ledger.ts runGrant): the
  * product's uniques go to the buyer's stash (origin 'primary_sale', trade lock of STORE.LOCK_RAIDS raids,
- * full durability, an item_events row each; bound only for a `bound` product — the Raider kit, loot v2), its stacks are added, its
+ * full durability, an item_events row each; bound only for a `bound` product — none since the 21.10 starter packs), its stacks are added, its
  * cosmetic becomes owned (a pass_unlocks row, source 'store'). No imports from the ledger (it imports
  * this module through grants.ts).
  */

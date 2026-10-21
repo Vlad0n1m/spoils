@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { cosmeticDef } from "./economy.js";
 import { itemDef } from "./item-defs.js";
 import { WEAPONS, weaponRarityAllowed, type WeaponId } from "./items.js";
-import { STORE, STORE_PRODUCTS, STORE_PRODUCT_ID_RE, storeProduct } from "./store.js";
+import { STORE, STORE_PRODUCTS, STORE_PRODUCT_ID_RE, kitPartsUsdCents, storeProduct } from "./store.js";
 
 const SPRITES = join(dirname(fileURLToPath(import.meta.url)), "../../../apps/web/public/sprites");
 
@@ -42,12 +42,7 @@ test("store: Vlad's price table (13.10)", () => {
   assert.deepEqual([c("pistol"), c("smg"), c("shotgun"), c("rifle"), c("sniper"), c("lmg")], [50, 150, 150, 250, 400, 400]);
   assert.deepEqual([c("armor_1"), c("armor_2"), c("armor_3")], [75, 200, 400]);
   assert.deepEqual([c("backpack_1"), c("backpack_2"), c("backpack_3")], [50, 150, 300]);
-  const kit = storeProduct("raider_kit")!;
-  assert.equal(kit.usdCents, 400);
-  assert.deepEqual(kit.items!.map((i) => `${i.def}:${i.rarity}`), ["smg:1", "armor_2:1", "backpack_2:1"]);
-  assert.equal(kit.stacks![0]!.def, "ammo_light");
-  assert.equal(kit.bound, true, "loot v2: the Raider kit's gear is bound (HW §10.14)");
-  assert.ok(STORE_PRODUCTS.filter((x) => x.id !== "raider_kit").every((x) => x.bound === undefined), "everything else sells tradable");
+  assert.ok(STORE_PRODUCTS.every((x) => x.bound === undefined), "21.10: everything sells trade-locked, nothing bound");
   for (const p of STORE_PRODUCTS.filter((x) => x.cat === "color")) assert.equal(p.usdCents, 100);
 });
 
@@ -61,4 +56,28 @@ test("store: cosmetics on sale point at store-granted cosmetics; placeholders ne
   }
   // The exclusive skins stay out of the store.
   assert.ok(!STORE_PRODUCTS.some((p) => p.cosmetic === "s-seeker" || p.cosmetic === "s-alpha-veteran"));
+});
+
+test("store: three starter packs (21.10) — a gun each, T1/T2/T3, cheaper than the parts, ammo for the gun", () => {
+  const kits = STORE_PRODUCTS.filter((x) => x.section === "kit");
+  assert.deepEqual(kits.map((k) => [k.id, k.tier, k.usdCents, kitPartsUsdCents(k)]), [
+    ["scout_kit", 1, 125, 175],
+    ["raider_kit", 2, 400, 500],
+    ["veteran_kit", 3, 750, 950],
+  ]);
+  assert.deepEqual(kits.map((k) => k.items!.map((i) => `${i.def}:${i.rarity}`)), [
+    ["pistol:0", "armor_1:0", "backpack_1:0"],
+    ["smg:1", "armor_2:1", "backpack_2:1"],
+    ["rifle:2", "armor_3:2", "backpack_3:2"],
+  ]);
+  for (const k of kits) {
+    assert.ok(k.usdCents < kitPartsUsdCents(k)!, `${k.id} below its parts`);
+    assert.equal(k.onSale, true);
+    const gun = k.items!.map((i) => itemDef(i.def)!).find((d) => d.weapon)!;
+    assert.ok(gun, `${k.id}: a gun`);
+    assert.equal(k.stacks![0]!.def, `ammo_${WEAPONS[gun.weapon!].ammo}`, `${k.id}: ammo for the gun`);
+    // The gun's tier is the kit's tier (weapons: rarity + 1).
+    assert.equal(k.items!.find((i) => itemDef(i.def)!.weapon)!.rarity + 1, k.tier);
+  }
+  assert.equal(kitPartsUsdCents(storeProduct("pistol")!), null);
 });

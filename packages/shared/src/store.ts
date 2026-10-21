@@ -12,9 +12,10 @@
  *   gun come only from raids and the player market until Vlad prices them.
  * - Bought gear is normal gear: tradable later, lost on death. It carries a trade lock of
  *   STORE.LOCK_RAIDS extracted raids (like the old iDos crates) so the store cannot feed the player
- *   market directly. No daily purchase limits. Exception (loot v2, HW §10.14, Vlad's decision 22 of the
- *   plan): the Raider kit's gear is BOUND — the kit costs less than its parts and holds a rare SMG,
- *   while rare+ tradable guns come only from raids.
+ *   market directly. No daily purchase limits.
+ * - Starter packs (pivot 21.10, Vlad): three kits with a gun — Scout (T1), Raider (T2), Veteran (T3) — each
+ *   cheaper than its parts bought one by one (kitPartsUsdCents) and trade-locked like other store gear. Before
+ *   21.10 the Raider kit's gear was bound (loot v2, HW §10.14); kits sold before keep their bound rows.
  * - Cosmetics are looks only (no power); owned once per account.
  */
 import type { Rarity } from "./items.js";
@@ -53,7 +54,7 @@ export interface StoreProduct {
   stacks?: ReadonlyArray<{ def: string; qty: number }>;
   /** Cosmetic id (economy.ts COSMETICS, grant "store") the purchase unlocks. */
   cosmetic?: string;
-  /** The uniques arrive bound (never on the market, no stake): the Raider kit. */
+  /** The uniques arrive bound (never on the market, no stake). No product uses it since 21.10 (starter packs). */
   bound?: true;
   /** False = a placeholder shown as "Coming soon" (no art yet); never sold. */
   onSale: boolean;
@@ -114,13 +115,30 @@ export const STORE_PRODUCTS: readonly StoreProduct[] = [
       onSale: true,
     }),
   ),
-  // ---- Raider kit $4: a T2 weapon (a rare SMG) + T2 armor + T2 backpack + ammo for the gun.
+  // ---- Starter packs (21.10): a gun, armor, a backpack and ammo for the gun, below the price of the parts.
+  {
+    id: "scout_kit",
+    section: "kit",
+    cat: "kit",
+    name: "Scout pack",
+    blurb: "Pistol, Armor Lv 1, Daypack and 60 light ammo.",
+    usdCents: 125,
+    tier: 1,
+    icon: "crate_small",
+    items: [
+      { def: "pistol", rarity: 0 },
+      { def: "armor_1", rarity: 0 },
+      { def: "backpack_1", rarity: 0 },
+    ],
+    stacks: [{ def: "ammo_light", qty: 60 }],
+    onSale: true,
+  },
   {
     id: "raider_kit",
     section: "kit",
     cat: "kit",
     name: "Raider kit",
-    blurb: "Rare SMG, Armor Lv 2, Hiking pack and 120 light ammo. Bound to you.",
+    blurb: "Rare SMG, Armor Lv 2, Hiking pack and 120 light ammo.",
     usdCents: 400,
     tier: 2,
     icon: "crate_military",
@@ -130,7 +148,23 @@ export const STORE_PRODUCTS: readonly StoreProduct[] = [
       { def: "backpack_2", rarity: 1 },
     ],
     stacks: [{ def: "ammo_light", qty: 120 }],
-    bound: true,
+    onSale: true,
+  },
+  {
+    id: "veteran_kit",
+    section: "kit",
+    cat: "kit",
+    name: "Veteran kit",
+    blurb: "Epic assault rifle, Armor Lv 3, Raid pack and 180 light ammo.",
+    usdCents: 750,
+    tier: 3,
+    icon: "box_weapon_box",
+    items: [
+      { def: "rifle", rarity: 2 },
+      { def: "armor_3", rarity: 2 },
+      { def: "backpack_3", rarity: 2 },
+    ],
+    stacks: [{ def: "ammo_light", qty: 180 }],
     onSale: true,
   },
   // ---- Cosmetics. Name colours $1 (economy.ts COSMETICS, grant "store").
@@ -171,3 +205,18 @@ export function storeProduct(id: unknown): StoreProduct | null {
 }
 
 export const STORE_PRODUCT_ID_RE = /^[a-z0-9_]{1,40}$/;
+
+/**
+ * What a kit's uniques cost bought one by one in the store (the gear product of the same def; a rarer kit gun counts at
+ * the store's price of that gun), US cents; ammo is not sold alone and counts 0. Null for a product that is not a kit.
+ */
+export function kitPartsUsdCents(p: StoreProduct): number | null {
+  if (p.section !== "kit" || !p.items) return null;
+  let sum = 0;
+  for (const it of p.items) {
+    const part = STORE_PRODUCTS.find((x) => x.section === "gear" && x.items?.[0]?.def === it.def);
+    if (!part) return null;
+    sum += part.usdCents;
+  }
+  return sum;
+}

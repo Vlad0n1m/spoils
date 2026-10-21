@@ -7,10 +7,12 @@ import {
   CONTAINER,
   CR,
   MARKET,
+  MARKET_CURRENCIES,
   armorPct,
   armorPoints,
   cosmeticDef,
   crCosmetics,
+  crMarketFee,
   dogTagPairMult,
   junkSellCr,
   levelForXp,
@@ -86,10 +88,12 @@ test("junk table: 16 ids, economy CR prices, all real defs", () => {
   assert.equal(dogTagCr(-5), DOG_TAG.BASE_CR);
 });
 
-test("market (loot v2): the fee is the rules book's ITEM_SINKS.MARKET_FEE; no CR lot fields are left", () => {
+test("market: the fee is the rules book's ITEM_SINKS.MARKET_FEE; CR lots are back since 21.10 (whole CR, crMarketFee rounds down)", () => {
   assert.equal(MARKET.FEE_BPS, Math.round(ITEM_SINKS.MARKET_FEE * 10_000));
   assert.equal(MARKET.FEE_BPS, 500);
-  assert.deepEqual(Object.keys(MARKET).sort(), ["FEE_BPS", "LISTING_TTL_MS", "MAX_ACTIVE_LISTINGS", "SELL_UNLOCK_LEVEL"]);
+  assert.deepEqual(Object.keys(MARKET).sort(), ["CR_PRICE_MAX", "FEE_BPS", "LISTING_TTL_MS", "MAX_ACTIVE_LISTINGS", "SELL_UNLOCK_LEVEL"]);
+  assert.deepEqual(MARKET_CURRENCIES, ["cr", "spoils"]);
+  assert.deepEqual([crMarketFee(1), crMarketFee(19), crMarketFee(20), crMarketFee(2_000)], [0, 0, 1, 100]);
 });
 
 test("CR cosmetics (HW §10.11): titles, kill-feed sprays and banners, priced within CR_FLOW.COSMETIC_CR, never a store category", () => {
