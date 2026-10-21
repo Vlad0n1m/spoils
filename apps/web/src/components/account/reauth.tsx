@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { useSession } from "@/lib/session-context";
-import { isIdosAccountEmail } from "@/lib/edition";
+import { isPlaceholderEmail } from "@/lib/edition";
 import { idosClientSession } from "@/lib/idos/client-session";
 import { onEnterKey } from "@/lib/enter-key";
 import { WalletChooser } from "@/components/wallet/wallet-chooser";
@@ -82,7 +82,7 @@ const field =
 function ReauthDialog({ onDone }: { onDone: (ok: boolean) => void }) {
   const { user } = useSession();
   const idos = idosClientSession();
-  const hasPassword = !!user && !user.isGuest && !isIdosAccountEmail(user.email);
+  const hasPassword = !!user && !user.isGuest && !isPlaceholderEmail(user.email);
   const wallet = useWalletLink();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);

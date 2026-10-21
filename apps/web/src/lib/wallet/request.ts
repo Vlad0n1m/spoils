@@ -2,7 +2,7 @@
  * Request helpers of the /api/wallet/link routes (server only).
  */
 import { z } from "zod";
-import { LOGIN_LIMITS, LoginLimiter } from "../auth-rate-limit";
+import { KeyedBucket, LOGIN_LIMITS, LoginLimiter } from "../auth-rate-limit";
 import type { LinkProof } from "./verify";
 
 /**
@@ -11,6 +11,19 @@ import type { LinkProof } from "./verify";
  * window. Its own instance, so wallet attempts and sign-ins do not share buckets.
  */
 export const walletLinkLimiter = new LoginLimiter(LOGIN_LIMITS);
+
+/**
+ * Wallet sign-in (POST /api/auth/wallet): the same throttle, its failures keyed by the client IP (not by
+ * the address: anyone may post junk naming someone else's wallet, which must not lock its owner out). An
+ * ed25519 signature cannot be guessed anyway; this only caps the work a client can cause.
+ */
+export const walletLoginLimiter = new LoginLimiter(LOGIN_LIMITS);
+
+/**
+ * Wallet sign-in challenges (POST /api/auth/wallet/nonce) per client IP: the sign-in sheet fetches one when it
+ * opens and after each attempt, so 20 at once, then one every 15 s. Each is a row (pruned an hour after expiry).
+ */
+export const walletNonceLimiter = new KeyedBucket({ burst: 20, refillMs: 15_000, maxKeys: 10_000 });
 
 const HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/;
 /** Local development hosts: allowed while SIWS_ALLOWED_HOSTS is unset. */

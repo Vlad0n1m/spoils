@@ -156,6 +156,11 @@ export const users = pgTable(
     worldServer: text("world_server"),
     // --- WP-8 --- (migration 035, HW §8.5): `First crossing` done and its bound evac flare granted (once a player).
     firstCrossingAt: timestamp("first_crossing_at", { withTimezone: true }),
+    /**
+     * Wallet sign-up (lib/wallet/login.ts, migration 042): the account got a generated nickname and may pick
+     * its own once until this time (POST /api/auth/wallet/nickname). NULL = no free pick.
+     */
+    nicknamePickUntil: timestamp("nickname_pick_until", { withTimezone: true }),
   },
   (t) => ({
     emailIdx: uniqueIndex("users_email_idx").on(t.email),
@@ -245,6 +250,30 @@ export const walletLinkNonces = pgTable(
   (t) => ({
     userIdx: index("wallet_link_nonces_user_idx").on(t.userId),
     expiresIdx: index("wallet_link_nonces_expires_idx").on(t.expiresAt),
+  }),
+);
+
+/**
+ * Sign-In with Solana challenges of the wallet sign-in (lib/wallet/login.ts, migration 042): issued to
+ * whoever asks (the signer may have no account yet), valid 10 minutes, single use (used_at is set by the
+ * first verify attempt that carries it, whatever its outcome). Separate from wallet_link_nonces, so a link
+ * signature can never be replayed as a sign-in. Rows an hour past expiry are pruned when new ones are issued.
+ */
+export const walletLoginNonces = pgTable(
+  "wallet_login_nonces",
+  {
+    nonce: text("nonce").primaryKey(),
+    /** SIWS domain (request Host) and URI (origin) the message must carry. */
+    domain: text("domain").notNull(),
+    uri: text("uri").notNull(),
+    /** SIWS Chain ID: devnet | testnet | mainnet. */
+    chainId: text("chain_id").notNull(),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (t) => ({
+    expiresIdx: index("wallet_login_nonces_expires_idx").on(t.expiresAt),
   }),
 );
 

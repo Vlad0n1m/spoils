@@ -4,15 +4,30 @@ import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { guestPlayUiEnabled } from "@/lib/client-env";
 import { usePlay } from "@/lib/lobby/lobby-context";
+import { useSession } from "@/lib/session-context";
+import { forgetLastRaidSeen } from "@/lib/lobby/news-seen";
+import { useAppClient } from "@/hooks/use-app-client";
+import { WalletSignIn } from "@/components/wallet/wallet-sign-in";
+import { useInIdosClient } from "./use-idos-frame";
 
 /**
- * PLAY without a session (WORLD v6 spec §6.5, draft C §7.4; one tap since FTUE 11.10): Play as guest
- * drops in at once (the server names the guest, the account menu renames it), or Sign in / Register.
- * Escape, the backdrop and Not now close it. A landscape phone gets a compact sheet that scrolls when
- * it still doesn't fit, so Not now stays reachable.
+ * PLAY without a session (WORLD v6 spec §6.5, draft C §7.4; one tap since FTUE 11.10). Escape, the backdrop
+ * and Not now close it. A landscape phone gets a compact sheet that scrolls when it still doesn't fit, so
+ * Not now stays reachable.
+ * - Seeker / the Android app (lib/app-client.ts; Vlad 21.10): Connect Seeker wallet first (sign in or sign up
+ *   with the Seed Vault through the Mobile Wallet Adapter), then Play as guest; email is a small secondary
+ *   link. No iDos Games sign-in here.
+ * - The browser: Play as guest drops in at once (the server names the guest), or Sign in / Register by
+ *   email, or Sign in with wallet (Phantom & co.).
+ * - Inside the iDos client: unchanged (iDos signs the player in itself; iDos blocks wallet hosts).
  */
 export function SignInSheet({ onClose }: { onClose: () => void }) {
   const { guest } = usePlay();
+  const { setUser, refresh } = useSession();
+  const client = useAppClient();
+  const inIdos = useInIdosClient();
+  const app = client !== "web" && !inIdos;
+  const wallet = !inIdos;
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     title.current?.focus();
@@ -22,6 +37,34 @@ export function SignInSheet({ onClose }: { onClose: () => void }) {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const walletButton = (primary: boolean) => (
+    <WalletSignIn
+      client={client}
+      hint={primary}
+      buttonClassName={primary ? "toon-btn min-h-14 w-full text-xl tracking-wide short:min-h-12 short:text-lg" : "toon-btn-ghost min-h-12 w-full text-base short:min-h-11"}
+      onSignedIn={(user, done) => {
+        if (done.carried) forgetLastRaidSeen();
+        setUser(user);
+        void refresh();
+        onClose();
+      }}
+    />
+  );
+
+  const playAsGuest = (primary: boolean) => (
+    <button
+      type="button"
+      onClick={() => {
+        // Inside the tap: the drop asks for fullscreen on phones (browsers allow it only here).
+        guest();
+        onClose();
+      }}
+      className={primary ? "toon-btn min-h-14 text-xl tracking-wide short:min-h-12 short:text-lg" : "toon-btn-ghost min-h-12 text-base short:min-h-11"}
+    >
+      <span className="optical-center">Play as guest</span>
+    </button>
+  );
 
   return (
     <div
@@ -38,24 +81,33 @@ export function SignInSheet({ onClose }: { onClose: () => void }) {
           Ready to drop?
         </h2>
         <p className="font-body mx-auto mt-3 max-w-[40ch] text-base text-white/75 short:mt-1 short:text-sm">
-          {guestPlayUiEnabled
-            ? "No sign-up needed: drop in as a guest right now. Register any time to keep your raider, stash, XP and rank."
-            : "Register to keep your raider, stash, XP and rank."}
+          {app
+            ? client === "seeker"
+              ? "Your Seeker wallet is your account: one tap signs you in, or makes it. Keeps your raider, stash and rank."
+              : "Your Solana wallet is your account: one tap signs you in, or makes it. Keeps your raider, stash and rank."
+            : guestPlayUiEnabled
+              ? "No sign-up needed: drop in as a guest right now. Register any time to keep your raider, stash, XP and rank."
+              : "Register to keep your raider, stash, XP and rank."}
         </p>
         <div className="mt-6 flex flex-col gap-3 short:mt-3 short:gap-2">
-          {guestPlayUiEnabled ? (
+          {app ? (
             <>
-              <button
-                type="button"
-                onClick={() => {
-                  // Inside the tap: the drop asks for fullscreen on phones (browsers allow it only here).
-                  guest();
-                  onClose();
-                }}
-                className="toon-btn min-h-14 text-xl tracking-wide short:min-h-12 short:text-lg"
-              >
-                <span className="optical-center">Play as guest</span>
-              </button>
+              {walletButton(true)}
+              {guestPlayUiEnabled && playAsGuest(false)}
+              <p className="font-body text-sm text-white/60">
+                Or use email:{" "}
+                <Link prefetch={false} href="/auth/login?next=/play" className="font-semibold text-white/85 underline underline-offset-4 hover:text-white">
+                  Sign in
+                </Link>{" "}
+                ·{" "}
+                <Link prefetch={false} href="/auth/register?next=/play" className="font-semibold text-white/85 underline underline-offset-4 hover:text-white">
+                  Register
+                </Link>
+              </p>
+            </>
+          ) : guestPlayUiEnabled ? (
+            <>
+              {playAsGuest(true)}
               <div className="grid grid-cols-2 gap-3 short:gap-2">
                 <Link prefetch={false} href="/auth/login?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
                   <span className="optical-center">Sign in</span>
@@ -64,6 +116,7 @@ export function SignInSheet({ onClose }: { onClose: () => void }) {
                   <span className="optical-center">Register</span>
                 </Link>
               </div>
+              {wallet && walletButton(false)}
             </>
           ) : (
             <>
@@ -73,6 +126,7 @@ export function SignInSheet({ onClose }: { onClose: () => void }) {
               <Link prefetch={false} href="/auth/login?next=/play" className="toon-btn-ghost min-h-12 text-base short:min-h-11">
                 <span className="optical-center">Sign in</span>
               </Link>
+              {wallet && walletButton(false)}
             </>
           )}
           <button type="button" onClick={onClose} className="font-body mt-1 min-h-10 text-sm font-semibold text-white/75 underline-offset-4 hover:text-white hover:underline short:mt-0">

@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { users } from "@/db/schema";
 import { clientIp, registerLimiter } from "@/lib/auth-rate-limit";
-import { isIdosAccountEmail } from "@/lib/edition";
+import { isIdosAccountEmail, isPlaceholderEmail } from "@/lib/edition";
 import { apiError, caller, json, readJson, registeredOnly } from "@/lib/lobby/route-helpers";
 import { BcryptBusyError, hashPassword } from "@/lib/password";
 import { checkSameOriginRequest } from "@/lib/request-guard";
@@ -18,8 +18,8 @@ const bodySchema = z.object({
 
 /**
  * POST /api/account/email { email, password } → { status: "ok", email }: an account made by the iDos
- * sign-in (placeholder email, no password) gets a real email login, so it can also be used on the
- * main site. 400 bad_body, 401/403 (signed out / guest), 409 has_email (the account already has
+ * sign-in or the wallet sign-in (placeholder email, no password) gets a real email login, so it can also
+ * be used on the main site (or without the wallet). 400 bad_body, 401/403 (signed out / guest), 409 has_email (the account already has
  * one) / email_taken, 429 rate_limited, 503 busy.
  */
 export async function POST(req: Request) {
@@ -38,7 +38,7 @@ export async function POST(req: Request) {
 
   const [me] = await db.select({ email: users.email }).from(users).where(eq(users.id, c.userId)).limit(1);
   if (!me) return apiError(401, "unauthenticated", "Sign in first.");
-  if (!isIdosAccountEmail(me.email)) return apiError(409, "has_email", "This account already has an email login.");
+  if (!isPlaceholderEmail(me.email)) return apiError(409, "has_email", "This account already has an email login.");
   const [dup] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
   if (dup) return apiError(409, "email_taken", "That email is already used by another account.");
 

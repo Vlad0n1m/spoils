@@ -9,7 +9,9 @@ import { useInIdosClient } from "./use-idos-frame";
 import { LinkAccountsDialog } from "@/components/account/link-accounts";
 import { AccountSafetyDialog } from "@/components/account/account-safety";
 import { GuestNicknameDialog } from "./guest-nickname-dialog";
-import { isIdosAccountEmail } from "@/lib/edition";
+import { isIdosAccountEmail, isWalletAccountEmail } from "@/lib/edition";
+import { useAppClient } from "@/hooks/use-app-client";
+import { walletSignInLabel } from "@/components/wallet/wallet-sign-in";
 import { playPageUrl } from "@/lib/play-url";
 
 const item =
@@ -18,8 +20,9 @@ const item =
 /**
  * Account menu (WORLD v6 spec §6.2): ☰ in the top bar. Signed in: nick, email, the linked Solana
  * wallet (short address + copy) or Connect wallet, Wallet, Economy stats, Sign out. Guest: Change
- * nickname (one-tap guest play names the guest itself), Register to keep your raider, Sign out.
- * Signed out: Sign in, Register.
+ * nickname (one-tap guest play names the guest itself), Register to keep your raider, Sign in with wallet
+ * (Connect Seeker wallet in the Android app; not in the iDos client), Sign out.
+ * Signed out: Sign in with wallet, Sign in, Register.
  * Closes on Escape (focus back to the button) and on an outside click.
  * Account & payouts (WP-13: payout address, account standing and appeals, Log out everywhere;
  * components/account/account-safety.tsx) for registered users.
@@ -33,6 +36,7 @@ export function AccountMenu() {
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
   const inIdos = useInIdosClient();
+  const client = useAppClient();
   const [linking, setLinking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [safety, setSafety] = useState(false);
@@ -88,7 +92,7 @@ export function AccountMenu() {
           {user ? (
             <div className="border-b-2 border-black/40 px-3 pb-3 pt-2">
               <p className="truncate text-base tracking-wide text-white">{user.nickname}</p>
-              <p className="font-body mt-1 truncate text-xs lg:text-[0.8125rem] text-white/75">{sessionKind === "guest" ? "Guest · loot isn't kept" : isIdosAccountEmail(user.email) ? "iDos Games account" : user.email}</p>
+              <p className="font-body mt-1 truncate text-xs lg:text-[0.8125rem] text-white/75">{sessionKind === "guest" ? "Guest · loot isn't kept" : isIdosAccountEmail(user.email) ? "iDos Games account" : isWalletAccountEmail(user.email) ? "Solana wallet account" : user.email}</p>
             </div>
           ) : (
             <p className="font-body px-3 pb-3 pt-2 text-sm text-white/70">Not signed in</p>
@@ -137,10 +141,20 @@ export function AccountMenu() {
                 <Link prefetch={false} href="/auth/register?next=/play" className={clsx(item, "text-zooa-lime")}>
                   Register to keep your raider
                 </Link>
+                {!inIdos && (
+                  <Link prefetch={false} href="/auth/login?next=/play" className={item}>
+                    {walletSignInLabel(client)}
+                  </Link>
+                )}
               </>
             )}
             {sessionKind === "anon" ? (
               <>
+                {!inIdos && (
+                  <Link prefetch={false} href="/auth/login?next=/play" className={clsx(item, client !== "web" && "text-zooa-lime")}>
+                    {walletSignInLabel(client)}
+                  </Link>
+                )}
                 <Link prefetch={false} href="/auth/login?next=/play" className={item}>
                   Sign in
                 </Link>

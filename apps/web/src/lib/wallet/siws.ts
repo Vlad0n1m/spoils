@@ -23,6 +23,8 @@ import { BRAND } from "../brand";
 import type { SiwsChainId } from "./cluster";
 
 export const SIWS_STATEMENT = `Link this wallet to your ${BRAND.name} account`;
+/** Statement of the wallet sign-in (lib/wallet/login.ts): differs from the link one, so neither proof passes as the other. */
+export const SIWS_LOGIN_STATEMENT = `Sign in to ${BRAND.name} with this wallet`;
 export const SIWS_VERSION = "1";
 
 /** EIP-4361 nonce: at least 8 alphanumeric characters (the server issues 32 hex). */
@@ -43,7 +45,7 @@ export interface SiwsFields {
   resources?: string[];
 }
 
-/** What POST /api/wallet/link/nonce returns: every field except the address, which the wallet adds. */
+/** What POST /api/wallet/link/nonce (and /api/auth/wallet/nonce) returns: every field except the address, which the wallet adds. */
 export interface SiwsChallenge {
   domain: string;
   statement: string;
