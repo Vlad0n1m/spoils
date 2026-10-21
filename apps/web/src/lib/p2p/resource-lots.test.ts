@@ -3,7 +3,8 @@
  * resource-lots.ts) against the package's own test database: list (the bounds, the non-scoring units first, the open
  * lots limit shared with gear), the units' `listed` state, cancel and lazy expiry back to the stash, reserve → the
  * buyer's wallet pays (fixture transaction, fake RPC) → the real `p2p_res` grant moves the units once with clean =
- * false, the stash's Resources section (resource_stash_v) on both sides.
+ * false, the stash's Resources section (resource_stash_v) on both sides; CR lots (pivot 21.10): no wallet, bought at once,
+ * the fee burned.
  * Run (from apps/web): DATABASE_URL=postgresql://localhost:5432/extract_test_wp_10_events \
  *   ../game-server/node_modules/.bin/tsx --test src/lib/p2p/resource-lots.test.ts
  */
@@ -22,7 +23,7 @@ import { payMemo } from "../spoils-pay/rules";
 import { paymentTxFixture } from "../spoils-pay/test-fixtures";
 import { getStash } from "../inventory/stash";
 import { P2P, createP2pListing } from "./market";
-import { P2P_RES_REASON, browseResourceLots, cancelResourceLot, createResourceLot, expireResourceLots, myResourceLots, reserveResourceLot } from "./resource-lots";
+import { P2P_RES_REASON, browseResourceLots, buyCrResourceLot, cancelResourceLot, createResourceLot, expireResourceLots, myResourceLots, reserveResourceLot } from "./resource-lots";
 
 const { db, pool } = openTestDb();
 before(() => lockTestDb(pool));
@@ -149,4 +150,36 @@ test("cancel and lazy expiry give the units back; a lot can be bought once: the 
   assert.deepEqual((await getStash(db, buyer.id, NOW))!.resources, [{ resource: "oil", def: "res_oil", units: 12, bp: 12, own: 0, listed: 0, donateBy: null }]);
   assert.equal((await myResourceLots(db, seller.id, 50, NOW)).find((l) => l.id === c.listingId)!.status, "sold");
   assert.deepEqual(await reserveResourceLot(db, buyer.id, c.listingId, { cfg: CFG, now: () => NOW }), { ok: false, code: "gone" });
+});
+
+test("CR resource lot: no wallet needed; bought at once for CR (fee burned), the units move with clean = false; refusals", async () => {
+  const seller = await player(null);
+  const buyer = await player(null);
+  await db.execute(sql`update users set credits = 3000 where id = ${buyer.id}`);
+  await stashUnits(seller.id, 12);
+  const sellerBefore = Number((await db.execute<{ credits: string }>(sql`select credits from users where id = ${seller.id}`)).rows[0]!.credits);
+  const lot = await createResourceLot(db, seller.id, { resource: "oil", units: 10, price: 2_000, currency: "cr" }, LIST);
+  assert.ok(lot.ok, JSON.stringify(lot));
+  const [dto] = await browseResourceLots(db, { viewerId: buyer.id, resource: null, now: NOW });
+  assert.equal(dto!.currency, "cr");
+  // The SPOILS rails refuse a CR lot; the seller cannot buy his own.
+  const viaRails = await reserveResourceLot(db, buyer.id, lot.listingId, { cfg: CFG, now: () => NOW });
+  assert.equal(!viaRails.ok && viaRails.code, "cr_lot");
+  assert.deepEqual(await buyCrResourceLot(db, seller.id, lot.listingId, NOW), { ok: false, code: "own_listing" });
+  const poor = await player(null);
+  await db.execute(sql`update users set credits = 10 where id = ${poor.id}`);
+  assert.deepEqual(await buyCrResourceLot(db, poor.id, lot.listingId, NOW), { ok: false, code: "no_credits" });
+  const r = await buyCrResourceLot(db, buyer.id, lot.listingId, NOW);
+  assert.deepEqual(r, { ok: true, listingId: lot.listingId, units: 10, price: 2_000, credits: 1_000 });
+  const sellerAfter = Number((await db.execute<{ credits: string }>(sql`select credits from users where id = ${seller.id}`)).rows[0]!.credits);
+  assert.equal(sellerAfter - sellerBefore, 1_900);
+  const moved = await db.execute<{ n: number; clean: boolean }>(sql`select count(*)::int as n, bool_or(clean) as clean from resource_units where owner = ${buyer.id}::uuid and state = 'in_stash'`);
+  assert.deepEqual({ n: Number(moved.rows[0]!.n), clean: moved.rows[0]!.clean }, { n: 10, clean: false });
+  assert.deepEqual(await buyCrResourceLot(db, poor.id, lot.listingId, NOW), { ok: false, code: "gone" });
+  // A SPOILS lot is never bought with CR.
+  const walleted = await player();
+  await stashUnits(walleted.id, 5);
+  const sp = await createResourceLot(db, walleted.id, { resource: "oil", units: 5, price: 500 }, LIST);
+  assert.ok(sp.ok);
+  assert.deepEqual(await buyCrResourceLot(db, buyer.id, sp.listingId, NOW), { ok: false, code: "spoils_lot" });
 });

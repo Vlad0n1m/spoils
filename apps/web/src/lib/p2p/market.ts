@@ -1,15 +1,17 @@
 /**
- * Player market in SPOILS (Shop · Market; docs/SPOILS_ECONOMY_V2.md «Сделано: рынок», GAME_DESIGN §17
- * for the rules kept). Replaced the CR lots and the SOL escrow (both removed by loot v2, WP-3).
+ * Player market (Shop · Market; docs/SPOILS_ECONOMY_V2.md «Рынок», GAME_DESIGN §17 for the rules kept). A lot is
+ * priced in CR or in SPOILS (pivot 21.10; `currency`, migration 042).
  *
  * - List: a stash unique (not bound, trade lock spent, durability ≥ ITEM_SINKS.LIST_MIN_DUR — loot v2,
- *   HW §10.12 — a weapon / armor / backpack) at a whole-SPOILS price; the lot shows durability and its
- *   maximum. The seller needs a linked wallet (the money goes straight to it), the market
- *   unlock level and fewer than MAX_ACTIVE open lots. The item moves to `listed`. Lots live 7 days.
- * - Buy: the buyer reserves the lot with a payment intent of the SPOILS rails (reason "p2p", ref
- *   `<lot>.<reserve_n>`, splits p2pSplits(seller wallet): 95 % to the seller, 5 % fee 50/50 owner /
- *   pool). The buyer's wallet pays everyone in one transaction; on the verified payment the grant
- *   (./grant.ts) moves the item once. No custody, no CR, no price band, no purchase limits (Vlad).
+ *   HW §10.12 — a weapon / armor / backpack) at a whole price in CR (1…MARKET.CR_PRICE_MAX) or in SPOILS; the lot
+ *   shows durability and its maximum. A SPOILS lot needs the seller's linked wallet (the money goes straight to it);
+ *   both need the market unlock level and fewer than MAX_ACTIVE open lots. The item moves to `listed`. Lots live 7 days.
+ * - Buy a CR lot (buyCrListing): at once, in one transaction — the buyer's CR to the seller minus the 5 % fee (burned),
+ *   the item to the buyer (./cr.ts). No wallets.
+ * - Buy a SPOILS lot: the buyer reserves the lot with a payment intent of the SPOILS rails (reason "p2p", ref
+ *   `<lot>.<reserve_n>`, splits p2pSplits(seller wallet): 95 % to the seller, the 5 % fee to the owner). The buyer's
+ *   wallet pays everyone in one transaction; on the verified payment the grant (./grant.ts) moves the item once. No
+ *   custody, no price band, no purchase limits (Vlad). The board shows a SPOILS price in USD at the live rate too.
  * - A reservation is live while reserved_until is ahead (intent TTL + a grace for a transaction signed
  *   just before the TTL) or while its intent has a signature in flight / is paid. A live reservation
  *   blocks other buyers, cancel and expiry, so a paid lot can always be delivered.
@@ -18,13 +20,14 @@
  */
 import { randomUUID } from "node:crypto";
 import { sql, type SQL } from "drizzle-orm";
-import { ITEM_SINKS, MARKET, templateKey, type ItemCat } from "@extract/shared";
+import { ITEM_SINKS, MARKET, templateKey, type ItemCat, type MarketCurrency } from "@extract/shared";
 import type { Db } from "../inventory/db";
 import { applyMove, isUuid, lockItem } from "../inventory/transition";
 import { PARAM, pausedParam } from "../economy/params";
 import { INTENT_TTL_MS, cancelIntent, createIntent, getIntent, type CreateDeps, type IntentDto } from "../spoils-pay/ledger";
 import { P2P_FEE_BPS, isWholeSpoils, p2pSplits } from "../spoils-pay/rules";
 import { P2P_REASON, p2pRefId } from "./grant";
+import { isCrPrice, settleCrLot } from "./cr";
 
 export const P2P = {
   MAX_ACTIVE: MARKET.MAX_ACTIVE_LISTINGS,
@@ -72,11 +75,12 @@ export async function createP2pListing(
   db: Db,
   sellerId: string,
   itemId: string,
-  priceSpoils: number,
-  opts: { sellUnlockLevel: number; now?: Date },
+  price: number,
+  opts: { sellUnlockLevel: number; now?: Date; currency?: MarketCurrency },
 ): Promise<P2pListResult> {
   const now = opts.now ?? new Date();
-  if (!isWholeSpoils(priceSpoils)) return { ok: false, code: "bad_price" };
+  const currency: MarketCurrency = opts.currency ?? "spoils";
+  if (currency === "cr" ? !isCrPrice(price) : !isWholeSpoils(price)) return { ok: false, code: "bad_price" };
   if (!isUuid(sellerId)) return { ok: false, code: "no_user" };
   if (await pausedParam(db, PARAM.MARKET_PAUSED)) return { ok: false, code: "market_paused" };
   try {
@@ -84,7 +88,8 @@ export async function createP2pListing(
       const u = await tx.execute<{ level: number; wallet_pubkey: string | null }>(sql`select level, wallet_pubkey from users where id = ${sellerId} for update`);
       const user = u.rows[0];
       if (!user) throw new Abort<P2pListErr>("no_user");
-      if (!user.wallet_pubkey) throw new Abort<P2pListErr>("no_wallet");
+      // A CR lot needs no wallet: the CR ledger settles it.
+      if (currency === "spoils" && !user.wallet_pubkey) throw new Abort<P2pListErr>("no_wallet");
       if (Number(user.level) < opts.sellUnlockLevel) throw new Abort<P2pListErr>("level_locked");
       // Unique and resource lots together (WP-10, lib/p2p/resource-lots.ts counts the same two): both lock the seller first.
       const open = await tx.execute<{ n: number }>(sql`
@@ -104,8 +109,8 @@ export async function createP2pListing(
       const expires = new Date(now.getTime() + P2P.TTL_MS);
       await applyMove(tx, it, { state: "listed" }, { reason: "p2p_list", refId: listingId });
       await tx.execute(sql`
-        insert into spoils_listings (id, item_id, seller_id, template, price_spoils, status, created_at, expires_at)
-        values (${listingId}, ${it.id}, ${sellerId}, ${template}, ${priceSpoils}, 'active', ${now}, ${expires})`);
+        insert into spoils_listings (id, item_id, seller_id, template, price_spoils, currency, status, created_at, expires_at)
+        values (${listingId}, ${it.id}, ${sellerId}, ${template}, ${price}, ${currency}, 'active', ${now}, ${expires})`);
       return { ok: true, listingId, expiresAt: expires.getTime() } as const;
     });
   } catch (e) {
@@ -115,11 +120,23 @@ export async function createP2pListing(
   }
 }
 
-type LotRow = { id: string; item_id: string; seller_id: string; status: string; price_spoils: string; expires_at: Date; reserve_n: number; reserved_by: string | null; intent_id: string | null; live: boolean };
+type LotRow = {
+  id: string;
+  item_id: string;
+  seller_id: string;
+  status: string;
+  price_spoils: string;
+  currency: MarketCurrency;
+  expires_at: Date;
+  reserve_n: number;
+  reserved_by: string | null;
+  intent_id: string | null;
+  live: boolean;
+};
 
 async function lockLot(tx: Parameters<Parameters<Db["transaction"]>[0]>[0], id: string, now: Date): Promise<LotRow | null> {
   const r = await tx.execute<LotRow>(sql`
-    select l.id, l.item_id, l.seller_id, l.status, l.price_spoils, l.expires_at, l.reserve_n, l.reserved_by, l.intent_id,
+    select l.id, l.item_id, l.seller_id, l.status, l.price_spoils, l.currency, l.expires_at, l.reserve_n, l.reserved_by, l.intent_id,
       ${liveSql(now)} as live
     from spoils_listings l where l.id = ${id} for update`);
   return r.rows[0] ?? null;
@@ -164,7 +181,21 @@ export async function expireP2pListings(db: Db, now = new Date(), limit = 200): 
 
 // ------------------------------------------------------------------------------------------ buy
 
-export type P2pBuyErr = "not_found" | "gone" | "expired" | "own_listing" | "reserved" | "no_wallet" | "seller_no_wallet" | "same_wallet" | "market_paused";
+export type P2pBuyErr =
+  | "not_found"
+  | "gone"
+  | "expired"
+  | "own_listing"
+  | "reserved"
+  | "no_wallet"
+  | "seller_no_wallet"
+  | "same_wallet"
+  | "market_paused"
+  /** A CR lot asked for a SPOILS payment (buy it with buyCrListing). */
+  | "cr_lot"
+  /** A SPOILS lot asked for CR (pay it through the rails). */
+  | "spoils_lot"
+  | "no_credits";
 
 export type P2pBuyResult = { ok: true; intent: IntentDto; resumed: boolean } | { ok: false; code: P2pBuyErr };
 
@@ -184,6 +215,7 @@ export async function reserveP2pListing(db: Db, buyerId: string, listingId: stri
       if (!l) throw new Abort<P2pBuyErr>("not_found");
       if (l.status !== "active") throw new Abort<P2pBuyErr>("gone");
       if (l.seller_id === buyerId) throw new Abort<P2pBuyErr>("own_listing");
+      if (l.currency === "cr") throw new Abort<P2pBuyErr>("cr_lot");
       const w = await tx.execute<{ id: string; wallet_pubkey: string | null }>(sql`select id, wallet_pubkey from users where id in (${buyerId}, ${l.seller_id})`);
       const buyerWallet = w.rows.find((x) => x.id === buyerId)?.wallet_pubkey ?? null;
       const sellerWallet = w.rows.find((x) => x.id === l.seller_id)?.wallet_pubkey ?? null;
@@ -234,6 +266,38 @@ export async function reserveP2pListing(db: Db, buyerId: string, listingId: stri
   }
 }
 
+export type P2pCrBuyResult = { ok: true; listingId: string; itemId: string; price: number; credits: number } | { ok: false; code: P2pBuyErr };
+
+/**
+ * Buys a CR lot at once (module doc, ./cr.ts): the buyer's CR goes to the seller minus the fee, the item to the buyer's
+ * stash, the lot is sold — one transaction under the lot's row lock, so two buyers never both get it.
+ */
+export async function buyCrListing(db: Db, buyerId: string, listingId: string, now = new Date()): Promise<P2pCrBuyResult> {
+  if (!isUuid(listingId) || !isUuid(buyerId)) return { ok: false, code: "not_found" };
+  if (await pausedParam(db, PARAM.MARKET_PAUSED)) return { ok: false, code: "market_paused" };
+  try {
+    return await db.transaction(async (tx) => {
+      const l = await lockLot(tx, listingId, now);
+      if (!l) throw new Abort<P2pBuyErr>("not_found");
+      if (l.status !== "active") throw new Abort<P2pBuyErr>("gone");
+      if (l.currency !== "cr") throw new Abort<P2pBuyErr>("spoils_lot");
+      if (l.seller_id === buyerId) throw new Abort<P2pBuyErr>("own_listing");
+      if (new Date(l.expires_at).getTime() <= now.getTime()) throw new Abort<P2pBuyErr>("expired");
+      const it = await lockItem(tx, l.item_id);
+      if (!it || it.state !== "listed" || it.ownerId !== l.seller_id) throw new Abort<P2pBuyErr>("gone");
+      const price = Number(l.price_spoils);
+      const paid = await settleCrLot(tx, { buyerId, sellerId: l.seller_id, price, lotId: l.id });
+      if (!paid.ok) throw new Abort<P2pBuyErr>("no_credits");
+      await applyMove(tx, it, { state: "in_stash", ownerId: buyerId, matchId: null, loadoutId: null }, { reason: "p2p_buy", refId: l.id });
+      await tx.execute(sql`update spoils_listings set status = 'sold', buyer_id = ${buyerId}, closed_at = ${now} where id = ${l.id}`);
+      return { ok: true, listingId: l.id, itemId: it.id, price, credits: paid.buyerCredits } as const;
+    });
+  } catch (e) {
+    if (e instanceof Abort) return { ok: false, code: e.code as P2pBuyErr };
+    throw e;
+  }
+}
+
 /** The buyer abandons the payment before signing: the intent is cancelled and the lot freed. */
 export async function releaseP2pReservation(db: Db, buyerId: string, listingId: string): Promise<boolean> {
   if (!isUuid(listingId)) return false;
@@ -252,8 +316,10 @@ export interface P2pListingDto {
   template: string;
   seller: string;
   mine: boolean;
-  /** Whole SPOILS. */
+  /** Whole units of `currency`. */
   price: number;
+  /** CR (bought at once) or SPOILS (wallet to wallet; the board adds the USD at the live rate). */
+  currency: MarketCurrency;
   status: "active" | "sold" | "cancelled" | "expired";
   /** Another buyer is paying for it right now. */
   reserved: boolean;
@@ -275,6 +341,7 @@ type ReadRow = {
   seller_nick: string | null;
   template: string;
   price_spoils: string;
+  currency: MarketCurrency;
   status: P2pListingDto["status"];
   reserved_by: string | null;
   live: boolean;
@@ -292,6 +359,7 @@ function toDto(r: ReadRow, viewerId: string | null): P2pListingDto {
     seller: r.seller_nick ?? "?",
     mine: viewerId !== null && r.seller_id === viewerId,
     price: Number(r.price_spoils),
+    currency: r.currency === "cr" ? "cr" : "spoils",
     status: r.status,
     reserved: live && r.reserved_by !== viewerId,
     reservedByMe: live && viewerId !== null && r.reserved_by === viewerId,
@@ -305,25 +373,32 @@ export type P2pSort = "price_asc" | "price_desc" | "newest" | "rarity";
 export const P2P_SORTS: readonly P2pSort[] = ["price_asc", "price_desc", "newest", "rarity"];
 
 const COLS = (now: Date) => sql`l.id, l.item_id, i.def_id, i.rarity, i.durability, i.max_durability, l.seller_id, u.nickname as seller_nick,
-  l.template, l.price_spoils, l.status, l.reserved_by, ${liveSql(now)} as live, l.created_at, l.expires_at, l.closed_at`;
+  l.template, l.price_spoils, l.currency, l.status, l.reserved_by, ${liveSql(now)} as live, l.created_at, l.expires_at, l.closed_at`;
 
-export async function browseP2pListings(db: Db, q: { viewerId: string | null; cat?: ItemCat | "all"; sort?: P2pSort; limit?: number; now?: Date }): Promise<P2pListingDto[]> {
+export async function browseP2pListings(
+  db: Db,
+  q: { viewerId: string | null; cat?: ItemCat | "all"; sort?: P2pSort; limit?: number; now?: Date; currency?: MarketCurrency | "all" },
+): Promise<P2pListingDto[]> {
   const now = q.now ?? new Date();
   const limit = Math.max(1, Math.min(200, q.limit ?? 100));
   const prefix = q.cat && q.cat !== "all" ? `${q.cat}:` : null;
+  const cur = q.currency === "cr" || q.currency === "spoils" ? q.currency : null;
+  // Prices of two currencies do not compare: with both shown, the CR lots come first, each currency by its price.
+  const byCur = cur ? sql`` : sql`(l.currency = 'cr') desc, `;
   const order =
     q.sort === "price_desc"
-      ? sql`l.price_spoils desc, l.created_at desc`
+      ? sql`${byCur}l.price_spoils desc, l.created_at desc`
       : q.sort === "newest"
         ? sql`l.created_at desc`
         : q.sort === "rarity"
-          ? sql`i.rarity desc, l.price_spoils asc`
-          : sql`l.price_spoils asc, l.created_at asc`;
+          ? sql`i.rarity desc, ${byCur}l.price_spoils asc`
+          : sql`${byCur}l.price_spoils asc, l.created_at asc`;
   const r = await db.execute<ReadRow>(sql`
     select ${COLS(now)} from spoils_listings l
     join items i on i.id = l.item_id
     left join users u on u.id = l.seller_id
     where l.status = 'active' and l.expires_at > ${now} ${prefix ? sql`and l.template like ${prefix + "%"}` : sql``}
+      ${cur ? sql`and l.currency = ${cur}` : sql``}
     order by ${order} limit ${limit}`);
   return r.rows.map((x) => toDto(x, q.viewerId));
 }

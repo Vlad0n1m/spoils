@@ -39,13 +39,14 @@ function snapshot(now: number) {
   };
   const lot = (o: Partial<ResourceLotDto>): ResourceLotDto => ({
     id: "00000000-0000-4000-a000-0000000000b1", resource: "provisions", def: "res_provisions", units: 15, bp: 30, seller: "dust12df5", mine: false,
-    price: 450, status: "active", reserved: false, reservedByMe: false, createdAt: now - 20 * 60_000, expiresAt: now + 2 * D, closedAt: null, ...o,
+    price: 450, currency: "spoils", status: "active", reserved: false, reservedByMe: false, createdAt: now - 20 * 60_000, expiresAt: now + 2 * D, closedAt: null, ...o,
   });
   const theirs = lot({});
   const mine = lot({ id: "00000000-0000-4000-a000-0000000000b2", resource: "oil", def: "res_oil", units: 6, bp: 6, seller: "BenchIW", mine: true, price: 120, createdAt: now - 10 * 60_000 });
   const sold = lot({ id: "00000000-0000-4000-a000-0000000000b3", resource: "water", def: "res_water", units: 10, bp: 10, seller: "BenchIW", mine: true, price: 90, status: "sold", closedAt: now - H });
-  const rules = { lotMin: 5, lotMax: 100, feeBps: 500, maxActive: 10, ttlMs: 2 * D };
-  return { stash, donate, board: { lots: [theirs, mine], rules }, mine: { lots: [mine, sold], rules } };
+  const rules = { lotMin: 5, lotMax: 100, feeBps: 500, maxActive: 10, ttlMs: 2 * D, crPriceMax: 10_000_000 };
+  const crLot = lot({ id: "00000000-0000-4000-a000-0000000000b4", resource: "water", def: "res_water", units: 20, bp: 20, price: 2_400, currency: "cr" });
+  return { stash, donate, board: { lots: [crLot, theirs, mine], rules, usdPerSpoils: 0.0004 }, mine: { lots: [mine, sold], rules, usdPerSpoils: 0.0004 } };
 }
 
 const payer: SpoilsPayer = {
@@ -111,7 +112,7 @@ function Bench() {
           {said && <p className="font-body text-sm text-zooa-lime">{said}</p>}
         </section>
         <section data-bench="board">
-          <ResourceLotsBoard canBuy refreshKey={0} onBought={() => {}} payer={payer} />
+          <ResourceLotsBoard registered inIdos={false} credits={null} refreshKey={0} onBought={() => {}} payer={payer} />
         </section>
         <section data-bench="sell">
           <ResourceSell resources={snap.stash} feeBps={snap.board.rules.feeBps} onListed={() => {}} />

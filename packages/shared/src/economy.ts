@@ -848,7 +848,21 @@ export const MARKET = {
   MAX_ACTIVE_LISTINGS: 20,
   /** Alpha (06.10, Vlad): selling opens at level 1. Was 5. */
   SELL_UNLOCK_LEVEL: 1,
+  /**
+   * Pivot 21.10 (Vlad): a lot is priced in CR (settled on the CR ledger at once, the fee burned) or in SPOILS (the
+   * wallet-to-wallet rails). The highest CR price of one lot.
+   */
+  CR_PRICE_MAX: 10_000_000,
 } as const;
+
+/** The currencies a player-market lot may be priced in (pivot 21.10). */
+export type MarketCurrency = "cr" | "spoils";
+export const MARKET_CURRENCIES: readonly MarketCurrency[] = ["cr", "spoils"];
+
+/** The CR fee of a CR lot of `price` (MARKET.FEE_BPS, rounded down; a sink — nobody receives it). */
+export function crMarketFee(price: number): number {
+  return Math.floor((Math.max(0, Math.floor(price)) * MARKET.FEE_BPS) / 10_000);
+}
 
 
 // ---------------------------------------------------------------- progression

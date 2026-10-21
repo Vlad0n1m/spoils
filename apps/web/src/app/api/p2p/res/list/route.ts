@@ -8,10 +8,15 @@ import { payCaller, reply } from "@/lib/spoils-pay/server";
 
 export const dynamic = "force-dynamic";
 
-const bodySchema = z.object({ resource: z.string().min(1).max(24), units: z.number().int(), price: z.number().int().positive() });
+const bodySchema = z.object({
+  resource: z.string().min(1).max(24),
+  units: z.number().int(),
+  price: z.number().int().positive(),
+  currency: z.enum(["cr", "spoils"]).default("spoils"),
+});
 
 const MESSAGES: Record<ResLotListErr, string> = {
-  bad_price: "Set a whole number of SPOILS.",
+  bad_price: "Set a whole price: CR or SPOILS.",
   bad_units: resourceLotRuleLabel(),
   bad_resource: "Pick a resource.",
   no_user: "Sign in again.",
@@ -23,8 +28,8 @@ const MESSAGES: Record<ResLotListErr, string> = {
 };
 
 /**
- * POST /api/p2p/res/list { resource, units, price } → { listingId, expiresAt, units, bp }: puts RES_MARKET.LOT_MIN…LOT_MAX
- * units of one resource of the stash up for a whole-SPOILS price (lib/p2p/resource-lots.ts; HW §9.8). A bought unit builds
+ * POST /api/p2p/res/list { resource, units, price, currency? } → { listingId, expiresAt, units, bp }: puts RES_MARKET.LOT_MIN…
+ * LOT_MAX units of one resource of the stash up for a whole price in CR or in SPOILS (the default) (lib/p2p/resource-lots.ts; HW §9.8). A bought unit builds
  * the buyer's base but never scores (GS P-4 p. 2).
  */
 export async function POST(req: Request) {
