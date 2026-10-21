@@ -272,6 +272,36 @@ export interface FogStats {
   cpuMs: number;
 }
 
+/** Everything the fog RT depends on, flattened (fogFrameSame / rememberFogFrame). */
+function fogKey(f: FogFrame, i: number): number {
+  switch (i) {
+    case 0: return f.eye.x;
+    case 1: return f.eye.y;
+    case 2: return f.eye.aim;
+    case 3: return f.eye.range;
+    case 4: return f.camX;
+    case 5: return f.camY;
+    case 6: return f.zoom;
+    case 7: return f.screenW;
+    case 8: return f.screenH;
+    case 9: return f.look.color;
+    default: return f.look.alpha;
+  }
+}
+const FOG_KEYS = 11;
+
+/** Same inputs as the frame `last` remembers: the vision RT would come out identical. */
+export function fogFrameSame(last: readonly number[], f: FogFrame): boolean {
+  if (last.length !== FOG_KEYS) return false;
+  for (let i = 0; i < FOG_KEYS; i++) if (last[i] !== fogKey(f, i)) return false;
+  return true;
+}
+
+export function rememberFogFrame(last: number[], f: FogFrame): void {
+  last.length = FOG_KEYS;
+  for (let i = 0; i < FOG_KEYS; i++) last[i] = fogKey(f, i);
+}
+
 /** The fog pass. Create after the map is known; add `sprite` above the world. */
 export class FogOfWar {
   /** Screen-space composite of the visibility RT. */
@@ -290,6 +320,8 @@ export class FogOfWar {
   private readonly coneTex: Texture;
   private readonly awareTex: Texture;
   private prevN = 0;
+  /** The inputs of the last drawn RT (fogFrameSame). */
+  private readonly last: number[] = [];
   private w = 0;
   private h = 0;
   private destroyed = false;
@@ -348,6 +380,12 @@ export class FogOfWar {
     const t0 = performance.now();
     if (Math.round(f.screenW) !== this.w || Math.round(f.screenH) !== this.h) this.resize(f.screenW, f.screenH);
     const { eye, look } = f;
+    // Nothing moved (looting, the inventory open, a still camera): the RT from the last frame is this frame's.
+    if (fogFrameSame(this.last, f)) {
+      this.stats.cpuMs = performance.now() - t0;
+      return;
+    }
+    rememberFogFrame(this.last, f);
 
     this.dark.tint = look.color;
     this.dark.alpha = look.alpha;
@@ -382,6 +420,7 @@ export class FogOfWar {
     this.rt = RenderTexture.create({ width: this.w, height: this.h, resolution: FOG.RT_RES, antialias: false });
     this.sprite.texture = this.rt;
     old.destroy(true);
+    this.last.length = 0;
     this.dark.width = this.w;
     this.dark.height = this.h;
   }

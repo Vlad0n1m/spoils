@@ -101,6 +101,7 @@ import { EXPIRE_FADE_TAU_MS, expiryBlink, expiryFading } from "./expiry";
 import { InputController, sampleAim, type GrenadeAim, type TouchAim } from "./input";
 import { GRENADE_TAP_FRAC, grenadeFracFor } from "./grenades";
 import { PerfOverlay, TouchControls, hudReservedRects, shouldUseTouch } from "./touch-controls";
+import { attachFrameCap } from "./power-saver";
 import { setHudCommands } from "./hud-commands";
 import { TouchCrosshair, releaseCanvasCursor, setCanvasCrosshair, touchAimLean, touchCrosshairDistance } from "./crosshair";
 import { Minimap, type MinimapExtract, type MinimapPing } from "./minimap";
@@ -147,6 +148,8 @@ const SNAP_DIST = 96;
 /** Time constant for gliding away small prediction errors. */
 const CORRECTION_TAU_MS = 90;
 const HUD_INTERVAL_MS = 33;
+/** Last-seen spots of players who left view (ctx.lastSeen: the killer of a death card): the newest this many. */
+const GONE_AT_MAX = 64;
 /** A predicted weapon switch the server has not echoed by then is dropped (it was refused). */
 const SWITCH_PREDICT_MS = 1500;
 const PING_INTERVAL_MS = 2000;
@@ -173,6 +176,17 @@ export const LEGACY_MAP_ID = "legacy";
  * from the client's tile map cache (map-cache.ts: built ahead by the worker on a hop, else here) and
  * pin it as the current map; the Steppe keeps the shared generateMap.
  */
+/**
+ * The room's map id can be trusted: the first state has been decoded (`seen`: an onStateChange, or players in the
+ * state). Before it the client's BattleState holds the schema defaults — mapId "steppe" — and a renderer that started
+ * quickly (the renderer module already loaded: every raid after the first) built the Steppe on a hex tile: wrong
+ * ground, and prediction walking into walls the server does not have — steady rubber-banding for the rest of the raid
+ * (docs/perf/2026-10-21-lag.md).
+ */
+export function mapStateReady(state: Pick<BattleState, "mapId" | "mapSeed">, seen: boolean): boolean {
+  return seen && !!state.mapId && (state.mapId !== LEGACY_MAP_ID || !!state.mapSeed);
+}
+
 export function mapForState(state: Pick<BattleState, "mapId" | "mapSeed">): MapData {
   if (state.mapId === LEGACY_MAP_ID) return legacyMapData(state.mapSeed >>> 0);
   const id = state.mapId || "steppe";
@@ -539,6 +553,31 @@ export class GameRenderer implements GameRendererApi {
       this.floatSlot,
       this.layers.worldTop,
     );
+    // The world is its own render group: the camera moves it every frame, and as a plain container that made Pixi
+    // re-walk and re-upload every object under it (hidden canopy and container chunks included, a set that only
+    // grows as the map is explored). As a group the camera is one transform (docs/perf/2026-10-21-lag.md).
+    this.world.isRenderGroup = true;
+    // Every layer is a group of its own too. Pixi rebuilds a group's whole draw list when any object in it is shown,
+    // hidden, added or removed, and when a Graphics redrawn every frame changes — before 21.10 that rebuilt the draw
+    // list of the whole scene on every frame. Per layer, only the layer that changed rebuilds its own short list.
+    for (const layer of [
+      this.groundSlot,
+      this.layers.ground,
+      this.extractLayer,
+      this.containerSlot,
+      this.corpseLayer,
+      this.itemLayer,
+      this.playerLayer,
+      this.replayLayer,
+      this.effectsSlot,
+      this.layers.worldFx,
+      this.canopySlot,
+      this.floatSlot,
+      this.layers.worldTop,
+      this.layers.screen,
+    ]) {
+      layer.isRenderGroup = true;
+    }
     // The fog composite is inserted between the world and the screen layer once the map is known.
     app.stage.addChild(this.world, this.layers.screen, this.effects.vignette);
 
@@ -601,10 +640,22 @@ export class GameRenderer implements GameRendererApi {
     if (new URLSearchParams(window.location.search).get("perf") === "1") {
       this.perf = new PerfOverlay(this.opts.mountEl);
       this.perf.attach();
+      // Long-session bench (docs/perf/2026-10-21-lag.md): the live app and room for the headless probe, ?perf=1 only.
+      (window as unknown as { __spoilsPerf?: unknown }).__spoilsPerf = { app, room: this.opts.room, renderer: this };
+      this.disposers.push(() => {
+        const w = window as unknown as { __spoilsPerf?: { renderer?: unknown } };
+        if (w.__spoilsPerf?.renderer === this) delete w.__spoilsPerf;
+      });
     }
 
     this.attachMessages();
     this.attachState();
+    // The map waits for the room's first state (mapStateReady).
+    const seen = () => {
+      this.stateSeen = true;
+    };
+    this.opts.room.onStateChange.once(seen);
+    this.disposers.push(() => this.opts.room.onStateChange.remove(seen));
 
     this.sendPing();
     this.pingTimer = setInterval(() => this.sendPing(), PING_INTERVAL_MS);
@@ -612,6 +663,8 @@ export class GameRenderer implements GameRendererApi {
 
     this.lastFrameAt = performance.now();
     app.ticker.add(this.tick);
+    // Battery saver (power-saver.ts): half the panel rate on 120 Hz phones, on by default on Android.
+    this.disposers.push(attachFrameCap(app.ticker));
   }
 
   stop(): void {
@@ -636,6 +689,9 @@ export class GameRenderer implements GameRendererApi {
     resetRaidSingletons();
     return new GameRenderer({ ...this.opts, ...opts, room, ...(gpu ? { gpu } : { gpu: undefined }) });
   }
+
+  /** The room's first state has arrived (mapStateReady). */
+  private stateSeen = false;
 
   /** switchRoom hands the Application over: teardown keeps it, its textures and its canvas. */
   private keepGpu = false;
@@ -724,13 +780,24 @@ export class GameRenderer implements GameRendererApi {
       }
       this.tex = null;
     }
+    // The item icons too: an uploaded texture destroyed after the GL renderer threw "reading 'gc'" from
+    // GlTextureSystem (seen on every second raid exit in the 21.10 long-session bench), and the throw cut the
+    // teardown short — the screen's dispose() then never left the room (docs/perf/2026-10-21-lag.md).
+    try {
+      this.icons?.destroy();
+    } catch {
+      /* GPU side already gone */
+    }
+    this.icons = null;
     if (this.app) {
       this.app.ticker.remove(this.tick);
-      destroyAppAndContext(this.app);
+      try {
+        destroyAppAndContext(this.app);
+      } catch (err) {
+        console.error("[game] destroying the Application failed", err);
+      }
       this.app = null;
     }
-    this.icons?.destroy();
-    this.icons = null;
     this.mapData = null;
     this.idx = null;
   }
@@ -1107,7 +1174,15 @@ export class GameRenderer implements GameRendererApi {
     const e = this.players.get(id);
     if (!e) return;
     e.removing = true;
-    if (id !== this.selfId) this.goneAt.set(id, { x: e.view.x, y: e.view.y, at: performance.now() });
+    if (id !== this.selfId) {
+      // Newest last; the oldest go past GONE_AT_MAX (respawning NPCs get new ids for the whole raid).
+      this.goneAt.delete(id);
+      this.goneAt.set(id, { x: e.view.x, y: e.view.y, at: performance.now() });
+      for (const k of this.goneAt.keys()) {
+        if (this.goneAt.size <= GONE_AT_MAX) break;
+        this.goneAt.delete(k);
+      }
+    }
   }
 
   private addItem(id: string, it: GroundItem) {
@@ -1561,7 +1636,8 @@ export class GameRenderer implements GameRendererApi {
     const rig = getCameraRig();
     if (rig) this.zoom *= rig.zoomMul;
 
-    if (!this.mapData && state.mapId && (state.mapId !== LEGACY_MAP_ID || state.mapSeed)) this.buildMap(state);
+    if (!this.stateSeen && (state.players?.size ?? 0) > 0) this.stateSeen = true;
+    if (!this.mapData && mapStateReady(state, this.stateSeen)) this.buildMap(state);
     const map = this.mapData;
 
     const clock = this.clockNow(now);
@@ -2127,6 +2203,8 @@ export class GameRenderer implements GameRendererApi {
 
     try {
       this.minimap = new Minimap(map);
+      // Its marks move and pulse every frame: a group of its own, like the world layers (start()).
+      this.minimap.root.isRenderGroup = true;
       this.app.stage.addChildAt(this.minimap.root, this.app.stage.getChildIndex(this.layers.screen) + 1);
     } catch (err) {
       console.error("[game] minimap failed", err);

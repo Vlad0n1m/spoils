@@ -449,7 +449,13 @@ function startBattle(mountEl: HTMLElement, ticket: JoinTicket, battleRoomId: str
     renderer: () => renderer,
     dispose() {
       disposed = true;
-      renderer?.stop();
+      // A throw in the renderer's teardown must not keep the room: an un-left room kept its socket, its state
+      // patches and the inventory overlay's listener alive behind the lobby (docs/perf/2026-10-21-lag.md).
+      try {
+        renderer?.stop();
+      } catch (err) {
+        console.error("[battle] renderer stop failed", err);
+      }
       disposeOverlays();
       void room?.leave().catch(() => {});
     },

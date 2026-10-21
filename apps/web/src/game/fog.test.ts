@@ -15,9 +15,11 @@ import {
   conePixels,
   entityVisibility,
   fadeToward,
+  fogFrameSame,
   fogLook,
   fogRange,
   lerpColor,
+  rememberFogFrame,
   losVisible,
   nightFactor,
   quadIndices,
@@ -196,5 +198,42 @@ describe("fadeToward", () => {
     assert.equal(c, 1);
     assert.equal(fadeToward(0.4, 0.4, 16), 0.4);
     assert.equal(fadeToward(0.5, 0, 0), 0.5);
+  });
+});
+
+describe("fog frame skip (docs/perf/2026-10-21-lag.md)", () => {
+  const frame = () => ({ eye: { x: 100, y: 200, aim: 0.5, range: 900 }, camX: 100, camY: 200, zoom: 0.8, screenW: 844, screenH: 390, look: { color: 0x101820, alpha: 0.9, tint: 0xffffff } });
+  it("redraws until a frame was remembered, then skips identical frames", () => {
+    const last: number[] = [];
+    const f = frame();
+    assert.equal(fogFrameSame(last, f), false);
+    rememberFogFrame(last, f);
+    assert.equal(fogFrameSame(last, frame()), true);
+  });
+  it("any input that moves the RT forces a redraw", () => {
+    const last: number[] = [];
+    rememberFogFrame(last, frame());
+    const changes: Array<(f: ReturnType<typeof frame>) => void> = [
+      (f) => (f.eye.x += 0.5),
+      (f) => (f.eye.y -= 1),
+      (f) => (f.eye.aim += 0.01),
+      (f) => (f.eye.range = 800),
+      (f) => (f.camX += 1),
+      (f) => (f.camY += 1),
+      (f) => (f.zoom = 0.9),
+      (f) => (f.screenW = 900),
+      (f) => (f.screenH = 400),
+      (f) => (f.look.color = 0),
+      (f) => (f.look.alpha = 0.5),
+    ];
+    for (const c of changes) {
+      const f = frame();
+      c(f);
+      assert.equal(fogFrameSame(last, f), false);
+    }
+    // The world tint is not part of the RT (it multiplies the world container).
+    const f = frame();
+    f.look.tint = 0x808080;
+    assert.equal(fogFrameSame(last, f), true);
   });
 });

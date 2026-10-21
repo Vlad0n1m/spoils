@@ -175,7 +175,7 @@ const LOW_HP_CUTOFF = 3500;
 
 type WebkitWindow = Window & { webkitAudioContext?: typeof AudioContext };
 
-class VoiceImpl implements Voice {
+export class VoiceImpl implements Voice {
   ended = false;
   constructor(
     private readonly eng: AudioEngine,
@@ -218,20 +218,44 @@ class VoiceImpl implements Voice {
       this.g.gain.linearRampToValueAtTime(0, t + fadeS);
       this.src.stop(t + fadeS + 0.01);
     } catch {
-      // Already stopped: nothing to do.
+      // Already stopped (its onended has run or never will): unplug now.
+      this.detach();
     }
   }
-  /** Natural end. */
+  /**
+   * The source finished: naturally, or after stop() (a steal, stopAll on raid end / hop, a cancelled search).
+   * Both paths unplug the whole chain. Before 21.10 a stopped voice returned early here and its four nodes
+   * stayed wired into the sfx bus for the rest of the page (docs/perf/2026-10-21-lag.md).
+   */
   _ended() {
-    if (this.ended) return;
-    this.ended = true;
-    this.eng._release(this);
-    this.src.disconnect();
-    this.p.disconnect();
+    if (!this.ended) {
+      this.ended = true;
+      this.eng._release(this);
+    }
+    this.detach();
+  }
+  private detached = false;
+  /** Disconnect source → filter → gain → panner (idempotent). */
+  detach() {
+    if (this.detached) return;
+    this.detached = true;
+    this.src.onended = null;
+    disconnectAll(this.src, this.f, this.g, this.p);
   }
 }
 
-class LoopImpl implements LoopHandle {
+/** Unplug audio nodes, ignoring ones already gone (a closed context throws). */
+export function disconnectAll(...nodes: Array<Pick<AudioNode, "disconnect"> | null | undefined>): void {
+  for (const n of nodes) {
+    try {
+      n?.disconnect();
+    } catch {
+      /* already disconnected / context closed */
+    }
+  }
+}
+
+export class LoopImpl implements LoopHandle {
   private src: AudioBufferSourceNode | null = null;
   private f: BiquadFilterNode | null = null;
   private g: GainNode | null = null;
@@ -295,8 +319,16 @@ class LoopImpl implements LoopHandle {
       this.g.gain.cancelScheduledValues(t);
       this.g.gain.setValueAtTime(this.g.gain.value, t);
       this.g.gain.linearRampToValueAtTime(0, t + fadeS);
-      this.src.stop(t + fadeS + 0.02);
+      // Unplug once the fade has played out (each raid and hop stops ~7 ambience beds; they stayed wired before).
+      const nodes = [this.src, this.f, this.g, this.p] as const;
+      this.src.onended = () => disconnectAll(...nodes);
+      try {
+        this.src.stop(t + fadeS + 0.02);
+      } catch {
+        disconnectAll(...nodes);
+      }
     }
+    this.src = this.f = this.g = this.p = null;
   }
 }
 

@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { VOICE_LIMITS, admitVoice, pickVariant, type VoiceSlot } from "./engine";
+import { LoopImpl, VOICE_LIMITS, VoiceImpl, admitVoice, pickVariant, type AudioEngine, type VoiceSlot } from "./engine";
 import { DEFAULT_SETTINGS, STORAGE_KEY, loadSettings, sanitizeSettings, saveSettings, volumeToGain, type KV } from "./settings";
 import { makeThrottle } from "./ui-sounds";
 
@@ -140,5 +140,107 @@ describe("ui hover throttle", () => {
     assert.equal(gate(49), false);
     assert.equal(gate(50), true);
     assert.equal(gate(120), true);
+  });
+});
+
+// ------------------------------------------------------------ node lifetime (docs/perf/2026-10-21-lag.md)
+
+/** A fake Web Audio node: counts disconnect() calls; a source fires onended when stop()ped. */
+function fakeNode() {
+  const param = { value: 1, cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime() {} };
+  const n = {
+    context: { currentTime: 0 },
+    disconnects: 0,
+    stops: 0,
+    onended: null as null | (() => void),
+    gain: param,
+    frequency: param,
+    pan: param,
+    disconnect() {
+      n.disconnects++;
+    },
+    stop() {
+      n.stops++;
+      n.onended?.();
+    },
+  };
+  return n;
+}
+
+function fakeVoice() {
+  const released: unknown[] = [];
+  const eng = { _release: (v: unknown) => released.push(v) } as unknown as AudioEngine;
+  const [src, f, g, p] = [fakeNode(), fakeNode(), fakeNode(), fakeNode()];
+  const slot: VoiceSlot = { id: "x", cls: "gun", priority: 3, gain: 1, startedAt: 0 };
+  const v = new VoiceImpl(eng, "roll", slot, src as never, f as never, g as never, p as never, 1);
+  src.onended = () => v._ended();
+  return { v, nodes: [src, f, g, p], released };
+}
+
+describe("voice and loop node lifetime", () => {
+  it("a voice that ends naturally unplugs its whole chain once", () => {
+    const { v, nodes, released } = fakeVoice();
+    nodes[0]!.onended!();
+    v._ended();
+    assert.deepEqual(nodes.map((n) => n.disconnects), [1, 1, 1, 1]);
+    assert.equal(released.length, 1);
+    assert.equal(v.ended, true);
+  });
+
+  it("a stopped (stolen / stopAll) voice is unplugged when its source ends", () => {
+    const { v, nodes, released } = fakeVoice();
+    v.stop(0.03);
+    assert.equal(nodes[0]!.stops, 1);
+    assert.deepEqual(nodes.map((n) => n.disconnects), [1, 1, 1, 1]);
+    assert.equal(released.length, 1);
+    v.stop();
+    v._ended();
+    assert.deepEqual(nodes.map((n) => n.disconnects), [1, 1, 1, 1], "idempotent");
+  });
+
+  it("a voice whose source throws on stop is unplugged at once", () => {
+    const { v, nodes } = fakeVoice();
+    nodes[0]!.stop = () => {
+      throw new Error("InvalidStateError");
+    };
+    v.stop();
+    assert.deepEqual(nodes.map((n) => n.disconnects), [1, 1, 1, 1]);
+  });
+
+  it("a stopped ambience loop unplugs its chain after the fade", () => {
+    const made: ReturnType<typeof fakeNode>[] = [];
+    const ctx = {
+      currentTime: 0,
+      createBufferSource: () => {
+        const n = fakeNode();
+        made.push(n);
+        return Object.assign(n, { buffer: null, loop: false, start() {}, connect: (x: unknown) => x });
+      },
+      createBiquadFilter: () => {
+        const n = fakeNode();
+        made.push(n);
+        return Object.assign(n, { type: "", connect: (x: unknown) => x });
+      },
+      createGain: () => {
+        const n = fakeNode();
+        made.push(n);
+        return Object.assign(n, { connect: (x: unknown) => x });
+      },
+      createStereoPanner: () => {
+        const n = fakeNode();
+        made.push(n);
+        return Object.assign(n, { connect: (x: unknown) => x });
+      },
+    };
+    const eng = { context: ctx, _buffer: () => ({ duration: 1 }), _bus: () => ({}), _dropLoop() {} } as unknown as AudioEngine;
+    const l = new LoopImpl(eng, "loop_wind", "ambience");
+    l.tryStart();
+    assert.equal(made.length, 4);
+    for (const n of made) n.context = ctx;
+    l.stop(0.5);
+    assert.deepEqual(made.map((n) => n.disconnects), [1, 1, 1, 1]);
+    l.setGain(1);
+    l.stop();
+    assert.deepEqual(made.map((n) => n.disconnects), [1, 1, 1, 1]);
   });
 });

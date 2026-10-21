@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { generateMap, legacyMapData } from "@extract/shared";
 import { createMapOverlaySystem } from "./fullmap";
-import { LEGACY_MAP_ID, inputBlockedBy, mapForState } from "./renderer";
+import { BattleState } from "@extract/shared";
+import { LEGACY_MAP_ID, inputBlockedBy, mapForState, mapStateReady } from "./renderer";
 import { SYSTEM_FACTORIES } from "./systems-registry";
 
 describe("mapForState", () => {
@@ -17,6 +18,21 @@ describe("mapForState", () => {
     const a = mapForState({ mapId: "steppe", mapSeed: 1 });
     assert.equal(a, generateMap("steppe"));
     assert.equal(mapForState({ mapId: "", mapSeed: 99 }), a);
+  });
+});
+
+describe("mapStateReady (docs/perf/2026-10-21-lag.md)", () => {
+  it("never trusts the schema default before the first state: a fresh BattleState says steppe on a hex tile too", () => {
+    const fresh = new BattleState();
+    assert.equal(fresh.mapId, "steppe");
+    assert.equal(mapStateReady(fresh, false), false);
+  });
+  it("builds once the room's state has arrived", () => {
+    assert.equal(mapStateReady({ mapId: "hex/s1a/1/0", mapSeed: 0 }, true), true);
+    assert.equal(mapStateReady({ mapId: "steppe", mapSeed: 0 }, true), true);
+    assert.equal(mapStateReady({ mapId: "", mapSeed: 0 }, true), false);
+    assert.equal(mapStateReady({ mapId: LEGACY_MAP_ID, mapSeed: 0 }, true), false);
+    assert.equal(mapStateReady({ mapId: LEGACY_MAP_ID, mapSeed: 7 }, true), true);
   });
 });
 
