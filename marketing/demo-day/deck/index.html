@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPOILS — Demo Day</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;background:#000;overflow:hidden}
+#stage{position:absolute;left:50%;top:50%;width:1920px;height:1080px;transform-origin:center center}
+#stage>section{position:absolute;left:0;top:0;width:1920px;height:1080px;overflow:hidden}
+#stage>section:not(.on){display:none !important}
+#stage>section>:not([style*="position:absolute"]){position:relative}
+ul,ol{padding-left:1.2em}
+li::marker{color:#CCFF00}
+a{color:inherit}
+video.clip{cursor:pointer;background:#10140D}
+#hint{position:fixed;left:16px;bottom:12px;font:14px/1.4 Arial,sans-serif;color:#8E9883;opacity:.7;transition:opacity .5s}
+#hint.off{opacity:0}
+</style></head>
+<body>
+<div id="stage">
+<section data-notes="(~8 с) Всем привет, я Влад, делаю SPOILS — онлайн-шутер на Solana: заходишь на карту, собираешь ценное и пытаешься уйти живым. Погиб — потерял всё." id="cover" data-transition="fade" style="background:#10140D;color:#F1F4E6;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;justify-content:center;gap:24px">
+<img src="assets/bb23faa5c273ea29712f29f88e1233b3.jpg" alt="Геймплей SPOILS: игрок в лесу проходит квесты первого рейда" style="position:absolute;left:0;top:0;width:1920px;height:1080px;object-fit:cover">
+<div style="position:absolute;left:0;top:0;width:1920px;height:1080px;background:linear-gradient(90deg, rgba(16,20,13,0.97) 0%, rgba(16,20,13,0.9) 42%, rgba(16,20,13,0.25) 100%)"></div>
+<p style="font-size:28px;font-weight:500;color:#CCFF00;letter-spacing:4px;text-transform:uppercase">Superteam Kazakhstan · Demo Day</p>
+<h1 style="font-family:'Oswald', Arial, sans-serif;font-size:240px;font-weight:700;line-height:1;color:#CCFF00;letter-spacing:6px">SPOILS</h1>
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:64px;font-weight:500;line-height:1.1;color:#F1F4E6;text-transform:uppercase">Loot the dead. Trade the living.</p>
+<p style="font-size:32px;line-height:1.4;color:#C4CCB6;width:880px">Extraction-шутер на Solana: заходишь в рейд, лутаешь, выносишь добычу — прямо в браузере и на телефоне.</p>
+<p style="position:absolute;left:128px;bottom:64px;width:1200px;font-size:24px;color:#C4CCB6">Влад, основатель · spoils.gg</p>
+
+</section>
+
+<section data-notes="(~12 с) Такие игры сейчас на пике: ARC Raiders — больше 14 миллионов копий, мобильный Arena Breakout — 80 миллионов игроков. Но один заход там — полчаса и мощный компьютер. А крипто-игры держатся на раздаче токенов и теряют игроков, когда раздача заканчивается." id="problem" data-transition="fade" style="background:#F1F4E6;color:#10140D;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;justify-content:space-between;gap:40px">
+<div style="display:flex;flex-direction:column;gap:24px">
+<p style="font-size:28px;font-weight:500;color:#4F6B00;letter-spacing:4px;text-transform:uppercase">1 · Проблема и актуальность</p>
+<h2 style="font-family:'Oswald', Arial, sans-serif;font-size:72px;font-weight:600;line-height:1.1;text-transform:uppercase;width:1600px">Extraction — самый горячий жанр. Но не для телефона и не на 5 минут</h2>
+</div>
+<div style="display:flex;gap:32px">
+<div style="flex:1;display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:96px;font-weight:700;line-height:1;color:#4F6B00">14 млн+</p>
+<p style="font-size:26px;line-height:1.35;color:#4A5243">копий ARC Raiders продано с запуска в октябре 2025</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:96px;font-weight:700;line-height:1;color:#4F6B00">80 млн+</p>
+<p style="font-size:26px;line-height:1.35;color:#4A5243">регистраций у мобильного Arena Breakout (Tencent)</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:96px;font-weight:700;line-height:1;color:#4F6B00">56%</p>
+<p style="font-size:26px;line-height:1.35;color:#4A5243">рынка игр 2025 — мобайл: $113 млрд из $202 млрд</p>
+</div>
+</div>
+<div style="display:flex;gap:32px">
+<div style="flex:1;display:flex;flex-direction:column;gap:8px;background:#FBFCF5;padding:32px;border:2px solid #D7DDC6;border-radius:24px">
+<h3 style="font-size:32px;font-weight:700;line-height:1.2">Рейд — 30+ минут</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5243">Не сыграть в дороге или на перерыве.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:8px;background:#FBFCF5;padding:32px;border:2px solid #D7DDC6;border-radius:24px">
+<h3 style="font-size:32px;font-weight:700;line-height:1.2">Высокий порог</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5243">Мощный ПК или тяжёлый клиент на гигабайты.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:8px;background:#FBFCF5;padding:32px;border:2px solid #D7DDC6;border-radius:24px">
+<h3 style="font-size:32px;font-weight:700;line-height:1.2">Web3: токен вместо игры</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5243">Награды кончаются — игроки уходят.</p>
+</div>
+</div>
+<div style="position:absolute;left:128px;bottom:64px;width:1664px;display:flex;justify-content:space-between">
+<p style="font-size:24px;color:#5E6656">Источники: Nexon (01.2026), MoreFun Studios / Tencent, Newzoo (2025)</p>
+<p style="font-size:24px;color:#5E6656">2</p>
+</div>
+
+</section>
+
+<section data-notes="(~9 с) Мы сделали этот жанр быстрым и доступным. Заход — от трёх до десяти минут, игра открывается в браузере или на телефоне без установки. И играешь только против живых людей." id="product" data-transition="fade" style="background:#10140D;color:#F1F4E6;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:row;align-items:center;gap:64px">
+<div style="flex:1;display:flex;flex-direction:column;gap:32px">
+<p style="font-size:28px;font-weight:500;color:#CCFF00;letter-spacing:4px;text-transform:uppercase">2 · Ценность решения</p>
+<h2 style="font-family:'Oswald', Arial, sans-serif;font-size:72px;font-weight:600;line-height:1.1;text-transform:uppercase">Рейд за 3–10 минут, без установки</h2>
+<ul style="font-size:30px;line-height:1.45;color:#C4CCB6;display:flex;flex-direction:column;gap:12px">
+<li>Мир всегда живой: заходишь когда хочешь, вайп каждые 45 минут</li>
+<li>Вынес — твоё. Умер — всё осталось в теле</li>
+<li>Мир из гексов: тиры T1–T4, дальше — ценнее лут</li>
+<li>Гильдии, боссы, рынок между игроками</li>
+<li>Без ботов-игроков: только живые люди и NPC</li>
+</ul>
+</div>
+<img src="assets/5e26b00c7bc49662e948edbeed6a7a9b.jpg" alt="Скриншот рейда: упал аирдроп, отмечены сундуки, квест-панель первого рейда" style="width:880px;height:495px;object-fit:cover;border-radius:24px;border:3px solid #CCFF00">
+<div style="position:absolute;left:128px;bottom:64px;width:1664px;display:flex;justify-content:space-between">
+<p style="font-size:24px;color:#8E9883">SPOILS · Demo Day</p>
+<p style="font-size:24px;color:#8E9883">3</p>
+</div>
+
+</section>
+
+<section data-notes="(~9 с) Игра летает даже на телефоне: больше ста кадров в секунду на Solana Seeker. Одна версия работает сразу на четырёх платформах. И запустили мы её за три недели." id="why" data-transition="fade" style="background:#171C12;color:#F1F4E6;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;justify-content:space-between;gap:40px">
+<div style="display:flex;flex-direction:column;gap:24px">
+<p style="font-size:28px;font-weight:500;color:#CCFF00;letter-spacing:4px;text-transform:uppercase">2 · Почему это сильно</p>
+<h2 style="font-family:'Oswald', Arial, sans-serif;font-size:72px;font-weight:600;line-height:1.1;text-transform:uppercase">Четыре причины</h2>
+</div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:32px">
+<div style="display:flex;flex-direction:column;gap:12px;background:#10140D;padding:40px;border-radius:24px;border-left:6px solid #CCFF00">
+<h3 style="font-size:36px;font-weight:700;line-height:1.2">Жанр, сделанный под телефон</h3>
+<p style="font-size:28px;line-height:1.4;color:#C4CCB6">Touch-управление с аим-ассистом. На Solana Seeker — 109 FPS и отклик касания 7 мс.</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:12px;background:#10140D;padding:40px;border-radius:24px;border-left:6px solid #CCFF00">
+<h3 style="font-size:36px;font-weight:700;line-height:1.2">Один билд — четыре платформы</h3>
+<p style="font-size:28px;line-height:1.4;color:#C4CCB6">spoils.gg, Android APK, Solana Seeker, iDos Games. Один аккаунт и один стэш везде.</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:12px;background:#10140D;padding:40px;border-radius:24px;border-left:6px solid #FFD91F">
+<h3 style="font-size:36px;font-weight:700;line-height:1.2">Глубина, как в MMO</h3>
+<p style="font-size:28px;line-height:1.4;color:#C4CCB6">Гексовый мир с тирами, гильдейские базы, ресурсные ивенты и сезон гильдий S1.</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:12px;background:#10140D;padding:40px;border-radius:24px;border-left:6px solid #FFD91F">
+<h3 style="font-size:36px;font-weight:700;line-height:1.2">Скорость</h3>
+<p style="font-size:28px;line-height:1.4;color:#C4CCB6">3 недели от первого коммита до живой игры. 280 тыс. строк кода, 330+ файлов тестов. Один фаундер + AI-агенты.</p>
+</div>
+</div>
+<div style="position:absolute;left:128px;bottom:64px;width:1664px;display:flex;justify-content:space-between">
+<p style="font-size:24px;color:#8E9883">SPOILS · Demo Day</p>
+<p style="font-size:24px;color:#8E9883">4</p>
+</div>
+
+</section>
+
+<section data-notes="(~11 с) За первые 19 дней игру попробовали 147 человек. Слабое место — возвращаемость, поэтому мы сменили курс: сначала игра, в которую хочется вернуться, токен — потом." id="metrics" data-transition="fade" style="background:#10140D;color:#F1F4E6;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;justify-content:space-between;gap:32px">
+<div style="display:flex;flex-direction:column;gap:24px">
+<p style="font-size:28px;font-weight:500;color:#CCFF00;letter-spacing:4px;text-transform:uppercase">Результаты · 05.10–23.10</p>
+<h2 style="font-family:'Oswald', Arial, sans-serif;font-size:72px;font-weight:600;line-height:1.1;text-transform:uppercase">19 дней в проде</h2>
+</div>
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:48px 32px">
+<div style="display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:120px;font-weight:700;line-height:1;color:#CCFF00">147</p>
+<p style="font-size:28px;line-height:1.35;color:#C4CCB6">игроков зашли в игру</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:120px;font-weight:700;line-height:1;color:#CCFF00">92</p>
+<p style="font-size:28px;line-height:1.35;color:#C4CCB6">сыграли рейд · 159 рейдов, 39 ч на картах</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:120px;font-weight:700;line-height:1;color:#CCFF00">1 310</p>
+<p style="font-size:28px;line-height:1.35;color:#C4CCB6">записей в Solana devnet: итоги матчей и редкие выносы</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:120px;font-weight:700;line-height:1;color:#FFD91F">4</p>
+<p style="font-size:28px;line-height:1.35;color:#C4CCB6">платформы live: web, Android, Seeker, iDos</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:120px;font-weight:700;line-height:1;color:#FFD91F">3</p>
+<p style="font-size:28px;line-height:1.35;color:#C4CCB6">хакатона: Colosseum, CLOCK IN, Superteam KZ × iDos</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:4px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:120px;font-weight:700;line-height:1;color:#FFD91F">1</p>
+<p style="font-size:28px;line-height:1.35;color:#C4CCB6">токен SPOILS на Meteora DBC через iDos Games</p>
+</div>
+</div>
+<p style="font-size:28px;line-height:1.4;color:#10140D;background:#FFD91F;padding:20px 32px;border-radius:16px"><b>Честно:</b> главная задача — удержание. На второй день вернулись 11 из 147. Ответ уже в проде: новый первый рейд и пивот 21.10 — «сначала игра, токен потом».</p>
+<div style="position:absolute;left:128px;bottom:64px;width:1664px;display:flex;justify-content:space-between">
+<p style="font-size:24px;color:#8E9883">Данные: аналитика spoils.gg, без нашего трафика</p>
+<p style="font-size:24px;color:#8E9883">5</p>
+</div>
+
+</section>
+
+<section data-notes="(~10 с) Зарабатываем на магазине стартовых наборов и комиссии 5% с торговли между игроками, все расчёты — в токене SPOILS. Бесплатно токен не раздаём, поэтому его никто не сливает." id="model" data-transition="fade" style="background:#F1F4E6;color:#10140D;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;justify-content:space-between;gap:40px">
+<div style="display:flex;flex-direction:column;gap:24px">
+<p style="font-size:28px;font-weight:500;color:#4F6B00;letter-spacing:4px;text-transform:uppercase">3 · Монетизация и устойчивость</p>
+<h2 style="font-family:'Oswald', Arial, sans-serif;font-size:72px;font-weight:600;line-height:1.1;text-transform:uppercase;width:1500px">Токен SPOILS — внутри игры, а не вместо неё</h2>
+</div>
+<div style="display:flex;gap:32px">
+<div style="flex:1;display:flex;flex-direction:column;gap:12px;background:#FBFCF5;padding:40px;border:2px solid #D7DDC6;border-radius:24px">
+<h3 style="font-size:36px;font-weight:700;line-height:1.2">Магазин</h3>
+<p style="font-size:28px;line-height:1.4;color:#4A5243">Стартовые наборы $1.25 / $4 / $7.50, снаряжение и косметика. Цена в $, оплата в SPOILS.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:12px;background:#FBFCF5;padding:40px;border:2px solid #D7DDC6;border-radius:24px">
+<h3 style="font-size:36px;font-weight:700;line-height:1.2">Рынок игроков</h3>
+<p style="font-size:28px;line-height:1.4;color:#4A5243">Лоты за игровую валюту или SPOILS, кошелёк → кошелёк. Комиссия 5%.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:12px;background:#FBFCF5;padding:40px;border:2px solid #D7DDC6;border-radius:24px">
+<h3 style="font-size:36px;font-weight:700;line-height:1.2">Спрос на токен</h3>
+<p style="font-size:28px;line-height:1.4;color:#4A5243">Каждая покупка в игре — это покупка SPOILS на Meteora.</p>
+</div>
+</div>
+<div style="display:flex;gap:32px;background:#10140D;padding:36px 40px;border-radius:24px">
+<p style="flex:1;font-size:26px;line-height:1.4;color:#C4CCB6"><span style="color:#CCFF00"><b>Без эмиссии наград.</b></span> Токен не раздаём за активность — нет давления на цену.</p>
+<p style="flex:1;font-size:26px;line-height:1.4;color:#C4CCB6"><span style="color:#CCFF00"><b>Доход уже в проде.</b></span> Магазин и комиссия рынка работают с 21.10.</p>
+<p style="flex:1;font-size:26px;line-height:1.4;color:#C4CCB6"><span style="color:#CCFF00"><b>Низкие издержки.</b></span> Один билд на 4 платформы, в dApp Store комиссия 0%.</p>
+</div>
+<div style="position:absolute;left:128px;bottom:64px;width:1664px;display:flex;justify-content:space-between">
+<p style="font-size:24px;color:#5E6656">SPOILS · Demo Day</p>
+<p style="font-size:24px;color:#5E6656">6</p>
+</div>
+
+</section>
+
+<section data-notes="(~12 с) Рекламу пока не покупали: половина игроков пришла через iDos Games, остальные — с сайта и телефонов Seeker. Дальше — магазин приложений Solana, стримеры и блогеры, цель — до 150 новых игроков в день." id="market" data-transition="fade" style="background:#171C12;color:#F1F4E6;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;justify-content:space-between;gap:40px">
+<div style="display:flex;flex-direction:column;gap:24px">
+<p style="font-size:28px;font-weight:500;color:#CCFF00;letter-spacing:4px;text-transform:uppercase">4 · Рынок и привлечение</p>
+<h2 style="font-family:'Oswald', Arial, sans-serif;font-size:72px;font-weight:600;line-height:1.1;text-transform:uppercase">Игроки уже приходят из трёх каналов</h2>
+</div>
+<div style="display:flex;gap:64px">
+<div style="width:700px;display:flex;flex-direction:column;gap:24px">
+<h3 style="font-size:32px;font-weight:700;line-height:1.2">Откуда пришли 147 игроков</h3>
+<div style="display:flex;align-items:center;gap:20px">
+<p style="width:150px;font-size:28px;color:#C4CCB6">iDos</p>
+<div style="width:420px;height:44px;background:#CCFF00;border-radius:8px"></div>
+<p style="font-size:28px;font-weight:700">72</p>
+</div>
+<div style="display:flex;align-items:center;gap:20px">
+<p style="width:150px;font-size:28px;color:#C4CCB6">Web</p>
+<div style="width:368px;height:44px;background:#CCFF00;border-radius:8px"></div>
+<p style="font-size:28px;font-weight:700">63</p>
+</div>
+<div style="display:flex;align-items:center;gap:20px">
+<p style="width:150px;font-size:28px;color:#C4CCB6">Seeker</p>
+<div style="width:76px;height:44px;background:#FFD91F;border-radius:8px"></div>
+<p style="font-size:28px;font-weight:700">13</p>
+</div>
+<p style="font-size:24px;line-height:1.4;color:#8E9883">Без платной рекламы. Один человек может играть с нескольких платформ.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:20px">
+<h3 style="font-size:32px;font-weight:700;line-height:1.2">Каналы роста</h3>
+<p style="font-size:26px;line-height:1.4;color:#C4CCB6"><span style="color:#F1F4E6"><b>Solana dApp Store</b></span> — есть на каждом Seeker (150 000+ предзаказов), комиссия 0%</p>
+<p style="font-size:26px;line-height:1.4;color:#C4CCB6"><span style="color:#F1F4E6"><b>iDos Games</b></span> — листинг и токен; уже дал половину игроков</p>
+<p style="font-size:26px;line-height:1.4;color:#C4CCB6"><span style="color:#F1F4E6"><b>Стримеры и крипто-KOL</b></span> — пост у блогера на 5–25 тыс. подписчиков: $200–1 500</p>
+<p style="font-size:26px;line-height:1.4;color:#C4CCB6"><span style="color:#F1F4E6"><b>Крипто-реклама</b></span> — $1.86–3.12 за подключённый кошелёк</p>
+</div>
+</div>
+<p style="font-size:28px;line-height:1.4;color:#10140D;background:#CCFF00;padding:20px 32px;border-radius:16px"><b>Наш расчёт:</b> 50–150 игроков в день за 2–3 месяца при $150–1 500 в месяц. Платный масштаб — после того как поднимем удержание.</p>
+<div style="position:absolute;left:128px;bottom:64px;width:1664px;display:flex;justify-content:space-between">
+<p style="font-size:24px;color:#8E9883">Источники: аналитика spoils.gg; Solana Mobile; HypeLab (2026); Coinlaunch, ICODA (2026)</p>
+<p style="font-size:24px;color:#8E9883">7</p>
+</div>
+
+</section>
+
+<section data-notes="(~7 с) В ноябре — возвращаемость и выход в магазин Solana. Зимой — сезон, где гильдии борются за территорию. В 2027-м — новые серверы." id="roadmap" data-transition="fade" style="background:#10140D;color:#F1F4E6;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;justify-content:space-between;gap:48px">
+<div style="display:flex;flex-direction:column;gap:24px">
+<p style="font-size:28px;font-weight:500;color:#CCFF00;letter-spacing:4px;text-transform:uppercase">Куда движемся</p>
+<h2 style="font-family:'Oswald', Arial, sans-serif;font-size:72px;font-weight:600;line-height:1.1;text-transform:uppercase">Сначала игроки, потом масштаб</h2>
+</div>
+<div style="display:flex;gap:32px">
+<div style="flex:1;display:flex;flex-direction:column;gap:20px;border-top:6px solid #CCFF00;padding:32px 0 0 0">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:40px;font-weight:600;color:#CCFF00;text-transform:uppercase">Ноябрь 2026</p>
+<ul style="font-size:28px;line-height:1.4;color:#C4CCB6;display:flex;flex-direction:column;gap:12px">
+<li>Удержание: первый час игры и ежедневные цели</li>
+<li>Seeker APK 0.4.0 в Solana dApp Store, вход через кошелёк</li>
+<li>Первые стримеры и KOL</li>
+</ul>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:20px;border-top:6px solid #FFD91F;padding:32px 0 0 0">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:40px;font-weight:600;color:#FFD91F;text-transform:uppercase">Дек 2026 – янв 2027</p>
+<ul style="font-size:28px;line-height:1.4;color:#C4CCB6;display:flex;flex-direction:column;gap:12px">
+<li>Сезон гильдий S1 до 27.01: лидерборд, базы, ресурсные ивенты</li>
+<li>Гильдии бьются за ресурсы на тайлах T3–T4</li>
+<li>Боссы-события и новые ресурсы</li>
+</ul>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:20px;border-top:6px solid #8E9883;padding:32px 0 0 0">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:40px;font-weight:600;color:#F1F4E6;text-transform:uppercase">2027</p>
+<ul style="font-size:28px;line-height:1.4;color:#C4CCB6;display:flex;flex-direction:column;gap:12px">
+<li>Новые серверы мира, до ~500 игроков в каждом</li>
+<li>Сезон 2 и новые ивенты</li>
+<li>Рост аудитории: стримеры, KOL, реклама</li>
+</ul>
+</div>
+</div>
+<div style="position:absolute;left:128px;bottom:64px;width:1664px;display:flex;justify-content:space-between">
+<p style="font-size:24px;color:#8E9883">SPOILS · Demo Day</p>
+<p style="font-size:24px;color:#8E9883">8</p>
+</div>
+
+</section>
+
+<section data-notes="(65 с) Покажу, как это выглядит. Клик по слайду запускает видео со звуком, повторный клик — пауза. Пока идёт видео — молчим." id="trailer" data-transition="fade" style="background:#10140D;color:#F1F4E6;font-family:'Rubik', Arial, sans-serif;padding:0;display:flex;flex-direction:column">
+<video class="clip" src="assets/trailer.mp4" poster="assets/6aa5584f6945d58c611be84a75a755bc.jpg" preload="auto" playsinline style="position:absolute;left:0;top:0;width:1920px;height:1080px;object-fit:cover"></video>
+
+</section>
+
+<section data-notes="(~7 с) Играйте на spoils.gg — QR-код на экране. Ищем игроков для альфа-теста, стримеров и блогеров. Спасибо!" id="close" data-transition="fade" style="background:#10140D;color:#F1F4E6;font-family:'Rubik', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:row;align-items:center;gap:96px">
+<img src="assets/ed05aec81a08d75c73f29338de51c207.jpg" alt="" style="position:absolute;left:0;top:0;width:1920px;height:1080px;object-fit:cover">
+<div style="position:absolute;left:0;top:0;width:1920px;height:1080px;background:linear-gradient(90deg, rgba(16,20,13,0.97) 0%, rgba(16,20,13,0.93) 55%, rgba(16,20,13,0.85) 100%)"></div>
+<div style="flex:1;display:flex;flex-direction:column;gap:36px">
+<p style="font-size:28px;font-weight:500;color:#CCFF00;letter-spacing:4px;text-transform:uppercase">Играй прямо сейчас · без установки</p>
+<div style="display:flex;flex-direction:column;gap:12px">
+<h1 style="font-family:'Oswald', Arial, sans-serif;font-size:156px;font-weight:700;line-height:1;color:#CCFF00;letter-spacing:2px;text-transform:uppercase">spoils.gg</h1>
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:42px;font-weight:500;line-height:1.15;text-transform:uppercase">Loot the dead. <span style="color:#FFD91F">Trade the living.</span></p>
+</div>
+<div style="display:flex;flex-direction:column;gap:20px">
+<p style="font-size:28px;font-weight:700;color:#FFD91F;letter-spacing:3px;text-transform:uppercase">Что ищем</p>
+<div style="display:flex;gap:16px">
+<p style="font-size:30px;font-weight:500;padding:14px 28px;border:3px solid #CCFF00;border-radius:999px;white-space:nowrap">Игроков в альфу</p>
+<p style="font-size:30px;font-weight:500;padding:14px 28px;border:3px solid #CCFF00;border-radius:999px;white-space:nowrap">Стримеров</p>
+<p style="font-size:30px;font-weight:500;padding:14px 28px;border:3px solid #CCFF00;border-radius:999px;white-space:nowrap">KOL</p>
+</div>
+</div>
+<div style="display:flex;align-items:center;gap:28px">
+<img src="assets/ded3e3205dda82beb0e5e59e5f19b58a.png" alt="QR-код на spoils.gg" style="width:176px;height:176px;object-fit:contain;border-radius:20px">
+<div style="display:flex;flex-direction:column;gap:8px">
+<p style="font-size:34px;font-weight:700">Сканируй — и ты в рейде</p>
+<p style="font-size:26px;color:#C4CCB6">Браузер, Android, Solana Seeker</p>
+</div>
+</div>
+</div>
+<div style="width:800px;display:flex;flex-direction:column;gap:28px">
+<video class="clip" src="assets/trailer.mp4" poster="assets/6aa5584f6945d58c611be84a75a755bc.jpg" preload="auto" playsinline style="width:800px;height:450px;object-fit:cover;border-radius:24px;border:4px solid #CCFF00;box-shadow:0 0 80px rgba(204,255,0,0.25)"></video>
+<div style="display:flex;align-items:center;gap:28px">
+<img src="assets/3861ddaefb624aa95cdc4478b9324fd4.png" alt="QR-код на трейлер на YouTube" style="width:136px;height:136px;object-fit:contain;border-radius:16px">
+<div style="display:flex;flex-direction:column;gap:8px">
+<p style="font-family:'Oswald', Arial, sans-serif;font-size:44px;font-weight:600;text-transform:uppercase">Альфа-трейлер</p>
+<p style="font-size:26px;color:#C4CCB6"><a href="https://youtu.be/MunQ4wpESBk">youtu.be/MunQ4wpESBk</a></p>
+</div>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#8E9883;text-align:right">10</p>
+
+</section>
+
+</div>
+<div id="hint">→ / пробел — дальше · ← — назад · F — во весь экран · клик по видео — старт/пауза</div>
+<script>
+const stage = document.getElementById("stage");
+const slides = [...stage.children];
+let i = Math.min(Math.max(parseInt(location.hash.slice(1) || new URLSearchParams(location.search).get("s")) - 1 || 0, 0), slides.length - 1);
+function fit() {
+  const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+  stage.style.transform = "translate(-50%,-50%) scale(" + s + ")";
+}
+function show(n) {
+  slides.forEach((el) => el.querySelectorAll("video").forEach((v) => v.pause()));
+  i = Math.min(Math.max(n, 0), slides.length - 1);
+  slides.forEach((el, k) => el.classList.toggle("on", k === i));
+  history.replaceState(null, "", "#" + (i + 1));
+  console.log("Слайд " + (i + 1) + ": " + (slides[i].dataset.notes || ""));
+}
+addEventListener("resize", fit);
+addEventListener("keydown", (e) => {
+  if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) { e.preventDefault(); show(i + 1); }
+  else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); show(i - 1); }
+  else if (e.key === "Home") show(0);
+  else if (e.key === "End") show(slides.length - 1);
+  else if (e.key === "f" || e.key === "F" || e.key === "а" || e.key === "А") {
+    document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  }
+});
+document.querySelectorAll("video.clip").forEach((v) =>
+  v.addEventListener("click", () => (v.paused ? v.play() : v.pause())));
+setTimeout(() => document.getElementById("hint").classList.add("off"), 6000);
+fit(); show(i);
+</script>
+</body></html>

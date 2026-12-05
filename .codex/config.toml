@@ -1,0 +1,9 @@
+[mcp_servers.idosgames]
+command = "npx"
+args = [
+    "-y",
+    "@idosgames/mcp",
+]
+
+[mcp_servers.idosgames-title]
+url = "https://site.idosgames.com/api/v2/mcp"

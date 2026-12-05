@@ -1,999 +1,122 @@
 {
-	"nodes": [
-		{
-			"id": "gv",
-			"type": "group",
-			"x": 720,
-			"y": -360,
-			"width": 1240,
-			"height": 1600,
-			"label": "VPS — основной стек (compose «extract»)"
-		},
-		{
-			"id": "gb",
-			"type": "group",
-			"x": 1300,
-			"y": 1900,
-			"width": 1440,
-			"height": 760,
-			"color": "1",
-			"label": "Бизнес"
-		},
-		{
-			"id": "gc",
-			"type": "group",
-			"x": -40,
-			"y": -360,
-			"width": 640,
-			"height": 1600,
-			"label": "Клиенты"
-		},
-		{
-			"id": "gg",
-			"type": "group",
-			"x": -40,
-			"y": 1400,
-			"width": 1240,
-			"height": 3150,
-			"color": "4",
-			"label": "Игра"
-		},
-		{
-			"id": "gs",
-			"type": "group",
-			"x": 2840,
-			"y": -360,
-			"width": 640,
-			"height": 1300,
-			"color": "5",
-			"label": "Solana"
-		},
-		{
-			"id": "gp",
-			"type": "group",
-			"x": 2840,
-			"y": 1000,
-			"width": 640,
-			"height": 760,
-			"color": "3",
-			"label": "iDos Games"
-		},
-		{
-			"id": "gi",
-			"type": "group",
-			"x": 2080,
-			"y": -360,
-			"width": 640,
-			"height": 700,
-			"color": "2",
-			"label": "VPS — iDos стек (compose «spoils-idos»)"
-		},
-		{
-			"id": "hub",
-			"type": "text",
-			"text": "# SPOILS\nTop-down extraction shooter на Solana.\n*Loot the dead. Trade the living.*\n\n[[00 Карта проекта]] · [[Как вести базу]]\nОбновлено 2026-10-09",
-			"x": 0,
-			"y": -1000,
-			"width": 560,
-			"height": 300,
-			"color": "4"
-		},
-		{
-			"id": "target",
-			"type": "file",
-			"file": "Бизнес/Единая экосистема (цель).md",
-			"x": 700,
-			"y": -1100,
-			"width": 900,
-			"height": 700,
-			"color": "6"
-		},
-		{
-			"id": "tgtpic",
-			"type": "text",
-			"text": "## 🎯 Целевая схема\n```\n браузер ─┐\n APK/Seeker ─┼─▶ ОДИН клиент ─▶ spoils.gg API ─▶ одна БД\n iDos page ─┘          │\n                 кросс-аккаунт\n      (iDos ID + web + wallet + SGT)\n\n квесты ─▶ reward pool iDos ─▶ SPOILS игроку\n SPOILS ─▶ продажа на iDos / Meteora DBC\n```",
-			"x": 1700,
-			"y": -1100,
-			"width": 760,
-			"height": 420,
-			"color": "6"
-		},
-		{
-			"id": "now",
-			"type": "text",
-			"text": "## Как сейчас (09.10)\nПереезд завершён 09.10: один продукт, один бэкенд (spoils.gg + game.spoils.gg), одна БД. 44 игрока iDos перенесены в main, iDos-оболочка v2.0 live и ходит в основной стек, связка аккаунтов кодом работает. Стек spoils-idos погашен ↓",
-			"x": 0,
-			"y": -560,
-			"width": 560,
-			"height": 140,
-			"color": "2"
-		},
-		{
-			"id": "web",
-			"type": "file",
-			"file": "Сервисы/Web (Next.js).md",
-			"x": 1360,
-			"y": -300,
-			"width": 560,
-			"height": 640,
-			"color": "4"
-		},
-		{
-			"id": "pg",
-			"type": "file",
-			"file": "Сервисы/Postgres.md",
-			"x": 1360,
-			"y": 380,
-			"width": 560,
-			"height": 260
-		},
-		{
-			"id": "cron",
-			"type": "file",
-			"file": "Сервисы/Cron.md",
-			"x": 1360,
-			"y": 680,
-			"width": 560,
-			"height": 520
-		},
-		{
-			"id": "analytics",
-			"type": "file",
-			"file": "Сервисы/Аналитика игроков.md",
-			"x": 760,
-			"y": 920,
-			"width": 560,
-			"height": 300
-		},
-		{
-			"id": "gameplay",
-			"type": "file",
-			"file": "Игра/Геймплей.md",
-			"x": 0,
-			"y": 1460,
-			"width": 560,
-			"height": 660
-		},
-		{
-			"id": "econ",
-			"type": "file",
-			"file": "Игра/Экономика.md",
-			"x": 600,
-			"y": 1460,
-			"width": 560,
-			"height": 660
-		},
-		{
-			"id": "browser",
-			"type": "text",
-			"text": "### 🌐 Браузер\n`spoils.gg/play`\nPixiJS клиент внутри Next.js\nГость / аккаунт / кошелёк (SIWS)",
-			"x": 0,
-			"y": -300,
-			"width": 560,
-			"height": 220
-		},
-		{
-			"id": "android",
-			"type": "file",
-			"file": "Клиенты/Android (TWA + webshell).md",
-			"x": 0,
-			"y": -40,
-			"width": 560,
-			"height": 560
-		},
-		{
-			"id": "shell",
-			"type": "file",
-			"file": "Клиенты/iDos shell.md",
-			"x": 0,
-			"y": 560,
-			"width": 560,
-			"height": 640,
-			"color": "2"
-		},
-		{
-			"id": "nginx",
-			"type": "file",
-			"file": "Сервисы/Nginx и домены.md",
-			"x": 760,
-			"y": -300,
-			"width": 560,
-			"height": 640
-		},
-		{
-			"id": "game",
-			"type": "file",
-			"file": "Сервисы/Game server (Colyseus).md",
-			"x": 760,
-			"y": 380,
-			"width": 560,
-			"height": 500
-		},
-		{
-			"id": "docs",
-			"type": "file",
-			"file": "Документы.md",
-			"x": -40,
-			"y": 4580,
-			"width": 760,
-			"height": 560
-		},
-		{
-			"id": "flows",
-			"type": "file",
-			"file": "Сервисы/Потоки данных.md",
-			"x": 2120,
-			"y": 400,
-			"width": 600,
-			"height": 800
-		},
-		{
-			"id": "idos",
-			"type": "file",
-			"file": "iDos/Платформа iDos.md",
-			"x": 2880,
-			"y": 1060,
-			"width": 560,
-			"height": 660
-		},
-		{
-			"id": "decisions",
-			"type": "file",
-			"file": "Бизнес/Решения Влада.md",
-			"x": 2060,
-			"y": 1960,
-			"width": 640,
-			"height": 660
-		},
-		{
-			"id": "open",
-			"type": "file",
-			"file": "Бизнес/Открытые вопросы.md",
-			"x": 1340,
-			"y": 2500,
-			"width": 680,
-			"height": 140
-		},
-		{
-			"id": "deadlines",
-			"type": "file",
-			"file": "Бизнес/Конкурсы и дедлайны.md",
-			"x": 1340,
-			"y": 1920,
-			"width": 680,
-			"height": 520,
-			"color": "1"
-		},
-		{
-			"id": "tokens",
-			"type": "file",
-			"file": "Solana/Токены и mainnet.md",
-			"x": 2880,
-			"y": 360,
-			"width": 560,
-			"height": 520
-		},
-		{
-			"id": "idospool",
-			"type": "file",
-			"file": "iDos/Раздача SPOILS из reward pool.md",
-			"x": 3560,
-			"y": 1060,
-			"width": 620,
-			"height": 700,
-			"color": "5"
-		},
-		{
-			"id": "progs",
-			"type": "file",
-			"file": "Solana/Программы devnet.md",
-			"x": 2880,
-			"y": -300,
-			"width": 560,
-			"height": 620
-		},
-		{
-			"id": "idosstack",
-			"type": "file",
-			"file": "Сервисы/iDos edition стек.md",
-			"x": 2120,
-			"y": -300,
-			"width": 560,
-			"height": 600,
-			"color": "2"
-		},
-		{
-			"id": "plan",
-			"type": "file",
-			"file": "Бизнес/План перехода к единой экосистеме.md",
-			"x": 2660,
-			"y": -1680,
-			"width": 900,
-			"height": 920,
-			"color": "6"
-		},
-		{
-			"id": "guildbase",
-			"type": "file",
-			"file": "Игра/Гильдейская база и тиры шардов.md",
-			"x": 0,
-			"y": 2180,
-			"width": 1160,
-			"height": 580,
-			"color": "6"
-		},
-		{
-			"id": "guilds",
-			"type": "file",
-			"file": "Игра/Гильдии.md",
-			"x": 0,
-			"y": 2820,
-			"width": 560,
-			"height": 560
-		},
-		{
-			"id": "seasons",
-			"type": "file",
-			"file": "Бизнес/Сезоны гильдий, токен и NFT.md",
-			"x": 600,
-			"y": 2820,
-			"width": 560,
-			"height": 560
-		},
-		{
-			"id": "hexworld",
-			"type": "file",
-			"file": "Игра/Мир из гексов (как Albion).md",
-			"x": 0,
-			"y": 3440,
-			"width": 560,
-			"height": 560,
-			"color": "4"
-		},
-		{
-			"id": "rulesbook",
-			"type": "text",
-			"x": 600,
-			"y": 3440,
-			"width": 560,
-			"height": 560,
-			"color": "4",
-			"text": "### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, база (призы и дележ сняты 21.10)\n- `chat` — каналы, лента\n- `integrity-rules` — граф аккаунтов, детекторы A-1…A-15, Z-9, A-14, санкции, телеметрия, реплеи (WP-13)\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n- `map/hex/*` (WP-4) — координаты, раскладка `s1a` (данные `HEX_LAYOUTS` — в книге, под хэшем), расписание вайпов, уровни открытости, форма тайла (`inHex`, `clampToTile`)\n- генератор тайла `map/hex/{tile,plan,gates,site,recipe,biomes}` (WP-5) — не правила, но его числа — в `GEN`/`NPC_TILE`: карта тайла (река по шансу биома, гарнизон и смесь классов NPC по `NPC_TILE`, 2 дорожных лагеря, ≥ 24 спавнов на каждом T1), `validateTile` с негативным тестом на каждую проверку; хэши и `worldDigest` — модуль `map/hex/world-s1a.ts` (`scripts/gen-world-meta.mjs`), веб читает его через `worldMetaFile`/`worldTileMeta`\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."
-		},
-		{
-			"id": "deploy",
-			"type": "text",
-			"x": 2100,
-			"y": 1240,
-			"width": 720,
-			"height": 660,
-			"text": "### 🚀 Деплой мира гексов (WP-17, не выкачено)\nВетки `wp-17-infra-prep` (влита) и `wp-17-infra-final` (18.10), `docs/OPERATIONS.md` «Хосты, миграции, blue/green…».\n\n- **compose:** `web` + `web2`; хосты `game-h1…h4` (blue) и `game-h1b…h4b` (green), id `eu1-hN`; `game-server` (профиль `steppe`) — только откат первого окна\n- **nginx:** `/hN/` → хост, `spoils_web` — оба web, переход только при ошибке соединения (503 веба — как есть); проверено e2e (Colyseus 0.16 через nginx)\n- **хост → web:** имя `web` = оба контейнера (e2e)\n- **WP-13:** реплеи на диск только с `REPLAY_DISK_BUDGET_GB`; `CRASH_DIR` — общий том `crash`\n- **порядок:** `migrate.sh` (psql, до деплоя, без `--force`) → `bluegreen.sh web` → хосты на другом цвете\n- **совместимый релиз:** blue/green по тайлам (`bluegreen.sh release`)\n- **ломающий:** окно `maintenance.sh` (T−24 ч баннер, T−55 мин лобби закрыто); читатель окна — web (`lib/maintenance/window.ts`, ветка `wp-17-maintenance-web`: в `hex-world` влита, в `main` — до первого окна на Steppe), без него `schedule` отказывает\n- **4 хоста по тайлам:** blue ровно `h1…hN` под раскладку web, `bluegreen.sh status` — тайлы по хостам; стенд `pnpm stand:hosts`: `kill -9` хоста → пустые reopen только его тайлов (5–16 с)\n- **CI:** `scripts/ci.sh` — тесты, карта хостов, сверка cron (реестры = маршруты = Cron.md), дрейф схемы, e2e nginx, `nginx -t` на 1.28 (версия VPS)\n\n[[Game server (Colyseus)]] · [[Nginx и домены]] · [[Postgres]]",
-			"color": "4"
-		},
-		{
-			"id": "integrity",
-			"type": "text",
-			"x": 1300,
-			"y": 2820,
-			"width": 680,
-			"height": 760,
-			"color": "1",
-			"text": "### Целостность и анти-абуз (WP-13)\nВетка `wp-13-integrity`, влито в `hex-world` (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §8, как сделано — §8.11.\n- web `apps/web/src/lib/integrity/`: граф аккаунтов (только прямые сильные связи, толпы → флаг `link_crowd`), корни кошельков (первый SOL до привязки), детекторы A-1…A-15 и Z-9 (`detectors/`, реестр загрузчиков событий `detectors/loaders.ts` — WP-8/WP-10, A-12 `late_spike` — WP-12), флаги без автобанов, санкции (только по флагу самого аккаунта) и апелляции, адрес выплаты (Z-6), реплеи-улики (аварийное удаление — только от `REPLAY_DISK_BUDGET_GB`)\n- cron `integrity` (03:00, бюджет 100 с) и `integrity-roots` (каждый час)\n- `/admin/integrity` — Флаги, Связи, Досье гильдии (Z-9, A-14), Санкции, Выплаты; запись — только `INTEGRITY_WRITERS`\n- game server: телеметрия выхода (A-11, σ нажатий по часам клиента), отчёт о падении → `POST /api/integrity/crash` (A-10)\n- env: `INTEGRITY_WRITERS`, `INTEGRITY_HASH_SECRET` (после `/privacy`), `INTEGRITY_ROOT_WHITELIST`, `REPLAY_DIR`, `REPLAY_DISK_BUDGET_GB`, `CRASH_DIR` (game server)\n- игроку: «Account & payouts», уведомления о санкции и о смене адреса выплаты, «Confirm it's you»\nКонтракты с другими пакетами — в их разделах `docs/HEX_WORLD_PLAN.md` (WP-8, 10, 11, 12, 16, 17)."
-		},
-		{
-			"id": "guildbasecode",
-			"type": "text",
-			"x": 2060,
-			"y": 2700,
-			"width": 680,
-			"height": 700,
-			"color": "4",
-			"text": "### База гильдии и членство (WP-12)\nВетка `wp-12-guild-base` (от `hex-world`, слита с ним 14.10), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §4–§5, как сделано — §5.9; выкатка — `docs/OPERATIONS.md` «База гильдии и членство».\n- web `apps/web/src/lib/guild/`: `base` (уровень, склад BP, шлюзы с заменой, апгрейд), `ration` (паёк за нефть), `storage` (общий склад), `members` (вход и выход, история, места рекрутов, отложенные кик / передача / роспуск, последний участник, лимит офицеров, отметки топ-10, удаление аккаунта), `holders` (держатели счёта и приза — для WP-11, WP-16, WP-13), `cosmetics` (дизайны B-7 и мастерская)\n- доска сезона v0 считает держателей счёта (M-4): `lib/season/points.ts`\n- миграция 038; cron `guild-recruit-term` (00:15) и `guild-pending` (каждые 5 мин: отложенные действия, отметки топ-10, лимит офицеров, неоплаченные заказы)\n- игроку: Guild → Base (слоты с дизайнами, мастерская скинов), места рекрутов, отложенные действия с отменой, уровень базы и вид гильдии на `/g/<TAG>`\n- `/admin/params`: множитель цен базы и выпуск ресурсов; `/api/admin/players/<id>/guild-exit` — шаг удаления аккаунта\n- game server: паёк в рейде — бит в флагах `InvItem`; скины мастерской — коды `Player.skin` 3–6 (схема не меняется)\nДальше: донат — WP-10, доска v1 — WP-11, вид гильдии в рейде — WP-9, на доске — WP-15, призы — WP-16; цены дизайнов и печати — Влад."
-		},
-		{
-			"id": "chat",
-			"type": "text",
-			"x": 1300,
-			"y": 3640,
-			"width": 680,
-			"height": 640,
-			"text": "### Чат, лента, модерация (WP-14 web)\nВетка `wp-14-chat-web` (включает `wp-12-guild-base`: вливать после WP-12), не влито, не выкачено. Правила — `docs/HEX_WORLD.md` §11, как сделано — §11.7; миграция 040.\n- web `apps/web/src/lib/chat/`: каналы Global `g:<server>`, Guild, Party, лента `sys:<server>`; long-poll `GET /api/chat/poll` + Postgres LISTEN/NOTIFY, кольцо на канал в каждом процессе, курсор — ревизия строки (скрытие и удаление доходят как новые строки)\n- фильтр (zero-width, bidi, look-alikes, ссылки, адреса, мат), лимиты и slow mode — в БД; страйки, авто-скрытие по жалобам (группы, кластер = один), блоки, апелляции\n- `postFeed` (`lib/world/events.ts`) — для производителей ленты WP-7/8/10/11/12 (первый подключён: апгрейд базы гильдии → `base_level`); `feedSince` — для `assignment` (WP-7)\n- гильдейский чат перенесён в `guild:<id>`, `/api/guild/chat` — обёртка для старой оболочки\n- док чата в лобби (ПК — слева внизу, телефон — пузырь в верхней панели; Chat settings — блоки и Unblock); `/admin/moderation` (запись — `INTEGRITY_WRITERS`)\n- cron `chat-retention` (каждый час); env `SPOILS_WORLD_ID`, `DATABASE_DIRECT_URL` (если появится PgBouncer)\n- нагрузка через Next.js, 2 процесса, 500 игроков на ПК (250 развёрнутых доков, 250 свёрнутых — свёрнутый опрашивает раз в 5 с): CPU 0,18–0,22 ядра на процесс (норма 0,30), p95 0,89–0,98 с; все 500 развёрнуты — 0,30–0,37\nКлиентская часть (WP-14 client, ветка `wp-14-chat-client`, 15.10–18.10, пять проходов по ревью, не влито): ретранслятор на хостах (`world/feed-relay.ts`: свежие строки ленты из `assignment` → `ev.ticker` всех комнат хоста, id строки W — склеенный «×2» заменяет свою строку, возраст `a` — 10 с от события до экрана; `Supply drop incoming` из объявления сброса; строки ивентов — `scheduleEventTicker` / `cancelEventTicker`, зовёт WP-10, строка плана один раз), бегущая строка `game/feed-ticker.ts` (телефон — одна мелкая полупрозрачная строка, ПК — до трёх; выключатель `World feed in raid` в доке и в настройках рейда — в попапе динамика только в рейде; хоп тикер не сбрасывает: один рейд — один тикер), вкладка Chat панели Guild — канал Guild дока (лист над клавиатурой телефона); вкладки Guild и Party дока приходят и уходят сразу — вступление, уход, кик, роспуск гильдии, приглашение, принятие, Admit, распад отряда и слияние аккаунтов будят опрос `{ctx}` (`chatContextChanged` / `partyChatChanged` в `lib/guild/members.ts`, `lib/social/party.ts`, `lib/account/merge.ts`); загрузка контекста, пересёкшая `{ctx}`, в кэш не идёт (ревью 18.10). E2E `e2e-chat-client.mjs`, скриншоты `docs/screens/wp-14/`."
-		},
-		{
-			"id": "seasonengine",
-			"type": "text",
-			"x": 2060,
-			"y": 3460,
-			"width": 680,
-			"height": 720,
-			"color": "5",
-			"text": "### Движок очков сезона v1 (WP-11)\nВетка `wp-11-season-engine`, влито в `hex-world` 15.10 (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §1–§3, как сделано — §3.1; выкатка — `docs/OPERATIONS.md` «Сезон v1».\n- web `apps/web/src/lib/season/`: сезоны — строки `seasons` (`s0` → S1 скриптом `season-start.ts`), всё читает `seasonNow`; журнал `season_points` только дописывается (триггер 037), каждая строка с `zero_reason`; лимит аккаунта (`season_user_weeks`); доска из журнала по держателям счёта (`holders.ts`, ключ строки `coalesce(lock_user_id, user_id)`: слияние после T−21 счёт не двигает)\n- cron `season-week-close` (00:10): закрытие недель — P-11 связанных, P-12 PvP, кэш, дайджест; снимок доски дня; строка ленты `season_top3` (через `postFeed` WP-14)\n- cron `season-roster-lock` (каждый час): снимок состава T−21 и заявки на приз\n- право на приз и `Your share` (`claims.ts`, `prizeSplit` книги), hold / release / void и пауза (`marks.ts`, `/admin/integrity`)\n- API: `/api/season/{board,board/me,board/daily,rules,digests}` (в доске — фонд и топ-5 вклада; `board/me` — общая часть в памяти 30 с); инварианты §8.10 — `lib/admin/invariants/season.ts`\n- метки по флагу: сторона жертвы — только PvP от её жертв (A-2), void гильдии — A-14; права `UPDATE`/`DELETE` на журнал отозваны у роли web\n- пробное слияние с WP-12 — ветка `wp-11-wp-12-trial` (рецепт — план WP-11)\nЧисла — `SEASON_RULES` книги правил. Хвосты (WP-10 ресурсы, WP-12 держатели, WP-14 лента, WP-15 UI) — план WP-11.\n\n**21.10:** без verified-бонуса, без пропуска и права на приз; гильдия создаётся за 5 000 CR."
-		},
-		{
-			"id": "seasonui",
-			"type": "text",
-			"x": 2060,
-			"y": 4240,
-			"width": 680,
-			"height": 660,
-			"color": "5",
-			"text": "### Лидерборды и сезонный UI (WP-15)\nВетка `wp-15-leaderboards` (от `wp-11-season-engine`, с влитым `hex-world` после WP-7 и WP-9), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §6, как сделано — §6.9; решения — `docs/HEX_WORLD_PLAN.md` §5 п. 300–337. Миграции и кронов нет.\n- панель `L`: Guilds (доска гильдий v1 `components/season/guild-board.tsx`: Season / This week / Last week, приз, раскрытие строки, своя строка внизу на каждой вкладке, `Home EU-1` из `guilds.home_server_id`; в первой неделе Last week пустая), Season (личные очки, `GET /api/season/players`), Level / Kills / NPC (период Today)\n- Guild → **Contribution** (`guild-contribution-tab.tsx`): лимит недели, доля приза, чек-лист права, журнал строк с причиной нуля, тиром, ногой и ссылкой (GS §9.5); один запрос `board/me?members=1`\n- окно пропуска `season-pass-dialog.tsx`; `/season/rules` — Official Season Rules (черновик, контакт для апелляций) и правила очков из книги с sha256\n- `/season`: прежний дизайн + доска v1, `Daily standings`, дайджесты с итогами по гильдиям (GS §8.7), changelog, мир по серверам (`GET /api/season/changelog`)\n- опрос всех сезонных видов — `use-visible-poll.ts` (первое чтение всегда, дальше только видимая вкладка)\n- вид гильдии B-7 на досках (`GuildTag`, `look` из `guildLooks` на страницу); снимок дня ставит отметки топ-10 (M-6)\nДальше: Territory — после WP-10; апелляции и выплаты — WP-16; Official Rules и адрес апелляций — Влад и юрист.\n\n**21.10 (пивот):** `/season` = «Guild leaderboard» без фонда, пропуска, призов и What-if; колонка приза и чек-лист права на приз сняты."
-		},
-		{
-			"id": "hexcode",
-			"type": "text",
-			"x": 0,
-			"y": 4060,
-			"width": 1160,
-			"height": 540,
-			"color": "4",
-			"text": "### 🧩 Мир гексов в коде (WP-7, WP-8, WP-9, не выкачено)\nВетка `wp-7-tile-rooms`, влито в `hex-world` 15.10; план `docs/HEX_WORLD_PLAN.md` WP-7, `docs/OPERATIONS.md` «Мир из гексов».\n\n- **Хост:** `game-server/src/world/tile-directory.ts` — `TileDirectory`: комната на (тайл, цикл), прогрев до listen, сон, `reopen_empty` после краха, free-list индексов; включает `WORLD_SERVER_ID`\n- **W (web):** `lib/world/*` — назначение хостов, heartbeat и void, места (`seat_claims`, квота стороны), уровни открытости, платный выход T2, домашний сервер\n- **API:** хостам (HMAC) `/api/world/{assignment,heartbeat,evac}`; публично `/api/world/{hex,servers,levels}` (hex — через кэш nginx `world_hex`); вход `/api/world/join` (флаг `world_hex`); лидер отряда — `/api/party/tile`\n- **БД:** миграция 034 — `world_servers`, `world_tiles`, `world_tile_open` (журнал уровней), `room_heartbeats`, `seat_claims`, `tile_evac_uses`, `world_metrics`, `world_fill_samples`\n- **Небо мира** — shared `environment.ts` (одна погода и час у соседей); уровень руками — только `WORLD_LEVEL_WRITERS`\n- **Серверы:** новый — когда все открытые ≥ 90 % активных (Влад); аирдропы тайла по тиру; `PROTOCOL_V` привязан к дайджестам мира\n- **Клиент (WP-9, `wp-9-world-client`, влито 15.10):** панель World (клавиша `M`: карта гексов и серверы, `components/menu/world-panel.tsx`), PLAY `Auto` / тайл / `Leader: …`, ворота и хоп без перезагрузки (`game/gates-system.ts`, `switchRoom`), тайлы в воркере (`game/map-worker.ts`, LRU 3); всё под флагом `client-config` `features.hex`; формы — из `@extract/shared` (`lib/lobby/hex-dto.ts` реэкспортирует)\n- **Ворота и хоп (WP-8, влито в `hex-world` 18.10, доводка `wp-8-finish` 19.10):** `game-server/src/sim/gates.ts` (канал, заморозка, щит прибытия, Gate watch), `world/{hop,arrivals}.ts`; W `lib/inventory/{hop,legs,hop-corrupt}.ts`, `/api/raids/hop/{reserve,commit,abort,arrive,corrupt}` (HMAC); миграция 035 — `raid_hops`, `raid_legs`, `raid_kills`, `raid_boss_hits`; commit — единственная точка движения предметов, `TRANSIT` + закрытие 4106, arrive один раз; клиент — `switchRoom` + `game/gpu-handover.ts`; живой прогон и браузер — `scripts/load/hex-live.mts phase-hop`; через ворота едут `ref` ключа тайла и `foundQty` хлама; хоп, закрытый с B, — ответ `settled` (без тикета); снимок с одним uid дважды — `bad_snapshot`; маршрут T1 → T2 → T3 → T2 → T1 пройден и в браузере (19.10)"
-		},
-		{
-			"id": "payouts",
-			"type": "text",
-			"x": 2820,
-			"y": 3460,
-			"width": 680,
-			"height": 720,
-			"color": "3",
-			"text": "> **СНЯТО 21.10 (пивот):** код выплат, NFT, `/admin/season`, `/season/results` удалён; таблицы оставлены.\n\n### Конец сезона, выплаты и NFT (WP-16)\nВетка `wp-16-payouts` (поверх `wp-11-season-engine`, с влитым `hex-world` по `bc27db3`), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §7, как сделано — §7.7; выкатка — `docs/OPERATIONS.md` «Конец сезона и выплаты».\n- web `apps/web/src/lib/season/{review,final,payout}.ts`: черновик итогов T+24 ч, чек-лист проверки топ-10 (отметки — `admin_audit`), снятие по Z-9 и A-14, Provisional (T+5), Final (T+8, только Влад).\n- Манифест: канонический JSON → sha256, дважды, выплачено + остатки = фонд; без адресов. Фонд = взносы сезона + перенос невыплаченного прошлых сезонов (каждое один раз, `carried_to`) + добавка Влада.\n- Миграция 041: `season_payouts` (draft → approved → sent / held / returned), `season_nft_mints`, `season_manifests`.\n- Сервер готовит неподписанные транзакции: SPOILS `TransferChecked` из кошелька фонда, NFT Metaplex Core `CreateV1` (на привязанный Solana-кошелёк); подписывает и отправляет кошелёк Влада в `/admin/season`. Подпись `sent` — только транзакция этих строк, прочитанная из сети (`checkBatchTx`). Истёкшая пачка сверяется с сетью (мемо / ассет, каждый кандидат проверяется) до пересборки — повтор не платит дважды. Env: `SEASON_NFT_COLLECTION`, `SEASON_NFT_AUTHORITY`, `SEASON_PAYOUT_RPC_URL`.\n- Поздний кошелёк NFT — ручная проверка Влада (`wallet_checked`); его удержания не истекают, «Вернуть в фонд» — вручную.\n- Публично `/season/results?season=`: тег, ник, %, сумма, NFT, подписи — без кошельков; ссылка с `/season`.\n- Игроку: «Account & payouts» → «Season prizes» (что ждёт приз и до какой даты) и уведомление в лобби, пока приз ждёт его (`/api/season/prizes`).\n- Реплеи: недельные закрепления по неделям сезона, Final снимает их у гильдий вне топ-10; сессии пункта 7 — только с реплеем, со ссылками, cron их закрепляет.\n- cron `season-final` (раз в час). Прогоны на devnet 15.10 — OK (`scripts/season-payout-devnet.ts`, фикстуры для теста).\n- Решения — план §5 п. 500–536 (п. 526 и 536 ждут Влада)."
-		},
-		{
-			"id": "eventscode",
-			"type": "text",
-			"text": "### 🛢 Ивенты и ресурсы (WP-10)\nВетка `wp-10-events` (от `hex-world`), не влито, не выкачено. Правила — `docs/HEX_WORLD.md` §9, как сделано — §9.13; донат — `docs/GUILD_SEASON_RULES.md` P-4, P-5; решения — план §5 п. 800–836 (кап — в штуках по тиру, `RES_EVENTS.CAP_MODE = \"units\"`).\n- **План (web):** `lib/world/event-planner.ts` в cron `world-event-plan` — план цикла тайла за 20–5 мин до старта, r = HMAC(`WORLD_PLAN_SECRET`), seed_hash публикуется, r — после DONE\n- **Хост:** `sim/resource-events.ts` (нефть, вода, конвой; металлолом, крушение, хранилище, лаборатория — под флагами фаз), `sim/res-book.ts`, `world/event-runner.ts`, очередь постов `world/res-posts.ts`\n- **БД:** миграция 036 — `world_events`, `world_event_participants`, `resource_units` (единственная книга единиц) и её журнал `resource_unit_events`, `resource_listings` (лоты рынка), представление `resource_stash_v` (тайник, срок доната)\n- **Донат:** `POST /api/guild/base/donate`, `lib/guild/donate.ts`; очки — cron `resource-score` (5 мин)\n- **Клиент:** пилюли ивента (насос, бур, Signal), двор нефти, spotlight сквозь туман, звук насоса, груз в предсказании, окно Donate во вкладке Base, секция Resources в тайнике, строка ресурсов в итоге рейда, лоты Resources на рынке\n- Целостность: загрузчики A-3, A-4, A-5, A-6, A-8, A-15 (A-3/4/5/15 ещё и на DONE ивента); инварианты единиц; пункт 6 проверки сезона; алерт «планировщик лежит»\n- Живой прогон: `scripts/load/oil-live.mts` — нефть T3 от плана до очков; `scripts/load/kinds-live.mts` — металлолом, крушение, хранилище, лаборатория\n- UI глазами: `/dev/hex-events`, `/dev/hex-resources` (`docs/screens/wp-10-ui/`)",
-			"x": 1300,
-			"y": 4320,
-			"width": 680,
-			"height": 640,
-			"color": "4"
-		}
+	"nodes":[
+		{"id":"gv","type":"group","x":720,"y":-360,"width":1240,"height":1600,"label":"VPS — основной стек (compose «extract»)"},
+		{"id":"gb","type":"group","x":1300,"y":1900,"width":1440,"height":760,"color":"1","label":"Бизнес"},
+		{"id":"gc","type":"group","x":-40,"y":-360,"width":640,"height":1600,"label":"Клиенты"},
+		{"id":"gg","type":"group","x":-40,"y":1400,"width":1240,"height":3150,"color":"4","label":"Игра"},
+		{"id":"gs","type":"group","x":2840,"y":-360,"width":640,"height":1300,"color":"5","label":"Solana"},
+		{"id":"gp","type":"group","x":2840,"y":1000,"width":640,"height":760,"color":"3","label":"iDos Games"},
+		{"id":"gi","type":"group","x":2080,"y":-360,"width":640,"height":700,"color":"2","label":"VPS — iDos стек (compose «spoils-idos»)"},
+		{"id":"hub","type":"text","text":"# SPOILS\nTop-down extraction shooter на Solana.\n*Loot the dead. Trade the living.*\n\n[[00 Карта проекта]] · [[Как вести базу]]\nОбновлено 2026-10-09","x":0,"y":-1000,"width":560,"height":300,"color":"4"},
+		{"id":"target","type":"file","file":"Бизнес/Единая экосистема (цель).md","x":700,"y":-1100,"width":900,"height":700,"color":"6"},
+		{"id":"tgtpic","type":"text","text":"## 🎯 Целевая схема\n```\n браузер ─┐\n APK/Seeker ─┼─▶ ОДИН клиент ─▶ spoils.gg API ─▶ одна БД\n iDos page ─┘          │\n                 кросс-аккаунт\n      (iDos ID + web + wallet + SGT)\n\n квесты ─▶ reward pool iDos ─▶ SPOILS игроку\n SPOILS ─▶ продажа на iDos / Meteora DBC\n```","x":1700,"y":-1100,"width":760,"height":420,"color":"6"},
+		{"id":"now","type":"text","text":"## Как сейчас (09.10)\nПереезд завершён 09.10: один продукт, один бэкенд (spoils.gg + game.spoils.gg), одна БД. 44 игрока iDos перенесены в main, iDos-оболочка v2.0 live и ходит в основной стек, связка аккаунтов кодом работает. Стек spoils-idos погашен ↓","x":0,"y":-560,"width":560,"height":140,"color":"2"},
+		{"id":"web","type":"file","file":"Сервисы/Web (Next.js).md","x":1360,"y":-300,"width":560,"height":640,"color":"4"},
+		{"id":"pg","type":"file","file":"Сервисы/Postgres.md","x":1360,"y":380,"width":560,"height":260},
+		{"id":"cron","type":"file","file":"Сервисы/Cron.md","x":1360,"y":680,"width":560,"height":520},
+		{"id":"analytics","type":"file","file":"Сервисы/Аналитика игроков.md","x":760,"y":920,"width":560,"height":300},
+		{"id":"gameplay","type":"file","file":"Игра/Геймплей.md","x":0,"y":1460,"width":560,"height":660},
+		{"id":"econ","type":"file","file":"Игра/Экономика.md","x":600,"y":1460,"width":560,"height":660},
+		{"id":"browser","type":"text","text":"### 🌐 Браузер\n`spoils.gg/play`\nPixiJS клиент внутри Next.js\nГость / аккаунт / кошелёк (SIWS)","x":0,"y":-300,"width":560,"height":220},
+		{"id":"android","type":"file","file":"Клиенты/Android (TWA + webshell).md","x":0,"y":-40,"width":560,"height":560},
+		{"id":"shell","type":"file","file":"Клиенты/iDos shell.md","x":0,"y":560,"width":560,"height":640,"color":"2"},
+		{"id":"nginx","type":"file","file":"Сервисы/Nginx и домены.md","x":760,"y":-300,"width":560,"height":640},
+		{"id":"game","type":"file","file":"Сервисы/Game server (Colyseus).md","x":760,"y":380,"width":560,"height":500},
+		{"id":"docs","type":"file","file":"Документы.md","x":-40,"y":4580,"width":760,"height":560},
+		{"id":"flows","type":"file","file":"Сервисы/Потоки данных.md","x":2120,"y":400,"width":600,"height":800},
+		{"id":"idos","type":"file","file":"iDos/Платформа iDos.md","x":2880,"y":1060,"width":560,"height":660},
+		{"id":"decisions","type":"file","file":"Бизнес/Решения Влада.md","x":2060,"y":1960,"width":640,"height":660},
+		{"id":"open","type":"file","file":"Бизнес/Открытые вопросы.md","x":1340,"y":2500,"width":680,"height":140},
+		{"id":"deadlines","type":"file","file":"Бизнес/Конкурсы и дедлайны.md","x":1340,"y":1920,"width":680,"height":520,"color":"1"},
+		{"id":"tokens","type":"file","file":"Solana/Токены и mainnet.md","x":2880,"y":360,"width":560,"height":520},
+		{"id":"idospool","type":"file","file":"iDos/Раздача SPOILS из reward pool.md","x":3560,"y":1060,"width":620,"height":700,"color":"5"},
+		{"id":"progs","type":"file","file":"Solana/Программы devnet.md","x":2880,"y":-300,"width":560,"height":620},
+		{"id":"idosstack","type":"file","file":"Сервисы/iDos edition стек.md","x":2120,"y":-300,"width":560,"height":600,"color":"2"},
+		{"id":"plan","type":"file","file":"Бизнес/План перехода к единой экосистеме.md","x":2660,"y":-1680,"width":900,"height":920,"color":"6"},
+		{"id":"guildbase","type":"file","file":"Игра/Гильдейская база и тиры шардов.md","x":0,"y":2180,"width":1160,"height":580,"color":"6"},
+		{"id":"guilds","type":"file","file":"Игра/Гильдии.md","x":0,"y":2820,"width":560,"height":560},
+		{"id":"seasons","type":"file","file":"Бизнес/Сезоны гильдий, токен и NFT.md","x":600,"y":2820,"width":560,"height":560},
+		{"id":"hexworld","type":"file","file":"Игра/Мир из гексов (как Albion).md","x":0,"y":3440,"width":560,"height":560,"color":"4"},
+		{"id":"rulesbook","type":"text","x":600,"y":3440,"width":560,"height":560,"color":"4","text":"### 📘 Книга правил (код, WP-2)\n`packages/shared/src/`\n- `world-rules` — тайлы, ворота, хопы, эвакуация, серверы\n- `resource-events` — ивенты, насос, груз\n- `tile-loot` — бюджет лута, ставка\n- `season-rules`, `guild-base` — очки, база (призы и дележ сняты 21.10)\n- `chat` — каналы, лента\n- `integrity-rules` — граф аккаунтов, детекторы A-1…A-15, Z-9, A-14, санкции, телеметрия, реплеи (WP-13)\n- `rules-book` — `RULES_BOOK`, sha256 (`scripts/rules-digest.mjs`)\n- `map/hex/*` (WP-4) — координаты, раскладка `s1a` (данные `HEX_LAYOUTS` — в книге, под хэшем), расписание вайпов, уровни открытости, форма тайла (`inHex`, `clampToTile`)\n- генератор тайла `map/hex/{tile,plan,gates,site,recipe,biomes}` (WP-5) — не правила, но его числа — в `GEN`/`NPC_TILE`: карта тайла (река по шансу биома, гарнизон и смесь классов NPC по `NPC_TILE`, 2 дорожных лагеря, ≥ 24 спавнов на каждом T1), `validateTile` с негативным тестом на каждую проверку; хэши и `worldDigest` — модуль `map/hex/world-s1a.ts` (`scripts/gen-world-meta.mjs`), веб читает его через `worldMetaFile`/`worldTileMeta`\n\nВсе числа и подписи с числами — только отсюда. Проверки: `rules-book.test.ts` (полнота книги, нет цифр в подписях, имена констант в спеках есть в книге), `spec-labels.test.ts` (UI-строки спек с числами пишут функции книги), `apps/web/src/lib/ui-numbers.test.ts` (нет цифр в UI и подписей, собранных из констант вручную).\nСпеки: `docs/HEX_WORLD.md`, `docs/GUILD_SEASON_RULES.md`; план — `docs/HEX_WORLD_PLAN.md`."},
+		{"id":"deploy","type":"text","x":2100,"y":1240,"width":720,"height":660,"text":"### 🚀 Деплой мира гексов (WP-17, не выкачено)\nВетки `wp-17-infra-prep` (влита) и `wp-17-infra-final` (18.10), `docs/OPERATIONS.md` «Хосты, миграции, blue/green…».\n\n- **compose:** `web` + `web2`; хосты `game-h1…h4` (blue) и `game-h1b…h4b` (green), id `eu1-hN`; `game-server` (профиль `steppe`) — только откат первого окна\n- **nginx:** `/hN/` → хост, `spoils_web` — оба web, переход только при ошибке соединения (503 веба — как есть); проверено e2e (Colyseus 0.16 через nginx)\n- **хост → web:** имя `web` = оба контейнера (e2e)\n- **WP-13:** реплеи на диск только с `REPLAY_DISK_BUDGET_GB`; `CRASH_DIR` — общий том `crash`\n- **порядок:** `migrate.sh` (psql, до деплоя, без `--force`) → `bluegreen.sh web` → хосты на другом цвете\n- **совместимый релиз:** blue/green по тайлам (`bluegreen.sh release`)\n- **ломающий:** окно `maintenance.sh` (T−24 ч баннер, T−55 мин лобби закрыто); читатель окна — web (`lib/maintenance/window.ts`, ветка `wp-17-maintenance-web`: в `hex-world` влита, в `main` — до первого окна на Steppe), без него `schedule` отказывает\n- **4 хоста по тайлам:** blue ровно `h1…hN` под раскладку web, `bluegreen.sh status` — тайлы по хостам; стенд `pnpm stand:hosts`: `kill -9` хоста → пустые reopen только его тайлов (5–16 с)\n- **CI:** `scripts/ci.sh` — тесты, карта хостов, сверка cron (реестры = маршруты = Cron.md), дрейф схемы, e2e nginx, `nginx -t` на 1.28 (версия VPS)\n\n[[Game server (Colyseus)]] · [[Nginx и домены]] · [[Postgres]]","color":"4"},
+		{"id":"integrity","type":"text","x":1300,"y":2820,"width":680,"height":760,"color":"1","text":"### Целостность и анти-абуз (WP-13)\nВетка `wp-13-integrity`, влито в `hex-world` (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §8, как сделано — §8.11.\n- web `apps/web/src/lib/integrity/`: граф аккаунтов (только прямые сильные связи, толпы → флаг `link_crowd`), корни кошельков (первый SOL до привязки), детекторы A-1…A-15 и Z-9 (`detectors/`, реестр загрузчиков событий `detectors/loaders.ts` — WP-8/WP-10, A-12 `late_spike` — WP-12), флаги без автобанов, санкции (только по флагу самого аккаунта) и апелляции, адрес выплаты (Z-6), реплеи-улики (аварийное удаление — только от `REPLAY_DISK_BUDGET_GB`)\n- cron `integrity` (03:00, бюджет 100 с) и `integrity-roots` (каждый час)\n- `/admin/integrity` — Флаги, Связи, Досье гильдии (Z-9, A-14), Санкции, Выплаты; запись — только `INTEGRITY_WRITERS`\n- game server: телеметрия выхода (A-11, σ нажатий по часам клиента), отчёт о падении → `POST /api/integrity/crash` (A-10)\n- env: `INTEGRITY_WRITERS`, `INTEGRITY_HASH_SECRET` (после `/privacy`), `INTEGRITY_ROOT_WHITELIST`, `REPLAY_DIR`, `REPLAY_DISK_BUDGET_GB`, `CRASH_DIR` (game server)\n- игроку: «Account & payouts», уведомления о санкции и о смене адреса выплаты, «Confirm it's you»\nКонтракты с другими пакетами — в их разделах `docs/HEX_WORLD_PLAN.md` (WP-8, 10, 11, 12, 16, 17)."},
+		{"id":"guildbasecode","type":"text","x":2060,"y":2700,"width":680,"height":700,"color":"4","text":"### База гильдии и членство (WP-12)\nВетка `wp-12-guild-base` (от `hex-world`, слита с ним 14.10), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §4–§5, как сделано — §5.9; выкатка — `docs/OPERATIONS.md` «База гильдии и членство».\n- web `apps/web/src/lib/guild/`: `base` (уровень, склад BP, шлюзы с заменой, апгрейд), `ration` (паёк за нефть), `storage` (общий склад), `members` (вход и выход, история, места рекрутов, отложенные кик / передача / роспуск, последний участник, лимит офицеров, отметки топ-10, удаление аккаунта), `holders` (держатели счёта и приза — для WP-11, WP-16, WP-13), `cosmetics` (дизайны B-7 и мастерская)\n- доска сезона v0 считает держателей счёта (M-4): `lib/season/points.ts`\n- миграция 038; cron `guild-recruit-term` (00:15) и `guild-pending` (каждые 5 мин: отложенные действия, отметки топ-10, лимит офицеров, неоплаченные заказы)\n- игроку: Guild → Base (слоты с дизайнами, мастерская скинов), места рекрутов, отложенные действия с отменой, уровень базы и вид гильдии на `/g/<TAG>`\n- `/admin/params`: множитель цен базы и выпуск ресурсов; `/api/admin/players/<id>/guild-exit` — шаг удаления аккаунта\n- game server: паёк в рейде — бит в флагах `InvItem`; скины мастерской — коды `Player.skin` 3–6 (схема не меняется)\nДальше: донат — WP-10, доска v1 — WP-11, вид гильдии в рейде — WP-9, на доске — WP-15, призы — WP-16; цены дизайнов и печати — Влад."},
+		{"id":"chat","type":"text","x":1300,"y":3640,"width":680,"height":640,"text":"### Чат, лента, модерация (WP-14 web)\nВетка `wp-14-chat-web` (включает `wp-12-guild-base`: вливать после WP-12), не влито, не выкачено. Правила — `docs/HEX_WORLD.md` §11, как сделано — §11.7; миграция 040.\n- web `apps/web/src/lib/chat/`: каналы Global `g:<server>`, Guild, Party, лента `sys:<server>`; long-poll `GET /api/chat/poll` + Postgres LISTEN/NOTIFY, кольцо на канал в каждом процессе, курсор — ревизия строки (скрытие и удаление доходят как новые строки)\n- фильтр (zero-width, bidi, look-alikes, ссылки, адреса, мат), лимиты и slow mode — в БД; страйки, авто-скрытие по жалобам (группы, кластер = один), блоки, апелляции\n- `postFeed` (`lib/world/events.ts`) — для производителей ленты WP-7/8/10/11/12 (первый подключён: апгрейд базы гильдии → `base_level`); `feedSince` — для `assignment` (WP-7)\n- гильдейский чат перенесён в `guild:<id>`, `/api/guild/chat` — обёртка для старой оболочки\n- док чата в лобби (ПК — слева внизу, телефон — пузырь в верхней панели; Chat settings — блоки и Unblock); `/admin/moderation` (запись — `INTEGRITY_WRITERS`)\n- cron `chat-retention` (каждый час); env `SPOILS_WORLD_ID`, `DATABASE_DIRECT_URL` (если появится PgBouncer)\n- нагрузка через Next.js, 2 процесса, 500 игроков на ПК (250 развёрнутых доков, 250 свёрнутых — свёрнутый опрашивает раз в 5 с): CPU 0,18–0,22 ядра на процесс (норма 0,30), p95 0,89–0,98 с; все 500 развёрнуты — 0,30–0,37\nКлиентская часть (WP-14 client, ветка `wp-14-chat-client`, 15.10–18.10, пять проходов по ревью, не влито): ретранслятор на хостах (`world/feed-relay.ts`: свежие строки ленты из `assignment` → `ev.ticker` всех комнат хоста, id строки W — склеенный «×2» заменяет свою строку, возраст `a` — 10 с от события до экрана; `Supply drop incoming` из объявления сброса; строки ивентов — `scheduleEventTicker` / `cancelEventTicker`, зовёт WP-10, строка плана один раз), бегущая строка `game/feed-ticker.ts` (телефон — одна мелкая полупрозрачная строка, ПК — до трёх; выключатель `World feed in raid` в доке и в настройках рейда — в попапе динамика только в рейде; хоп тикер не сбрасывает: один рейд — один тикер), вкладка Chat панели Guild — канал Guild дока (лист над клавиатурой телефона); вкладки Guild и Party дока приходят и уходят сразу — вступление, уход, кик, роспуск гильдии, приглашение, принятие, Admit, распад отряда и слияние аккаунтов будят опрос `{ctx}` (`chatContextChanged` / `partyChatChanged` в `lib/guild/members.ts`, `lib/social/party.ts`, `lib/account/merge.ts`); загрузка контекста, пересёкшая `{ctx}`, в кэш не идёт (ревью 18.10). E2E `e2e-chat-client.mjs`, скриншоты `docs/screens/wp-14/`."},
+		{"id":"seasonengine","type":"text","x":2060,"y":3460,"width":680,"height":720,"color":"5","text":"### Движок очков сезона v1 (WP-11)\nВетка `wp-11-season-engine`, влито в `hex-world` 15.10 (в main ещё нет), не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §1–§3, как сделано — §3.1; выкатка — `docs/OPERATIONS.md` «Сезон v1».\n- web `apps/web/src/lib/season/`: сезоны — строки `seasons` (`s0` → S1 скриптом `season-start.ts`), всё читает `seasonNow`; журнал `season_points` только дописывается (триггер 037), каждая строка с `zero_reason`; лимит аккаунта (`season_user_weeks`); доска из журнала по держателям счёта (`holders.ts`, ключ строки `coalesce(lock_user_id, user_id)`: слияние после T−21 счёт не двигает)\n- cron `season-week-close` (00:10): закрытие недель — P-11 связанных, P-12 PvP, кэш, дайджест; снимок доски дня; строка ленты `season_top3` (через `postFeed` WP-14)\n- cron `season-roster-lock` (каждый час): снимок состава T−21 и заявки на приз\n- право на приз и `Your share` (`claims.ts`, `prizeSplit` книги), hold / release / void и пауза (`marks.ts`, `/admin/integrity`)\n- API: `/api/season/{board,board/me,board/daily,rules,digests}` (в доске — фонд и топ-5 вклада; `board/me` — общая часть в памяти 30 с); инварианты §8.10 — `lib/admin/invariants/season.ts`\n- метки по флагу: сторона жертвы — только PvP от её жертв (A-2), void гильдии — A-14; права `UPDATE`/`DELETE` на журнал отозваны у роли web\n- пробное слияние с WP-12 — ветка `wp-11-wp-12-trial` (рецепт — план WP-11)\nЧисла — `SEASON_RULES` книги правил. Хвосты (WP-10 ресурсы, WP-12 держатели, WP-14 лента, WP-15 UI) — план WP-11.\n\n**21.10:** без verified-бонуса, без пропуска и права на приз; гильдия создаётся за 5 000 CR."},
+		{"id":"seasonui","type":"text","x":2060,"y":4240,"width":680,"height":660,"color":"5","text":"### Лидерборды и сезонный UI (WP-15)\nВетка `wp-15-leaderboards` (от `wp-11-season-engine`, с влитым `hex-world` после WP-7 и WP-9), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §6, как сделано — §6.9; решения — `docs/HEX_WORLD_PLAN.md` §5 п. 300–337. Миграции и кронов нет.\n- панель `L`: Guilds (доска гильдий v1 `components/season/guild-board.tsx`: Season / This week / Last week, приз, раскрытие строки, своя строка внизу на каждой вкладке, `Home EU-1` из `guilds.home_server_id`; в первой неделе Last week пустая), Season (личные очки, `GET /api/season/players`), Level / Kills / NPC (период Today)\n- Guild → **Contribution** (`guild-contribution-tab.tsx`): лимит недели, доля приза, чек-лист права, журнал строк с причиной нуля, тиром, ногой и ссылкой (GS §9.5); один запрос `board/me?members=1`\n- окно пропуска `season-pass-dialog.tsx`; `/season/rules` — Official Season Rules (черновик, контакт для апелляций) и правила очков из книги с sha256\n- `/season`: прежний дизайн + доска v1, `Daily standings`, дайджесты с итогами по гильдиям (GS §8.7), changelog, мир по серверам (`GET /api/season/changelog`)\n- опрос всех сезонных видов — `use-visible-poll.ts` (первое чтение всегда, дальше только видимая вкладка)\n- вид гильдии B-7 на досках (`GuildTag`, `look` из `guildLooks` на страницу); снимок дня ставит отметки топ-10 (M-6)\nДальше: Territory — после WP-10; апелляции и выплаты — WP-16; Official Rules и адрес апелляций — Влад и юрист.\n\n**21.10 (пивот):** `/season` = «Guild leaderboard» без фонда, пропуска, призов и What-if; колонка приза и чек-лист права на приз сняты."},
+		{"id":"hexcode","type":"text","x":0,"y":4060,"width":1160,"height":540,"color":"4","text":"### 🧩 Мир гексов в коде (WP-7, WP-8, WP-9, не выкачено)\nВетка `wp-7-tile-rooms`, влито в `hex-world` 15.10; план `docs/HEX_WORLD_PLAN.md` WP-7, `docs/OPERATIONS.md` «Мир из гексов».\n\n- **Хост:** `game-server/src/world/tile-directory.ts` — `TileDirectory`: комната на (тайл, цикл), прогрев до listen, сон, `reopen_empty` после краха, free-list индексов; включает `WORLD_SERVER_ID`\n- **W (web):** `lib/world/*` — назначение хостов, heartbeat и void, места (`seat_claims`, квота стороны), уровни открытости, платный выход T2, домашний сервер\n- **API:** хостам (HMAC) `/api/world/{assignment,heartbeat,evac}`; публично `/api/world/{hex,servers,levels}` (hex — через кэш nginx `world_hex`); вход `/api/world/join` (флаг `world_hex`); лидер отряда — `/api/party/tile`\n- **БД:** миграция 034 — `world_servers`, `world_tiles`, `world_tile_open` (журнал уровней), `room_heartbeats`, `seat_claims`, `tile_evac_uses`, `world_metrics`, `world_fill_samples`\n- **Небо мира** — shared `environment.ts` (одна погода и час у соседей); уровень руками — только `WORLD_LEVEL_WRITERS`\n- **Серверы:** новый — когда все открытые ≥ 90 % активных (Влад); аирдропы тайла по тиру; `PROTOCOL_V` привязан к дайджестам мира\n- **Клиент (WP-9, `wp-9-world-client`, влито 15.10):** панель World (клавиша `M`: карта гексов и серверы, `components/menu/world-panel.tsx`), PLAY `Auto` / тайл / `Leader: …`, ворота и хоп без перезагрузки (`game/gates-system.ts`, `switchRoom`), тайлы в воркере (`game/map-worker.ts`, LRU 3); всё под флагом `client-config` `features.hex`; формы — из `@extract/shared` (`lib/lobby/hex-dto.ts` реэкспортирует)\n- **Ворота и хоп (WP-8, влито в `hex-world` 18.10, доводка `wp-8-finish` 19.10):** `game-server/src/sim/gates.ts` (канал, заморозка, щит прибытия, Gate watch), `world/{hop,arrivals}.ts`; W `lib/inventory/{hop,legs,hop-corrupt}.ts`, `/api/raids/hop/{reserve,commit,abort,arrive,corrupt}` (HMAC); миграция 035 — `raid_hops`, `raid_legs`, `raid_kills`, `raid_boss_hits`; commit — единственная точка движения предметов, `TRANSIT` + закрытие 4106, arrive один раз; клиент — `switchRoom` + `game/gpu-handover.ts`; живой прогон и браузер — `scripts/load/hex-live.mts phase-hop`; через ворота едут `ref` ключа тайла и `foundQty` хлама; хоп, закрытый с B, — ответ `settled` (без тикета); снимок с одним uid дважды — `bad_snapshot`; маршрут T1 → T2 → T3 → T2 → T1 пройден и в браузере (19.10)"},
+		{"id":"payouts","type":"text","x":2820,"y":3460,"width":680,"height":720,"color":"3","text":"> **СНЯТО 21.10 (пивот):** код выплат, NFT, `/admin/season`, `/season/results` удалён; таблицы оставлены.\n\n### Конец сезона, выплаты и NFT (WP-16)\nВетка `wp-16-payouts` (поверх `wp-11-season-engine`, с влитым `hex-world` по `bc27db3`), не влито, не выкачено. Правила — `docs/GUILD_SEASON_RULES.md` §7, как сделано — §7.7; выкатка — `docs/OPERATIONS.md` «Конец сезона и выплаты».\n- web `apps/web/src/lib/season/{review,final,payout}.ts`: черновик итогов T+24 ч, чек-лист проверки топ-10 (отметки — `admin_audit`), снятие по Z-9 и A-14, Provisional (T+5), Final (T+8, только Влад).\n- Манифест: канонический JSON → sha256, дважды, выплачено + остатки = фонд; без адресов. Фонд = взносы сезона + перенос невыплаченного прошлых сезонов (каждое один раз, `carried_to`) + добавка Влада.\n- Миграция 041: `season_payouts` (draft → approved → sent / held / returned), `season_nft_mints`, `season_manifests`.\n- Сервер готовит неподписанные транзакции: SPOILS `TransferChecked` из кошелька фонда, NFT Metaplex Core `CreateV1` (на привязанный Solana-кошелёк); подписывает и отправляет кошелёк Влада в `/admin/season`. Подпись `sent` — только транзакция этих строк, прочитанная из сети (`checkBatchTx`). Истёкшая пачка сверяется с сетью (мемо / ассет, каждый кандидат проверяется) до пересборки — повтор не платит дважды. Env: `SEASON_NFT_COLLECTION`, `SEASON_NFT_AUTHORITY`, `SEASON_PAYOUT_RPC_URL`.\n- Поздний кошелёк NFT — ручная проверка Влада (`wallet_checked`); его удержания не истекают, «Вернуть в фонд» — вручную.\n- Публично `/season/results?season=`: тег, ник, %, сумма, NFT, подписи — без кошельков; ссылка с `/season`.\n- Игроку: «Account & payouts» → «Season prizes» (что ждёт приз и до какой даты) и уведомление в лобби, пока приз ждёт его (`/api/season/prizes`).\n- Реплеи: недельные закрепления по неделям сезона, Final снимает их у гильдий вне топ-10; сессии пункта 7 — только с реплеем, со ссылками, cron их закрепляет.\n- cron `season-final` (раз в час). Прогоны на devnet 15.10 — OK (`scripts/season-payout-devnet.ts`, фикстуры для теста).\n- Решения — план §5 п. 500–536 (п. 526 и 536 ждут Влада)."},
+		{"id":"eventscode","type":"text","text":"### 🛢 Ивенты и ресурсы (WP-10)\nВетка `wp-10-events` (от `hex-world`), не влито, не выкачено. Правила — `docs/HEX_WORLD.md` §9, как сделано — §9.13; донат — `docs/GUILD_SEASON_RULES.md` P-4, P-5; решения — план §5 п. 800–836 (кап — в штуках по тиру, `RES_EVENTS.CAP_MODE = \"units\"`).\n- **План (web):** `lib/world/event-planner.ts` в cron `world-event-plan` — план цикла тайла за 20–5 мин до старта, r = HMAC(`WORLD_PLAN_SECRET`), seed_hash публикуется, r — после DONE\n- **Хост:** `sim/resource-events.ts` (нефть, вода, конвой; металлолом, крушение, хранилище, лаборатория — под флагами фаз), `sim/res-book.ts`, `world/event-runner.ts`, очередь постов `world/res-posts.ts`\n- **БД:** миграция 036 — `world_events`, `world_event_participants`, `resource_units` (единственная книга единиц) и её журнал `resource_unit_events`, `resource_listings` (лоты рынка), представление `resource_stash_v` (тайник, срок доната)\n- **Донат:** `POST /api/guild/base/donate`, `lib/guild/donate.ts`; очки — cron `resource-score` (5 мин)\n- **Клиент:** пилюли ивента (насос, бур, Signal), двор нефти, spotlight сквозь туман, звук насоса, груз в предсказании, окно Donate во вкладке Base, секция Resources в тайнике, строка ресурсов в итоге рейда, лоты Resources на рынке\n- Целостность: загрузчики A-3, A-4, A-5, A-6, A-8, A-15 (A-3/4/5/15 ещё и на DONE ивента); инварианты единиц; пункт 6 проверки сезона; алерт «планировщик лежит»\n- Живой прогон: `scripts/load/oil-live.mts` — нефть T3 от плана до очков; `scripts/load/kinds-live.mts` — металлолом, крушение, хранилище, лаборатория\n- UI глазами: `/dev/hex-events`, `/dev/hex-resources` (`docs/screens/wp-10-ui/`)","x":1300,"y":4320,"width":680,"height":640,"color":"4"}
 	],
-	"edges": [
-		{
-			"id": "pg-analytics",
-			"fromNode": "pg",
-			"fromSide": "left",
-			"toNode": "analytics",
-			"toSide": "right",
-			"label": "027 аналитика"
-		},
-		{
-			"id": "browser-nginx",
-			"fromNode": "browser",
-			"fromSide": "right",
-			"toNode": "nginx",
-			"toSide": "left",
-			"label": "HTTPS / WSS"
-		},
-		{
-			"id": "android-nginx",
-			"fromNode": "android",
-			"fromSide": "right",
-			"toNode": "nginx",
-			"toSide": "left",
-			"label": "WebView → spoils.gg/play"
-		},
-		{
-			"id": "shell-nginx",
-			"fromNode": "shell",
-			"fromSide": "right",
-			"toNode": "nginx",
-			"toSide": "bottom",
-			"label": "spoils.gg + game.spoils.gg (Bearer, CORS)"
-		},
-		{
-			"id": "nginx-web",
-			"fromNode": "nginx",
-			"fromSide": "right",
-			"toNode": "web",
-			"toSide": "left",
-			"label": "сейчас :3000; гексы: spoils_web :3000 + :3001 (web, web2)"
-		},
-		{
-			"id": "nginx-game",
-			"fromNode": "nginx",
-			"fromSide": "bottom",
-			"toNode": "game",
-			"toSide": "top",
-			"label": "сейчас :2567 (Steppe); гексы: /h1–/h4 → :2571–2574, green /h1b–/h4b → :2581–2584, без пути → Steppe (откат)"
-		},
-		{
-			"id": "web-game",
-			"fromNode": "web",
-			"fromSide": "bottom",
-			"toNode": "game",
-			"toSide": "right",
-			"label": "HMAC-тикет joinById"
-		},
-		{
-			"id": "game-web",
-			"fromNode": "game",
-			"fromSide": "right",
-			"toNode": "web",
-			"toSide": "bottom",
-			"label": "HMAC raids/*"
-		},
-		{
-			"id": "web-pg",
-			"fromNode": "web",
-			"fromSide": "bottom",
-			"toNode": "pg",
-			"toSide": "top",
-			"label": "только web пишет в БД"
-		},
-		{
-			"id": "cron-web",
-			"fromNode": "cron",
-			"fromSide": "top",
-			"toNode": "web",
-			"toSide": "bottom",
-			"label": "Bearer CRON_SECRET"
-		},
-		{
-			"id": "web-progs",
-			"fromNode": "web",
-			"fromSide": "right",
-			"toNode": "progs",
-			"toSide": "left",
-			"label": "события, Core-минт призов (escrow снят, WP-3)"
-		},
-		{
-			"id": "web-tokens",
-			"fromNode": "web",
-			"fromSide": "right",
-			"toNode": "tokens",
-			"toSide": "left",
-			"label": "SGT/SKR чтение"
-		},
-		{
-			"id": "web-idos",
-			"fromNode": "web",
-			"fromSide": "bottom",
-			"toNode": "idos",
-			"toSide": "top",
-			"label": "проверка тикета, магазин SPOILS"
-		},
-		{
-			"id": "shell-idos",
-			"fromNode": "shell",
-			"fromSide": "bottom",
-			"toNode": "idos",
-			"toSide": "left",
-			"label": "хостится на 8yechsd4.idos.games"
-		},
-		{
-			"id": "idos-tokens",
-			"fromNode": "idos",
-			"fromSide": "top",
-			"toNode": "tokens",
-			"toSide": "bottom",
-			"label": "SPOILS (Meteora DBC)"
-		},
-		{
-			"id": "target-now",
-			"fromNode": "target",
-			"fromSide": "bottom",
-			"toNode": "now",
-			"toSide": "top",
-			"color": "6",
-			"label": "куда идём"
-		},
-		{
-			"id": "hub-target",
-			"fromNode": "hub",
-			"fromSide": "right",
-			"toNode": "target",
-			"toSide": "left"
-		},
-		{
-			"id": "target-tgtpic",
-			"fromNode": "target",
-			"fromSide": "right",
-			"toNode": "tgtpic",
-			"toSide": "left",
-			"color": "6"
-		},
-		{
-			"id": "econ-idos",
-			"fromNode": "econ",
-			"fromSide": "right",
-			"toNode": "idos",
-			"toSide": "left",
-			"label": "всё на SPOILS (v2): магазин, P2P, пропуск"
-		},
-		{
-			"id": "gameplay-game",
-			"fromNode": "gameplay",
-			"fromSide": "top",
-			"toNode": "game",
-			"toSide": "bottom",
-			"label": "packages/shared"
-		},
-		{
-			"id": "tgtpic-plan",
-			"fromNode": "tgtpic",
-			"fromSide": "right",
-			"toNode": "plan",
-			"toSide": "left",
-			"color": "6",
-			"label": "как дойти"
-		},
-		{
-			"id": "idos-idospool",
-			"fromNode": "idos",
-			"fromSide": "right",
-			"toNode": "idospool",
-			"toSide": "left",
-			"label": "квесты → SPOILS"
-		},
-		{
-			"id": "idosstack-nginx",
-			"fromNode": "nginx",
-			"fromSide": "right",
-			"toNode": "idosstack",
-			"toSide": "top",
-			"label": "idos.* → 301 / прокси на main (переход)"
-		},
-		{
-			"id": "gameplay-guildbase",
-			"fromNode": "gameplay",
-			"fromSide": "bottom",
-			"toNode": "guildbase",
-			"toSide": "top",
-			"color": "6",
-			"label": "дальше: гильдии → база"
-		},
-		{
-			"id": "guildbase-decisions",
-			"fromNode": "guildbase",
-			"fromSide": "right",
-			"toNode": "decisions",
-			"toSide": "left",
-			"label": "13.10"
-		},
-		{
-			"id": "e-gameplay-guilds",
-			"fromNode": "gameplay",
-			"toNode": "guilds",
-			"label": "социальный слой"
-		},
-		{
-			"id": "e-guilds-base",
-			"fromNode": "guilds",
-			"toNode": "guildbase",
-			"label": "слой 4"
-		},
-		{
-			"id": "e-guilds-seasons",
-			"fromNode": "guilds",
-			"toNode": "seasons",
-			"label": "слой 5"
-		},
-		{
-			"id": "e-seasons-econ",
-			"fromNode": "seasons",
-			"toNode": "econ",
-			"label": "SPOILS / NFT"
-		},
-		{
-			"id": "e-seasons-pool",
-			"fromNode": "seasons",
-			"toNode": "idospool",
-			"label": "фонд сезона"
-		},
-		{
-			"id": "e-guildbase-hexworld",
-			"fromNode": "guildbase",
-			"fromSide": "bottom",
-			"toNode": "hexworld",
-			"toSide": "top",
-			"label": "тайлы, ивенты, ресурсы"
-		},
-		{
-			"id": "e-hexworld-rulesbook",
-			"fromNode": "hexworld",
-			"fromSide": "right",
-			"toNode": "rulesbook",
-			"toSide": "left",
-			"label": "числа и функции"
-		},
-		{
-			"id": "e-seasons-rulesbook",
-			"fromNode": "seasons",
-			"fromSide": "bottom",
-			"toNode": "rulesbook",
-			"toSide": "top",
-			"label": "очки и призы S1"
-		},
-		{
-			"id": "e-rulesbook-web",
-			"fromNode": "rulesbook",
-			"fromSide": "right",
-			"toNode": "web",
-			"toSide": "bottom",
-			"label": "импорт @extract/shared"
-		},
-		{
-			"id": "e-rulesbook-game",
-			"fromNode": "rulesbook",
-			"fromSide": "right",
-			"toNode": "game",
-			"toSide": "bottom",
-			"label": "импорт @extract/shared"
-		},
-		{
-			"id": "deploy-game",
-			"fromNode": "deploy",
-			"fromSide": "left",
-			"toNode": "game",
-			"toSide": "right",
-			"label": "blue/green хосты по тайлам"
-		},
-		{
-			"id": "deploy-pg",
-			"fromNode": "deploy",
-			"fromSide": "left",
-			"toNode": "pg",
-			"toSide": "right",
-			"label": "миграции psql до деплоя"
-		},
-		{
-			"id": "deploy-web",
-			"fromNode": "deploy",
-			"fromSide": "top",
-			"toNode": "web",
-			"toSide": "right",
-			"label": "web, затем web2; окно обслуживания"
-		},
-		{
-			"id": "e_seasons_integrity",
-			"fromNode": "seasons",
-			"fromSide": "right",
-			"toNode": "integrity",
-			"toSide": "left",
-			"label": "анти-абуз §8"
-		},
-		{
-			"id": "e_integrity_rules",
-			"fromNode": "integrity",
-			"fromSide": "bottom",
-			"toNode": "rulesbook",
-			"toSide": "right",
-			"label": "числа INTEGRITY"
-		},
-		{
-			"id": "e_cron_integrity",
-			"fromNode": "cron",
-			"fromSide": "bottom",
-			"toNode": "integrity",
-			"toSide": "top",
-			"label": "integrity, integrity-roots"
-		},
-		{
-			"id": "e_game_integrity",
-			"fromNode": "game",
-			"fromSide": "right",
-			"toNode": "integrity",
-			"toSide": "top",
-			"label": "телеметрия, отчёт о падении"
-		},
-		{
-			"id": "e_integrity_chat",
-			"fromNode": "integrity",
-			"fromSide": "bottom",
-			"toNode": "chat",
-			"toSide": "top",
-			"label": "санкции, апелляции"
-		},
-		{
-			"id": "e_web_chat",
-			"fromNode": "web",
-			"fromSide": "bottom",
-			"toNode": "chat",
-			"toSide": "right",
-			"label": "lib/chat"
-		},
-		{
-			"id": "e_guildbase_code",
-			"fromNode": "guildbase",
-			"fromSide": "right",
-			"toNode": "guildbasecode",
-			"toSide": "left",
-			"label": "реализация WP-12"
-		},
-		{
-			"id": "e_guildbasecode_rules",
-			"fromNode": "guildbasecode",
-			"fromSide": "bottom",
-			"toNode": "rulesbook",
-			"toSide": "right",
-			"label": "числа BASE"
-		},
-		{
-			"id": "e_cron_guildbasecode",
-			"fromNode": "cron",
-			"fromSide": "right",
-			"toNode": "guildbasecode",
-			"toSide": "top",
-			"label": "guild-recruit-term, guild-pending"
-		},
-		{
-			"id": "e_guildbasecode_integrity",
-			"fromNode": "guildbasecode",
-			"fromSide": "left",
-			"toNode": "integrity",
-			"toSide": "right",
-			"label": "история членства, A-12"
-		},
-		{
-			"id": "e_guildbasecode_seasons",
-			"fromNode": "guildbasecode",
-			"fromSide": "bottom",
-			"toNode": "seasons",
-			"toSide": "right",
-			"label": "держатели счёта и приза"
-		},
-		{
-			"id": "e_seasons_engine",
-			"fromNode": "seasons",
-			"fromSide": "bottom",
-			"toNode": "seasonengine",
-			"toSide": "left",
-			"label": "очки и доска S1"
-		},
-		{
-			"id": "e_engine_integrity",
-			"fromNode": "seasonengine",
-			"fromSide": "top",
-			"toNode": "integrity",
-			"toSide": "bottom",
-			"label": "связи, санкции, флаги → hold/void"
-		},
-		{
-			"id": "e_engine_rules",
-			"fromNode": "seasonengine",
-			"fromSide": "left",
-			"toNode": "rulesbook",
-			"toSide": "right",
-			"label": "SEASON_RULES"
-		},
-		{
-			"id": "e_cron_engine",
-			"fromNode": "cron",
-			"fromSide": "right",
-			"toNode": "seasonengine",
-			"toSide": "right",
-			"label": "season-week-close, season-roster-lock"
-		},
-		{
-			"id": "e_engine_seasonui",
-			"fromNode": "seasonengine",
-			"fromSide": "bottom",
-			"toNode": "seasonui",
-			"toSide": "top",
-			"label": "API доски → UI"
-		},
-		{
-			"id": "e_guildbasecode_seasonui",
-			"fromNode": "guildbasecode",
-			"fromSide": "right",
-			"toNode": "seasonui",
-			"toSide": "right",
-			"label": "вид гильдии B-7, отметки топ-10"
-		},
-		{
-			"id": "e_seasonui_rules",
-			"fromNode": "seasonui",
-			"fromSide": "left",
-			"toNode": "rulesbook",
-			"toSide": "bottom",
-			"label": "подписи книги, /season/rules"
-		},
-		{
-			"id": "e-hexworld-hexcode",
-			"fromNode": "hexworld",
-			"fromSide": "bottom",
-			"toNode": "hexcode",
-			"toSide": "top",
-			"label": "реализация (WP-7)"
-		},
-		{
-			"id": "e-hexcode-game",
-			"fromNode": "hexcode",
-			"fromSide": "right",
-			"toNode": "game",
-			"toSide": "bottom",
-			"label": "TileDirectory на хостах"
-		},
-		{
-			"id": "e-hexcode-web",
-			"fromNode": "hexcode",
-			"fromSide": "right",
-			"toNode": "web",
-			"toSide": "bottom",
-			"label": "lib/world, API мира"
-		},
-		{
-			"id": "e-hexcode-pg",
-			"fromNode": "hexcode",
-			"fromSide": "right",
-			"toNode": "pg",
-			"toSide": "bottom",
-			"label": "миграция 034"
-		},
-		{
-			"id": "e-hexcode-nginx",
-			"fromNode": "hexcode",
-			"fromSide": "right",
-			"toNode": "nginx",
-			"toSide": "bottom",
-			"label": "кэш /api/world/hex"
-		},
-		{
-			"id": "e_engine_payouts",
-			"fromNode": "seasonengine",
-			"fromSide": "right",
-			"toNode": "payouts",
-			"toSide": "left",
-			"label": "доска, право, вклад"
-		},
-		{
-			"id": "e_cron_payouts",
-			"fromNode": "cron",
-			"fromSide": "right",
-			"toNode": "payouts",
-			"toSide": "top",
-			"label": "season-final"
-		},
-		{
-			"id": "e_integrity_payouts",
-			"fromNode": "integrity",
-			"fromSide": "bottom",
-			"toNode": "payouts",
-			"toSide": "bottom",
-			"label": "Z-5, Z-6, Z-7, Z-9, A-14"
-		},
-		{
-			"id": "e_hexcode_eventscode",
-			"fromNode": "hexcode",
-			"fromSide": "right",
-			"toNode": "eventscode",
-			"toSide": "left",
-			"label": "ивенты тайла (WP-10)"
-		},
-		{
-			"id": "e_cron_eventscode",
-			"fromNode": "cron",
-			"fromSide": "right",
-			"toNode": "eventscode",
-			"toSide": "top",
-			"label": "world-event-plan, resource-score"
-		},
-		{
-			"id": "e_eventscode_guildbasecode",
-			"fromNode": "eventscode",
-			"fromSide": "right",
-			"toNode": "guildbasecode",
-			"toSide": "bottom",
-			"label": "донат ресурсов (B-2, P-4)"
-		},
-		{
-			"id": "e_eventscode_integrity",
-			"fromNode": "eventscode",
-			"fromSide": "top",
-			"toNode": "integrity",
-			"toSide": "bottom",
-			"label": "загрузчики A-3…A-15"
-		},
-		{
-			"id": "e_eventscode_rules",
-			"fromNode": "eventscode",
-			"fromSide": "left",
-			"toNode": "rulesbook",
-			"toSide": "bottom",
-			"label": "RES_EVENTS, RES_PLAN, LOAD"
-		}
+	"edges":[
+		{"id":"pg-analytics","fromNode":"pg","fromSide":"left","toNode":"analytics","toSide":"right","label":"027 аналитика"},
+		{"id":"browser-nginx","fromNode":"browser","fromSide":"right","toNode":"nginx","toSide":"left","label":"HTTPS / WSS"},
+		{"id":"android-nginx","fromNode":"android","fromSide":"right","toNode":"nginx","toSide":"left","label":"WebView → spoils.gg/play"},
+		{"id":"shell-nginx","fromNode":"shell","fromSide":"right","toNode":"nginx","toSide":"bottom","label":"spoils.gg + game.spoils.gg (Bearer, CORS)"},
+		{"id":"nginx-web","fromNode":"nginx","fromSide":"right","toNode":"web","toSide":"left","label":"сейчас :3000; гексы: spoils_web :3000 + :3001 (web, web2)"},
+		{"id":"nginx-game","fromNode":"nginx","fromSide":"bottom","toNode":"game","toSide":"top","label":"сейчас :2567 (Steppe); гексы: /h1–/h4 → :2571–2574, green /h1b–/h4b → :2581–2584, без пути → Steppe (откат)"},
+		{"id":"web-game","fromNode":"web","fromSide":"bottom","toNode":"game","toSide":"right","label":"HMAC-тикет joinById"},
+		{"id":"game-web","fromNode":"game","fromSide":"right","toNode":"web","toSide":"bottom","label":"HMAC raids/*"},
+		{"id":"web-pg","fromNode":"web","fromSide":"bottom","toNode":"pg","toSide":"top","label":"только web пишет в БД"},
+		{"id":"cron-web","fromNode":"cron","fromSide":"top","toNode":"web","toSide":"bottom","label":"Bearer CRON_SECRET"},
+		{"id":"web-progs","fromNode":"web","fromSide":"right","toNode":"progs","toSide":"left","label":"события, Core-минт призов (escrow снят, WP-3)"},
+		{"id":"web-tokens","fromNode":"web","fromSide":"right","toNode":"tokens","toSide":"left","label":"SGT/SKR чтение"},
+		{"id":"web-idos","fromNode":"web","fromSide":"bottom","toNode":"idos","toSide":"top","label":"проверка тикета, магазин SPOILS"},
+		{"id":"shell-idos","fromNode":"shell","fromSide":"bottom","toNode":"idos","toSide":"left","label":"хостится на 8yechsd4.idos.games"},
+		{"id":"idos-tokens","fromNode":"idos","fromSide":"top","toNode":"tokens","toSide":"bottom","label":"SPOILS (Meteora DBC)"},
+		{"id":"target-now","fromNode":"target","fromSide":"bottom","toNode":"now","toSide":"top","color":"6","label":"куда идём"},
+		{"id":"hub-target","fromNode":"hub","fromSide":"right","toNode":"target","toSide":"left"},
+		{"id":"target-tgtpic","fromNode":"target","fromSide":"right","toNode":"tgtpic","toSide":"left","color":"6"},
+		{"id":"econ-idos","fromNode":"econ","fromSide":"right","toNode":"idos","toSide":"left","label":"всё на SPOILS (v2): магазин, P2P, пропуск"},
+		{"id":"gameplay-game","fromNode":"gameplay","fromSide":"top","toNode":"game","toSide":"bottom","label":"packages/shared"},
+		{"id":"tgtpic-plan","fromNode":"tgtpic","fromSide":"right","toNode":"plan","toSide":"left","color":"6","label":"как дойти"},
+		{"id":"idos-idospool","fromNode":"idos","fromSide":"right","toNode":"idospool","toSide":"left","label":"квесты → SPOILS"},
+		{"id":"idosstack-nginx","fromNode":"nginx","fromSide":"right","toNode":"idosstack","toSide":"top","label":"idos.* → 301 / прокси на main (переход)"},
+		{"id":"gameplay-guildbase","fromNode":"gameplay","fromSide":"bottom","toNode":"guildbase","toSide":"top","color":"6","label":"дальше: гильдии → база"},
+		{"id":"guildbase-decisions","fromNode":"guildbase","fromSide":"right","toNode":"decisions","toSide":"left","label":"13.10"},
+		{"id":"e-gameplay-guilds","fromNode":"gameplay","toNode":"guilds","label":"социальный слой","fromSide":"bottom","toSide":"top"},
+		{"id":"e-guilds-base","fromNode":"guilds","toNode":"guildbase","label":"слой 4","fromSide":"top","toSide":"bottom"},
+		{"id":"e-guilds-seasons","fromNode":"guilds","toNode":"seasons","label":"слой 5","fromSide":"right","toSide":"left"},
+		{"id":"e-seasons-econ","fromNode":"seasons","toNode":"econ","label":"SPOILS / NFT","fromSide":"top","toSide":"bottom"},
+		{"id":"e-seasons-pool","fromNode":"seasons","toNode":"idospool","label":"фонд сезона","fromSide":"right","toSide":"left"},
+		{"id":"e-guildbase-hexworld","fromNode":"guildbase","fromSide":"bottom","toNode":"hexworld","toSide":"top","label":"тайлы, ивенты, ресурсы"},
+		{"id":"e-hexworld-rulesbook","fromNode":"hexworld","fromSide":"right","toNode":"rulesbook","toSide":"left","label":"числа и функции"},
+		{"id":"e-seasons-rulesbook","fromNode":"seasons","fromSide":"bottom","toNode":"rulesbook","toSide":"top","label":"очки и призы S1"},
+		{"id":"e-rulesbook-web","fromNode":"rulesbook","fromSide":"right","toNode":"web","toSide":"bottom","label":"импорт @extract/shared"},
+		{"id":"e-rulesbook-game","fromNode":"rulesbook","fromSide":"right","toNode":"game","toSide":"bottom","label":"импорт @extract/shared"},
+		{"id":"deploy-game","fromNode":"deploy","fromSide":"left","toNode":"game","toSide":"right","label":"blue/green хосты по тайлам"},
+		{"id":"deploy-pg","fromNode":"deploy","fromSide":"left","toNode":"pg","toSide":"right","label":"миграции psql до деплоя"},
+		{"id":"deploy-web","fromNode":"deploy","fromSide":"top","toNode":"web","toSide":"right","label":"web, затем web2; окно обслуживания"},
+		{"id":"e_seasons_integrity","fromNode":"seasons","fromSide":"right","toNode":"integrity","toSide":"left","label":"анти-абуз §8"},
+		{"id":"e_integrity_rules","fromNode":"integrity","fromSide":"bottom","toNode":"rulesbook","toSide":"right","label":"числа INTEGRITY"},
+		{"id":"e_cron_integrity","fromNode":"cron","fromSide":"bottom","toNode":"integrity","toSide":"top","label":"integrity, integrity-roots"},
+		{"id":"e_game_integrity","fromNode":"game","fromSide":"right","toNode":"integrity","toSide":"top","label":"телеметрия, отчёт о падении"},
+		{"id":"e_integrity_chat","fromNode":"integrity","fromSide":"bottom","toNode":"chat","toSide":"top","label":"санкции, апелляции"},
+		{"id":"e_web_chat","fromNode":"web","fromSide":"bottom","toNode":"chat","toSide":"right","label":"lib/chat"},
+		{"id":"e_guildbase_code","fromNode":"guildbase","fromSide":"right","toNode":"guildbasecode","toSide":"left","label":"реализация WP-12"},
+		{"id":"e_guildbasecode_rules","fromNode":"guildbasecode","fromSide":"bottom","toNode":"rulesbook","toSide":"right","label":"числа BASE"},
+		{"id":"e_cron_guildbasecode","fromNode":"cron","fromSide":"right","toNode":"guildbasecode","toSide":"top","label":"guild-recruit-term, guild-pending"},
+		{"id":"e_guildbasecode_integrity","fromNode":"guildbasecode","fromSide":"left","toNode":"integrity","toSide":"right","label":"история членства, A-12"},
+		{"id":"e_guildbasecode_seasons","fromNode":"guildbasecode","fromSide":"bottom","toNode":"seasons","toSide":"right","label":"держатели счёта и приза"},
+		{"id":"e_seasons_engine","fromNode":"seasons","fromSide":"bottom","toNode":"seasonengine","toSide":"left","label":"очки и доска S1"},
+		{"id":"e_engine_integrity","fromNode":"seasonengine","fromSide":"top","toNode":"integrity","toSide":"bottom","label":"связи, санкции, флаги → hold/void"},
+		{"id":"e_engine_rules","fromNode":"seasonengine","fromSide":"left","toNode":"rulesbook","toSide":"right","label":"SEASON_RULES"},
+		{"id":"e_cron_engine","fromNode":"cron","fromSide":"right","toNode":"seasonengine","toSide":"right","label":"season-week-close, season-roster-lock"},
+		{"id":"e_engine_seasonui","fromNode":"seasonengine","fromSide":"bottom","toNode":"seasonui","toSide":"top","label":"API доски → UI"},
+		{"id":"e_guildbasecode_seasonui","fromNode":"guildbasecode","fromSide":"right","toNode":"seasonui","toSide":"right","label":"вид гильдии B-7, отметки топ-10"},
+		{"id":"e_seasonui_rules","fromNode":"seasonui","fromSide":"left","toNode":"rulesbook","toSide":"bottom","label":"подписи книги, /season/rules"},
+		{"id":"e-hexworld-hexcode","fromNode":"hexworld","fromSide":"bottom","toNode":"hexcode","toSide":"top","label":"реализация (WP-7)"},
+		{"id":"e-hexcode-game","fromNode":"hexcode","fromSide":"right","toNode":"game","toSide":"bottom","label":"TileDirectory на хостах"},
+		{"id":"e-hexcode-web","fromNode":"hexcode","fromSide":"right","toNode":"web","toSide":"bottom","label":"lib/world, API мира"},
+		{"id":"e-hexcode-pg","fromNode":"hexcode","fromSide":"right","toNode":"pg","toSide":"bottom","label":"миграция 034"},
+		{"id":"e-hexcode-nginx","fromNode":"hexcode","fromSide":"right","toNode":"nginx","toSide":"bottom","label":"кэш /api/world/hex"},
+		{"id":"e_engine_payouts","fromNode":"seasonengine","fromSide":"right","toNode":"payouts","toSide":"left","label":"доска, право, вклад"},
+		{"id":"e_cron_payouts","fromNode":"cron","fromSide":"right","toNode":"payouts","toSide":"top","label":"season-final"},
+		{"id":"e_integrity_payouts","fromNode":"integrity","fromSide":"bottom","toNode":"payouts","toSide":"bottom","label":"Z-5, Z-6, Z-7, Z-9, A-14"},
+		{"id":"e_hexcode_eventscode","fromNode":"hexcode","fromSide":"right","toNode":"eventscode","toSide":"left","label":"ивенты тайла (WP-10)"},
+		{"id":"e_cron_eventscode","fromNode":"cron","fromSide":"right","toNode":"eventscode","toSide":"top","label":"world-event-plan, resource-score"},
+		{"id":"e_eventscode_guildbasecode","fromNode":"eventscode","fromSide":"right","toNode":"guildbasecode","toSide":"bottom","label":"донат ресурсов (B-2, P-4)"},
+		{"id":"e_eventscode_integrity","fromNode":"eventscode","fromSide":"top","toNode":"integrity","toSide":"bottom","label":"загрузчики A-3…A-15"},
+		{"id":"e_eventscode_rules","fromNode":"eventscode","fromSide":"left","toNode":"rulesbook","toSide":"bottom","label":"RES_EVENTS, RES_PLAN, LOAD"}
 	]
 }
