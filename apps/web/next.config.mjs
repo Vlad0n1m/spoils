@@ -31,6 +31,10 @@ const nextConfig = {
   },
   // The app never uses next/image: no optimizer endpoint to attack (security audit, sharp/AVIF advisories).
   images: { unoptimized: true },
+  // `next dev` only (ignored by builds): the live local stands (scripts/load/hex-live.mts, docs/OPERATIONS.md) keep
+  // every compiled route — by default dev drops a route idle for 60 s or past 5 entries, and the recompile stalls the
+  // host's calls past their timeouts.
+  ...(process.env.NEXT_DEV_KEEP_ROUTES === "1" ? { onDemandEntries: { maxInactiveAge: 4 * 3_600_000, pagesBufferLength: 500 } } : {}),
   async headers() {
     return [...securityHeaders(process.env), ...apkDownloadHeaders()];
   },

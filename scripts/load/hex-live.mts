@@ -14,12 +14,14 @@
  *   tsx scripts/load/hex-live.mts phase-b     an in-process host (the same code as index.ts) instead of the
  *       killed one: a registered player buys an evac flare, locks it in a loadout, arrives on a T2 room
  *       (the arrival is simulated: gates and hops are WP-8) and takes the paid extract; W counts it
- *   tsx scripts/load/hex-live.mts hop-offset  WP-8: the WORLD_DEV_CLOCK_OFFSET_MS that puts "now" where every tile of
- *       the hop route (HOP_ROUTE) has 12+ min to its wipe and the first one's lobby is open
+ *   tsx scripts/load/hex-live.mts hop-offset [minLeftMin]  WP-8: the WORLD_DEV_CLOCK_OFFSET_MS that puts "now" where
+ *       every tile of the hop route (HOP_ROUTE) has minLeftMin (12) + min to its wipe and the first one's lobby is open
  *   tsx scripts/load/hex-live.mts phase-hop   WP-8 «Готово, когда»: a fresh database seeded at L1 (two hours ago), the
  *       in-process host, a registered player with T3 gear: PLAY on T1, then through the gates over WebSocket
  *       T1 → T2 → T3 → T2 → T1 (C2S.GATE, TRANSIT + 4106, the transit ticket into B, READY) and an extract on T1;
  *       W's tables say one session, five legs, four arrived hops, one exit, the gear in the stash, transit conserved
+ *   tsx scripts/load/hex-live.mts phase-hop-browser   the same route with the real client in headless Chromium (PLAY
+ *       from the lobby, F at each gate, Crossing…, switchRoom, READY), then the nightly invariants and integrity runs
  *
  * Env: LIVE_WEB (http://127.0.0.1:3101), LIVE_HOST_PORT (2701), LIVE_STATE (a JSON file), LIVE_DB (the
  * web's DATABASE_URL, phase-b sets the test player's credits), CRON_SECRET, GAME_SERVER_HMAC_SECRET and
@@ -28,7 +30,7 @@
 
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { REPO, loadColyseus, loadShared, sleep } from "./lib.mjs";
 
@@ -55,8 +57,8 @@ interface Session {
   nickname?: string;
 }
 
-async function api(s: Session | null, method: string, p: string, body?: unknown): Promise<{ status: number; json: any }> {
-  const headers: Record<string, string> = { origin: WEB, "sec-fetch-site": "same-origin" };
+async function api(s: Session | null, method: string, p: string, body?: unknown, extra: Record<string, string> = {}): Promise<{ status: number; json: any }> {
+  const headers: Record<string, string> = { origin: WEB, "sec-fetch-site": "same-origin", ...extra };
   if (body !== undefined) headers["content-type"] = "application/json";
   if (s?.cookie) headers.cookie = s.cookie;
   const r = await fetch(`${WEB}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -324,10 +326,10 @@ async function phaseB(): Promise<void> {
 const HOP_ROUTE = ["1,0", "2,0", "3,-1", "2,-1", "1,0"];
 
 /** Offset for "now": every tile of HOP_ROUTE 12+ min from its wipe, the first one's lobby open 6+ min. */
-function hopOffset(): number {
+function hopOffset(minLeftMin = 12): number {
   const real = Date.now();
   for (let x = real + 60_000; x < real + 2 * TILE.CYCLE_MS; x += 5_000) {
-    const ok = HOP_ROUTE.every((k) => cycleAt(k, x).wipeAt - x >= 12 * 60_000 && x - cycleAt(k, x).startsAt >= 60_000);
+    const ok = HOP_ROUTE.every((k) => cycleAt(k, x).wipeAt - x >= minLeftMin * 60_000 && x - cycleAt(k, x).startsAt >= 60_000);
     if (ok && cycleAt(HOP_ROUTE[0]!, x).lobbyCloseAt - x >= 6 * 60_000) return x - real;
   }
   throw new Error("no offset found");
@@ -459,15 +461,347 @@ async function phaseHop(): Promise<void> {
   setTimeout(() => process.exit(process.exitCode ?? 0), 500);
 }
 
+// ---------------------------------------------------------------- WP-8: the hop route in a real browser
+
+/**
+ * phase-hop-browser — WP-8 «Готово, когда» with the real client: the same seeded L1 world and in-process host as
+ * phase-hop, but the player is a headless Chromium on the web's /play (playwright-core: PLAYWRIGHT_CORE = a directory
+ * with node_modules/playwright-core, CHROMIUM = the browser binary; WebGL on SwiftShader). The lobby picks the first
+ * tile of HOP_ROUTE on the World map (`Drop here`) and presses PLAY with the saved loadout draft; on every tile the
+ * script stands the server's runtime inside the gate's half-circle (a test does not walk) and the browser presses F
+ * (C2S.GATE from gates-system.ts). Checked per hop: the channel started from the client, the `Crossing…` card, the
+ * TRANSIT + close 4106 path into B without a page reload (switchRoom, no fresh-renderer fallback), C2S.READY after
+ * B's first frame (the shield shortened), no page error; then the extract on T1 and the outcome screen, W's rows as
+ * phase-hop, and the nightly runs on these rows: /api/cron/invariants (transit_conservation, loadout_match) and
+ * /api/cron/integrity (the A-13 detector `ok`, not waiting / loader_missing). Screenshots (JPEG) to LIVE_SHOTS.
+ */
+async function phaseHopBrowser(): Promise<void> {
+  const shots = process.env.LIVE_SHOTS ?? path.join(REPO, "docs/screens/wp-8");
+  mkdirSync(shots, { recursive: true });
+  const pwDir = process.env.PLAYWRIGHT_CORE;
+  if (!pwDir) throw new Error("PLAYWRIGHT_CORE: a directory with node_modules/playwright-core");
+  const { chromium } = createRequire(path.join(pwDir, "package.json"))("playwright-core");
+  const pg = createRequire(path.join(REPO, "apps/web/package.json"))("pg");
+  const pool = new pg.Pool({ connectionString: process.env.LIVE_DB, max: 2 });
+  await pool.query(`insert into world_servers (id, name, region, layout_id, status, hosts, sort) values ('eu1', 'EU-1', 'EU', $1, 'starting', 1, 0) on conflict (id) do nothing`, [TILE.LAYOUT_ID]);
+  const levels = await pool.query("select count(*)::int as n from world_tile_open where world_id = 'eu1'");
+  if (Number(levels.rows[0].n) === 0) {
+    await pool.query(`insert into world_tile_open (world_id, at, level, prev_level, source, reason) values ('eu1', $1, 0, null, 'init', 'wp8 live'), ('eu1', $2, 1, 0, 'override', 'wp8 live')`, [new Date(wnow() - 3 * 3_600_000), new Date(wnow() - 2 * 3_600_000)]);
+  }
+
+  // A registered veteran with T3 gear in the saved loadout draft (PLAY locks the draft).
+  const p: Session = { cookie: "" };
+  const nick = `wp8b${randomUUID().slice(0, 6)}`;
+  // The register limiter is per client address and in memory: each local run is its own address.
+  const reg = await api(p, "POST", "/api/auth/register", { email: `${nick}@example.test`, nickname: nick, password: randomUUID() }, { "x-real-ip": `10.8.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` });
+  check(reg.status === 200, `a test player registered (${reg.status} ${reg.json?.error ?? ""})`);
+  const uid = (await pool.query("select id from users where nickname = $1", [nick])).rows[0].id as string;
+  const gear: Array<{ key: string; def: string; rarity: number }> = [
+    { key: "w1", def: "rifle", rarity: 2 },
+    { key: "armor", def: "armor_3", rarity: 2 },
+    { key: "bp", def: "backpack_2", rarity: 0 },
+  ];
+  const ids: string[] = [];
+  for (const g of gear) {
+    const r = await pool.query("insert into items (def_id, rarity, durability, state, owner_id, origin) values ($1, $2, 100, 'in_stash', $3, 'seed') returning id", [g.def, g.rarity, uid]);
+    ids.push(r.rows[0].id);
+  }
+  await pool.query("insert into stash_stacks (user_id, def_id, qty) values ($1, 'ammo_light', 120) on conflict (user_id, def_id) do update set qty = 120", [uid]);
+  for (let i = 0; i < 10; i++) {
+    await pool.query(`insert into raid_exits (entry_id, match_id, user_id, exit, report, on_map_ms, at) values ($1, $2, $3, 'extract', '{"firstRaid": 4}'::jsonb, 600000, $4)`, [randomUUID(), randomUUID(), uid, new Date(wnow() - 86_400_000)]);
+  }
+  const entries = [...gear.map((g, i) => ({ key: g.key, itemId: ids[i], def: g.def, qty: 1 })), { key: "p0", def: "ammo_light", qty: 60 }];
+  const draft = await api(p, "PUT", "/api/loadout/draft", { entries });
+  check(draft.status === 200, `the loadout draft saved (${draft.status})`);
+
+  const browser = await chromium.launch({
+    ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {}),
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--autoplay-policy=no-user-gesture-required"],
+  });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  const host = new URL(WEB).hostname;
+  await ctx.addCookies(p.cookie.split("; ").filter(Boolean).map((kv) => {
+    const i = kv.indexOf("=");
+    return { name: kv.slice(0, i), value: kv.slice(i + 1), domain: host, path: "/" };
+  }));
+  // A string, not a function: tsx would compile a function with its own helpers (__name) the page does not have.
+  await ctx.addInitScript({
+    content: `(() => {
+      const add = () => { const st = document.createElement("style"); st.textContent = "nextjs-portal{display:none!important}"; document.head.appendChild(st); };
+      if (document.head) add(); else document.addEventListener("DOMContentLoaded", add);
+      try { localStorage.setItem("spoils.coachDone", "1"); } catch (e) {}
+      // The Crossing… card may live for a frame or two: count every time it appears.
+      window.__crossings = 0;
+      let shown = false;
+      new MutationObserver(() => {
+        const now = [...document.querySelectorAll('[role="status"]')].some((e) => (e.textContent || "").includes("Crossing\u2026"));
+        if (now && !shown) window.__crossings += 1;
+        shown = now;
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    })();`,
+  });
+  const page = await ctx.newPage();
+  try {
+    await hopBrowserRoute(page, pool, uid, ids);
+  } finally {
+    await browser.close().catch(() => null);
+    await pool.end().catch(() => null);
+  }
+  setTimeout(() => process.exit(process.exitCode ?? 0), 500);
+}
+
+async function hopBrowserRoute(page: any, pool: any, uid: string, ids: string[]): Promise<void> {
+  const shots = process.env.LIVE_SHOTS ?? path.join(REPO, "docs/screens/wp-8");
+  const pageErrors: string[] = [];
+  const consoleLines: string[] = [];
+  page.on("pageerror", (e: Error) => pageErrors.push(String(e?.stack ?? e?.message ?? e).slice(0, 4000)));
+  const consoleAll: string[] = [];
+  page.on("console", (m: any) => {
+    const t = m.text();
+    if (/\[battle\]|\[hop\]|switchRoom|hop failed/.test(t)) consoleLines.push(`${m.type()}: ${t}`);
+    if (m.type() === "error" || m.type() === "warning" || /\[battle\]|\[game\]/.test(t)) consoleAll.push(`${new Date(wnow()).toISOString().slice(11, 19)} ${m.type()}: ${t.slice(0, /Failed to load resource/.test(t) ? 200 : 6000)}`);
+  });
+  const shot = async (name: string) => {
+    try {
+      await page.screenshot({ path: path.join(shots, `${name}.jpg`), type: "jpeg", quality: 72 });
+    } catch (e) {
+      log(`screenshot ${name} failed: ${String(e)}`);
+    }
+  };
+  // next dev compiles the page's client chunks in the web's process and that stalls every route, the host's calls
+  // included: the lobby is loaded before the host starts.
+  const t0 = Date.now();
+  await page.goto(`${WEB}/play${process.env.LIVE_PERF === "1" ? "?perf=1" : ""}`, { waitUntil: "domcontentloaded", timeout: 240_000 });
+  const card = page.locator('section[aria-label="World"]:visible');
+  await card.waitFor({ timeout: 180_000 });
+  await page.waitForLoadState("networkidle", { timeout: 60_000 }).catch(() => null);
+  log(`/play up in ${Math.round((Date.now() - t0) / 1000)} s`);
+  await import("../../apps/game-server/src/index.js");
+  const { activeAdmitter } = await import("../../apps/game-server/src/world/admission.js");
+  const dir = activeAdmitter() as unknown as { kind: string; allRooms(): any[]; stop(): void; poll(): Promise<void> };
+  check(dir.kind === "hex", "phase-hop-browser: index.ts runs a hex host in this process");
+  const until = async (cond: () => boolean, ms: number) => {
+    const t = Date.now() + ms;
+    while (!cond() && Date.now() < t) await sleep(50);
+    return cond();
+  };
+  const roomOf = (key: string) => dir.allRooms().find((e: any) => e.key === key && e.registered && !e.wiped && wnow() >= e.tc.startsAt && wnow() < e.tc.wipeAt);
+  check(await until(() => HOP_ROUTE.every((k) => !!roomOf(k)), 60_000), `the route's rooms are open and registered: ${HOP_ROUTE.join(" → ")}`);
+  await dir.poll();
+  for (let i = 0; i < 40; i++) {
+    const sv = await api(null, "GET", "/api/world/servers");
+    if (Array.isArray(sv.json) && sv.json.some((x: any) => x.id === "eu1" && x.status === "open")) break;
+    await sleep(500);
+  }
+  await card.getByRole("button", { name: "Open map" }).click();
+  const dialog = page.locator('[role="dialog"]');
+  await dialog.locator('svg[aria-label="World map"]').waitFor({ state: "attached", timeout: 60_000 });
+  const target = dialog.locator(`[data-hex="${HOP_ROUTE[0]}"][role="button"]`);
+  await target.scrollIntoViewIfNeeded().catch(() => null);
+  const box = await target.boundingBox();
+  if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForTimeout(400);
+  const drop = dialog.getByRole("button", { name: "Drop here" });
+  if ((await drop.count()) === 1) await drop.click();
+  else log(`World map: no Drop here on ${HOP_ROUTE[0]} (${(await dialog.locator("aside").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 160)})`);
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(3_500);
+  await page.waitForFunction(() => [...document.querySelectorAll(".play-btn")].some((b) => b.getClientRects().length > 0 && !b.className.includes("opacity-70")), null, { timeout: 60_000 });
+  const playText = await page.evaluate(() => [...document.querySelectorAll(".play-btn")].find((b) => b.getClientRects().length > 0)?.textContent ?? "");
+  log(`PLAY reads: ${playText.replace(/\s+/g, " ").trim()}`);
+  check(!/Auto/.test(playText) && /\(T1\)/.test(playText), `PLAY names the picked T1 tile, not Auto`);
+  await shot("hop-0-lobby");
+  await page.locator(".play-btn:visible").first().click();
+  const first = roomOf(HOP_ROUTE[0]!);
+  check(await until(() => {
+    const rt = first?.room.match.currentOf(uid);
+    return !!rt && rt.pub.alive && !String(rt.id).startsWith("pending");
+  }, 120_000), `the browser joined ${HOP_ROUTE[0]} (PLAY from the lobby)`);
+  await page.waitForSelector("canvas", { timeout: 60_000 });
+  await page.waitForTimeout(4_000);
+  // A page reload between the hops would lose this marker: every hop must stay in this document.
+  await page.evaluate(() => ((window as unknown as { __wp8?: number }).__wp8 = 1));
+  await shot("hop-1-on-t1");
+
+  // What the client's F reached on the server: C2S.GATE (and its refusal) or C2S.INTERACT (another target in reach).
+  const presses: string[] = [];
+  for (const k of new Set(HOP_ROUTE)) {
+    const mm = roomOf(k).room.match;
+    const g = mm.gates;
+    const start = g.start.bind(g);
+    g.start = (r: any, slot: number, h: unknown) => {
+      const out = start(r, slot, h);
+      if (r.userId === uid) presses.push(`${k} GATE slot ${slot} → ${out ?? (r.gate ? "channel" : "ignored")}`);
+      return out;
+    };
+    const interact = mm.interact.bind(mm);
+    mm.interact = (id: string) => {
+      const out = interact(id);
+      if (mm.runtime(id)?.userId === uid) presses.push(`${k} INTERACT → ${out}`);
+      return out;
+    };
+  }
+  const timings: string[] = [];
+  for (let i = 0; i + 1 < HOP_ROUTE.length; i++) {
+    const from = HOP_ROUTE[i]!;
+    const to = HOP_ROUTE[i + 1]!;
+    const a = roomOf(from);
+    const m = a.room.match;
+    const rt = m.currentOf(uid);
+    check(!!rt && rt.pub.alive, `leg ${i}: on ${from} (T${L.byKey.get(from)!.tier})`);
+    await until(() => rt.self.gateReadyAt <= m.clock, 30_000);
+    const v = m.gates.views.find((g: any) => g.to === to);
+    const cx = m.map.shape.cx;
+    const cy = m.map.shape.cy;
+    const d = Math.hypot(cx - v.x, cy - v.y);
+    rt.pub.x = rt.prevX = v.x + ((cx - v.x) / d) * 140;
+    rt.pub.y = rt.prevY = v.y + ((cy - v.y) / d) * 140;
+    // The gate must be open on fresh neighbour data (next dev can stall the host's assignment poll for seconds).
+    const gateOpen = () => {
+      const g = shared.parseGates(m.state.gates, m.state.clockMs);
+      const e = g.gates.find((x: any) => x.slot === v.slot);
+      return !g.stale && !!e && (e.st === shared.GATE_STATE.OPEN || e.st === shared.GATE_STATE.WARN);
+    };
+    if (!(await until(gateOpen, 60_000))) log(`${from} → ${to}: the gate is not open on fresh data: ${m.state.gates}`);
+    await page.waitForTimeout(1_200);
+    if (i === 0) await shot("hop-2-gate-decal");
+    let started = false;
+    // Spots across the half-circle (a container, a body or a lock in reach takes F before the gate does).
+    const tx = -(cy - v.y) / d;
+    const ty = (cx - v.x) / d;
+    const spots = [[140, 0], [140, 150], [140, -150], [200, 60], [200, -60]];
+    for (let k = 0; k < spots.length && !started; k++) {
+      const [depth, side] = spots[k]!;
+      rt.pub.x = rt.prevX = v.x + ((cx - v.x) / d) * depth + tx * side;
+      rt.pub.y = rt.prevY = v.y + ((cy - v.y) / d) * depth + ty * side;
+      if (k > 0) await page.waitForTimeout(1_000);
+      await until(gateOpen, 20_000);
+      if (k === 0 && i > 0) {
+        await page.waitForTimeout(1_000);
+        await shot(`hop-6-gate-leg${i}`);
+        const dbg = await page.evaluate(() => {
+          const r = (window as any).__wp8dbg;
+          if (!r) return "no handle";
+          const self = r.selfState?.();
+          const me = r.me?.();
+          return JSON.stringify({ clock: r.clockNow?.(performance.now()), stateClock: r.state?.clockMs, base: r.clockBase, baseAt: r.clockBaseAt, selfKey: r.selfKey?.(), canAct: r.canAct?.(), shield: self?.shieldUntil, ready: self?.gateReadyAt, ch: self?.gateChannelAt, render: r.selfRender ? [Math.round(r.selfRender.x), Math.round(r.selfRender.y)] : null, me: me ? [Math.round(me.x), Math.round(me.y), me.alive] : null, cam: [Math.round(r.camX), Math.round(r.camY)], focus: r.focus ? [Math.round(r.focus.x), Math.round(r.focus.y)] : null, systems: (r.systems ?? []).map((x: any) => x.id), ready2: r.systemsReady, gates: r.state?.gates, map: r.mapData?.tile?.key ?? r.mapData?.id, views: r.players?.size, statePlayers: r.state?.players?.size, pred: r.predictor ? [Math.round(r.predictor.x), Math.round(r.predictor.y), r.predictor.isInitialized, r.predictor.lastAck, r.predictor.seq, r.predictor.pendingCount] : null, lastSeq: self?.lastSeq, disposers: r.disposers?.length, sessionId: r.opts?.room?.sessionId, meKeys: r.state ? [...r.state.players.keys()].slice(0, 6) : null, tickAgeMs: Math.round(performance.now() - r.lastFrameAt), idx: !!r.idx, left: r.left, stopped: r.stopped, inputAcc: r.inputAcc, ticker: r.app?.ticker?.started, tickerCount: r.app?.ticker?.count, input: !!r.input, blocked: r.inputBlockedNow });
+        });
+        log(`${from}: client ${dbg}; server x=${Math.round(rt.pub.x)} y=${Math.round(rt.pub.y)} clock=${m.clock} shield=${rt.self.shieldUntil} ready=${rt.self.gateReadyAt}`);
+      }
+      presses.length = 0;
+      await page.keyboard.press("KeyF");
+      started = await until(() => !!rt.gate, 3_000);
+      if (!started) log(`${from} → ${to}: F at spot ${k} did not start the channel (server saw: ${presses.join("; ") || "nothing"})`);
+    }
+    check(started, `${from} → ${to}: F in the browser started the channel (C2S.GATE)`);
+    if (!started) break;
+    const tGate = Date.now();
+    if (i === 0) {
+      await page.waitForTimeout(2_500);
+      await shot("hop-3-channel");
+    }
+    const crossing = await page
+      .waitForFunction((n: number) => ((window as unknown as { __crossings?: number }).__crossings ?? 0) > n, i, { timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false);
+    const tCross = Date.now();
+    check(crossing, `${from} → ${to}: the Crossing… card`);
+    if (i === 0) await shot("hop-4-crossing");
+    const b = roomOf(to);
+    const placed = await until(() => {
+      const r2 = b.room.match.currentOf(uid);
+      return !!r2 && r2.pub.alive && !String(r2.id).startsWith("pending") && r2.legNo === i + 1;
+    }, 20_000);
+    check(placed, `${from} → ${to}: the browser is on ${to} (leg ${i + 1})`);
+    if (!placed) break;
+    const rtB = b.room.match.currentOf(uid);
+    const ready = await until(() => rtB?.readySeen === true, 10_000);
+    const tReady = Date.now();
+    check(ready && rtB.self.shieldUntil - b.room.match.clock <= shared.GATE.SHIELD_READY_MS, `${to}: C2S.READY after B's first frame (shield ≤ SHIELD_READY_MS left)`);
+    const gone = await page.waitForFunction(() => ![...document.querySelectorAll('[role="status"]')].some((e) => (e.textContent ?? "").includes("Crossing…")), null, { timeout: 10_000 }).then(() => true).catch(() => false);
+    check(gone, `${to}: the Crossing… card is gone once B is drawn`);
+    const marker = await page.evaluate(() => (window as unknown as { __wp8?: number }).__wp8 ?? 0);
+    check(marker === 1, `${from} → ${to}: no page reload`);
+    timings.push(`${from}→${to}: channel→Crossing ${tCross - tGate} ms, Crossing→READY ${tReady - tCross} ms`);
+    await page.waitForTimeout(1_500);
+    await shot(`hop-5-arrived-${i + 1}-${to.replace(",", "_")}`);
+    // What the page holds after the hop: its canvases (one, full size) and the dev overlay's issues.
+    const dom = await page.evaluate(() => {
+      const cs = [...document.querySelectorAll("canvas")].map((c) => {
+        const r = c.getBoundingClientRect();
+        return `${c.width}x${c.height}@${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}${c.isConnected ? "" : " detached"}`;
+      });
+      const perf = [...document.querySelectorAll("div")].find((d) => /fps/i.test(d.textContent ?? "") && (d.textContent ?? "").length < 200)?.textContent ?? "";
+      cs.push(`perf: ${perf.replace(/\s+/g, " ").slice(0, 120)}`);
+      const portal = document.querySelector("nextjs-portal") as (Element & { shadowRoot: ShadowRoot | null }) | null;
+      const issues = portal?.shadowRoot?.textContent?.replace(/\s+/g, " ").slice(0, 300) ?? "";
+      return { cs, issues };
+    });
+    log(`${to}: canvases [${dom.cs.join(" | ")}]${dom.issues ? `; dev overlay: ${dom.issues}` : ""}`);
+    await page.waitForTimeout(3_000);
+    await shot(`hop-5b-arrived-${i + 1}-later`);
+  }
+  for (const t of timings) log(t);
+  for (const l of consoleAll) log(`[page] ${l}`);
+  for (const e of pageErrors) log(`[pageerror] ${e}`);
+  if (timings.length !== HOP_ROUTE.length - 1) {
+    check(false, `the whole route in the browser (${timings.length} of ${HOP_ROUTE.length - 1} hops)`);
+    return;
+  }
+  check(!consoleLines.some((l) => /switchRoom failed|hop failed/.test(l)), `switchRoom took every hop (no fresh-renderer fallback, no failed hop)${consoleLines.length ? `: ${consoleLines.join(" | ")}` : ""}`);
+
+  // The extract on T1, armed by hand (ARM_MS may not have passed), the outcome screen in the browser.
+  const last = roomOf(HOP_ROUTE[HOP_ROUTE.length - 1]!);
+  const m = last.room.match;
+  const rt = m.currentOf(uid);
+  const ext = m.map.extracts.find((x: any) => x.kind !== "paid") ?? m.map.extracts[0];
+  rt.self.extractArmAt = m.clock;
+  rt.pub.x = rt.prevX = ext.x;
+  rt.pub.y = rt.prevY = ext.y;
+  check(await until(() => rt.exitReport?.exit === "extract", 30_000), `extracted on ${HOP_ROUTE[HOP_ROUTE.length - 1]}`);
+  const outcome = await page.waitForFunction(() => /extract/i.test(document.body.innerText) && /lobby|play again/i.test(document.body.innerText), null, { timeout: 30_000 }).then(() => true).catch(() => false);
+  check(outcome, "the outcome screen in the browser");
+  await page.waitForTimeout(4_000);
+  await shot("hop-6-outcome");
+  check(pageErrors.length === 0, `no page errors${pageErrors.length ? `: ${pageErrors.slice(0, 3).join(" | ")}` : ""}`);
+  check((await page.locator("form").count()) === 0, "no <form> on the page");
+
+  const entryId = rt.entryId as string;
+  const hops = (await pool.query("select state, from_tile, to_tile, arrived_by from raid_hops where entry_id = $1 order by reserved_at", [entryId])).rows;
+  check(hops.length === 4 && hops.every((h: any) => h.state === "arrived" && h.arrived_by === "client"), `raid_hops: ${hops.map((h: any) => `${h.from_tile}→${h.to_tile} ${h.state} by ${h.arrived_by}`).join(", ")}`);
+  const legs = (await pool.query("select leg_no, tile_key, left_at is not null as closed from raid_legs where entry_id = $1 order by leg_no", [entryId])).rows;
+  check(legs.length === 5 && legs.every((l: any) => l.closed), `raid_legs: ${legs.map((l: any) => `${l.leg_no}:${l.tile_key}`).join(" ")}`);
+  const ex = (await pool.query("select exit, on_map_ms from raid_exits where entry_id = $1", [entryId])).rows;
+  check(ex.length === 1 && ex[0].exit === "extract", `one exit of the session: ${ex[0]?.exit}, on the map ${Math.round(Number(ex[0]?.on_map_ms ?? 0) / 1000)} s (Σ legs)`);
+  const it = (await pool.query("select state, owner_id = $2 as mine, match_id from items where id = any($1::uuid[])", [ids, uid])).rows;
+  check(it.length === 3 && it.every((x: any) => x.state === "in_stash" && x.mine && !x.match_id), `the gear is back in the stash (${it.map((x: any) => x.state).join(", ")})`);
+  const moved = (await pool.query(`select count(*)::int as n from item_events where reason = 'hop' and ref_id in (select hop_id::text from raid_hops where entry_id = $1)`, [entryId])).rows[0].n;
+  check(Number(moved) === 12, `transit conserved: 3 uniques moved by each of 4 hops (${moved} journal rows)`);
+
+  // The nightly runs on these rows (the local cron routes, Bearer CRON_SECRET).
+  const inv = await cron("invariants");
+  const failed = (inv.json?.failed ?? []) as Array<{ key: string; status: string; count: number }>;
+  log(`invariants: ok=${inv.json?.ok} failed=${JSON.stringify(failed)}`);
+  check(inv.status === 200 && !failed.some((f) => f.key === "transit_conservation" || f.key === "loadout_match"), "nightly invariants: transit_conservation and loadout_match pass");
+  const integ = await cron("integrity");
+  const det = (integ.json?.detectors ?? []).find((x: any) => x.name === "transit_conservation");
+  log(`integrity: ok=${integ.json?.ok} transit_conservation=${JSON.stringify(det)}`);
+  check(integ.status === 200 && det?.status === "ok" && det.drafts === 0, `nightly integrity: transit_conservation ${det?.status ?? "missing"} (not waiting / loader_missing), ${det?.drafts ?? "?"} drafts`);
+
+  dir.stop();
+}
+
 const [cmd, arg] = process.argv.slice(2);
 if (cmd === "pick-offset") console.log(String(pickOffset(Number(arg))));
 else if (cmd === "phase-a") await phaseA();
 else if (cmd === "after-crash") await afterCrash();
 else if (cmd === "phase-b") await phaseB();
-else if (cmd === "hop-offset") console.log(String(hopOffset()));
+else if (cmd === "hop-offset") console.log(String(hopOffset(arg ? Number(arg) : 12)));
 else if (cmd === "phase-hop") await phaseHop();
+else if (cmd === "phase-hop-browser") await phaseHopBrowser();
 else {
-  console.error("usage: hex-live.mts pick-offset <changeAtWorldMs> | phase-a | after-crash | phase-b | hop-offset | phase-hop");
+  console.error("usage: hex-live.mts pick-offset <changeAtWorldMs> | phase-a | after-crash | phase-b | hop-offset | phase-hop | phase-hop-browser");
   process.exitCode = 2;
 }
-if (cmd !== "phase-b" && cmd !== "phase-hop") setTimeout(() => process.exit(process.exitCode ?? 0), 200).unref();
+if (cmd !== "phase-b" && cmd !== "phase-hop" && cmd !== "phase-hop-browser") setTimeout(() => process.exit(process.exitCode ?? 0), 200).unref();

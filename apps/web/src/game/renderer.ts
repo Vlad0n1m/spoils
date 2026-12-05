@@ -116,6 +116,7 @@ import { rememberGpu } from "../lib/integrity/gpu-hint";
 import { worldEventsView } from "./world-events-marks";
 import type { GameRendererApi, GpuSession, HudSnapshot, KillFeedEntry, RendererOptions, XpGain } from "./types";
 import { resetRaidSingletons } from "./raid-reset";
+import { releaseRoomPools, unbindRoomTextures } from "./pixi-pools";
 import { mapCache } from "./map-cache";
 import { buildTileMap } from "./map-worker";
 import { KnownEmpty } from "./known-empty";
@@ -604,6 +605,12 @@ export class GameRenderer implements GameRendererApi {
 
     this.attachMessages();
     this.attachState();
+    // Any state event (the first full state or the next tick's patch) means the state is the room's, not defaults.
+    const synced = () => {
+      this.stateSynced = true;
+    };
+    this.opts.room.onStateChange.once(synced);
+    this.disposers.push(() => this.opts.room.onStateChange.remove(synced));
 
     this.sendPing();
     this.pingTimer = setInterval(() => this.sendPing(), PING_INTERVAL_MS);
@@ -611,6 +618,7 @@ export class GameRenderer implements GameRendererApi {
 
     this.lastFrameAt = performance.now();
     app.ticker.add(this.tick);
+    (window as unknown as { __wp8dbg?: unknown }).__wp8dbg = this; // TEMP WP-8 DIAG
   }
 
   stop(): void {
@@ -630,7 +638,11 @@ export class GameRenderer implements GameRendererApi {
     const gpu = this.app && this.tex && this.icons && !this.stopped ? { app: this.app, tex: this.tex, icons: this.icons } : undefined;
     if (gpu) {
       this.keepGpu = true;
+      // The old room's textures go with its stage: Pixi's shared shaders and pooled mask filters must not hold them
+      // (pixi-pools.ts — a dead binding throws inside the ticker, which then stops).
+      unbindRoomTextures(gpu.app.renderer);
       this.stop();
+      releaseRoomPools();
     } else this.stop();
     resetRaidSingletons();
     return new GameRenderer({ ...this.opts, ...opts, room, ...(gpu ? { gpu } : { gpu: undefined }) });
@@ -638,6 +650,12 @@ export class GameRenderer implements GameRendererApi {
 
   /** switchRoom hands the Application over: teardown keeps it, its textures and its canvas. */
   private keepGpu = false;
+  /**
+   * The room's state has been synced at least once. Until then it holds the schema's defaults (mapId "steppe"): a
+   * hop's renderer starts right after the join, often before B's first state — the map is built from a synced state
+   * only (a Steppe built for a hex tile has no gates: F in B never reached one).
+   */
+  private stateSynced = false;
 
   /** Idempotent cleanup; also called when stop() races an unfinished start(). */
   private teardown() {
@@ -1552,7 +1570,7 @@ export class GameRenderer implements GameRendererApi {
     const rig = getCameraRig();
     if (rig) this.zoom *= rig.zoomMul;
 
-    if (!this.mapData && state.mapId && (state.mapId !== LEGACY_MAP_ID || state.mapSeed)) this.buildMap(state);
+    if (!this.mapData && this.stateSynced && state.mapId && (state.mapId !== LEGACY_MAP_ID || state.mapSeed)) this.buildMap(state);
     const map = this.mapData;
 
     const clock = this.clockNow(now);
