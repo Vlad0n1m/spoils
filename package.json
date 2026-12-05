@@ -17,7 +17,7 @@
     "db:drift": "bash scripts/db/schema-drift.sh",
     "test:infra": "apps/game-server/node_modules/.bin/tsx --test --test-concurrency=1 deploy/scripts/*.test.mjs scripts/db/*.test.mjs scripts/ci/*.test.mjs scripts/bench/*.test.mjs && cd apps/web && ../game-server/node_modules/.bin/tsx --test --test-concurrency=1 scripts/db-migrate.test.ts",
     "check:ci": "bash scripts/ci.sh",
-    "stand:hosts": "node deploy/scripts/stand/host-crash.mjs"
+    "stand:hosts": "node deploy/scripts/stand/hosts.mjs"
   },
   "engines": {
     "node": ">=20"
